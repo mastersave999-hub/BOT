@@ -213,7 +213,27 @@ const findCardInstanceAnywhere = (state: GameState, instanceId: string): CardIns
   if (state.landMagicZone?.instanceId === instanceId) return state.landMagicZone;
   return null;
 };
+type CardAnimation = 'draw' | 'summon' | 'attack' | 'impact' | 'reveal' | 'destroy' | 'tap' | 'untap' | 'return';
 
+interface TrackedCard {
+  card: CardInstance;
+  zone: string;
+}
+
+function collectTrackedCards(state: GameState): Map<string, TrackedCard> {
+  const cards = new Map<string, TrackedCard>();
+  Object.values(state.players).forEach(player => {
+    [
+      ['deck', player.deck], ['hand', player.hand], ['life', player.lifeDeck],
+      ['avatar', player.avatarZone], ['construct', player.constructZone],
+      ['magic', player.magicZone], ['hell', player.hell], ['dark', player.darkDimension]
+    ].forEach(([zone, instances]) => {
+      (instances as CardInstance[]).forEach(card => cards.set(card.instanceId, { card, zone: zone as string }));
+    });
+  });
+  if (state.landMagicZone) cards.set(state.landMagicZone.instanceId, { card: state.landMagicZone, zone: 'land' });
+  return cards;
+}
 const PHASE_STEPS = [
   { phase: 'DRAW', label: 'DRAW', description: 'จั่ว' },
   { phase: 'MAIN', label: 'MAIN', description: 'หลัก' },
@@ -651,6 +671,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // PR3: every peer that dropped out of a 3-4 player room, so the banner can name each one.
   const [disconnectedPlayerIds, setDisconnectedPlayerIds] = useState<string[]>([]);
   const [showOpeningRoll, setShowOpeningRoll] = useState<boolean>(() => !!initialState.openingRolls);
+  const [cardAnimations, setCardAnimations] = useState<Record<string, { type: CardAnimation; token: number }>>({});
+  const [combatGhosts, setCombatGhosts] = useState<Array<{ card: CardInstance; type: 'destroy' | 'impact'; token: number }>>([]);
+  const previousAnimationStateRef = useRef<GameState>(gameState);
+  const animationTokenRef = useRef(0);
   const isOnline = !!link;
   // Last state that did not originate from a local action; it must not be echoed back to the peer.
   const baselineStateRef = useRef<GameState | null>(null);
@@ -774,6 +798,61 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   useEffect(() => {
     if (window.matchMedia('(min-width: 1024px)').matches) setShowEventLog(true);
   }, []);
+
+  useEffect(() => {
+    const previous = previousAnimationStateRef.current;
+    previousAnimationStateRef.current = gameState;
+    const before = collectTrackedCards(previous);
+    const after = collectTrackedCards(gameState);
+    const combatEvent = gameState.eventLog.length > previous.eventLog.length
+      && gameState.eventLog.slice(previous.eventLog.length).some(event => event.type === 'COMBAT' || event.type === 'ATTACK_LIFE');
+    const animations: Array<[string, CardAnimation]> = [];
+
+    after.forEach(({ card, zone }, id) => {
+      const old = before.get(id);
+      if (!old) return;
+      if (old.zone !== zone) {
+        if (old.zone === 'deck' && zone === 'hand') animations.push([id, 'draw']);
+        else if (old.zone === 'hand' && ['avatar', 'construct', 'magic', 'land'].includes(zone)) animations.push([id, 'summon']);
+        else if (['avatar', 'construct', 'magic', 'land'].includes(old.zone) && zone === 'hand') animations.push([id, 'return']);
+        else if (zone === 'hell' || zone === 'dark') animations.push([id, 'destroy']);
+      } else if (old.card.isFaceUp !== card.isFaceUp && card.isFaceUp) {
+        animations.push([id, 'reveal']);
+      } else if (old.card.isRested !== card.isRested) {
+        animations.push([id, combatEvent && card.isRested ? 'attack' : card.isRested ? 'tap' : 'untap']);
+      }
+    });
+
+    if (combatEvent) {
+      before.forEach(({ zone }, id) => {
+        if (zone === 'avatar' && !after.has(id)) animations.push([id, 'impact']);
+      });
+    }
+    if (!animations.length) return;
+
+    const batch = Object.fromEntries(animations.map(([id, type]) => [id, { type, token: ++animationTokenRef.current }]));
+    setCardAnimations(current => ({ ...current, ...batch }));
+    const tokens = Object.values(batch).map(animation => animation.token);
+    window.setTimeout(() => {
+      setCardAnimations(current => Object.fromEntries(
+        Object.entries(current).filter(([, animation]) => !tokens.includes(animation.token))
+      ));
+    }, 760);
+
+    const destroyedCards = Array.from(before.entries()).flatMap(([id, tracked]) => {
+      const destination = after.get(id);
+      return tracked.zone === 'avatar' && destination && (destination.zone === 'hell' || destination.zone === 'dark')
+        ? [{ card: tracked.card, type: 'destroy' as const, token: ++animationTokenRef.current }]
+        : [];
+    });
+    if (destroyedCards.length) {
+      setCombatGhosts(current => [...current, ...destroyedCards]);
+      const ghostTokens = destroyedCards.map(effect => effect.token);
+      window.setTimeout(() => {
+        setCombatGhosts(current => current.filter(effect => !ghostTokens.includes(effect.token)));
+      }, 560);
+    }
+  }, [gameState]);
 
   const me = gameState.players[meId];
   const opponent = gameState.players[opponentId];
@@ -3189,6 +3268,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <div key={avatar.instanceId} className="relative flex flex-col items-center">
                     <CardView
                       cardInstance={avatar}
+                      animation={cardAnimations[avatar.instanceId]}
                       size="xs"
                       isRested={avatar.isRested}
                       isOpponent
@@ -3360,6 +3440,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <div key={avatar.instanceId} className="relative flex flex-col items-center">
                     <CardView
                       cardInstance={avatar}
+                      animation={cardAnimations[avatar.instanceId]}
                       size="sm"
                       isRested={avatar.isRested}
                       isOpponent
@@ -3761,6 +3842,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 );
               })()}
             </div>
+            <div className="col-span-5 bg-slate-900/60 border-2 border-slate-800 rounded-xl p-1.5 sm:p-2 flex flex-col justify-between min-h-[70px]"><span className="font-bold text-slate-400 text-[10px]">มิติมืด (Dark Dimension) & Construct คู่แข่ง</span><span className="text-slate-500 text-[9px]">{me.darkDimension.length} ใบ</span></div>
           </div>
 
           {/* ==================== MY PLAYMAT HALF (EXACT OFFICIAL PROPORTIONS) ==================== */}
@@ -3831,6 +3913,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                           <div key={slot} className="relative flex flex-col items-center">
                             <CardView
                               cardInstance={occupant}
+                              animation={cardAnimations[occupant.instanceId]}
                               size={isCompactViewport ? 'xs' : 'sm'}
                               isRested={occupant.isRested}
                               className={`${selectedAttackerId === occupant.instanceId ? 'bot-attack-glow' : ''} ${pendingSummonSlot && legal ? 'ring-2 ring-amber-300/70' : ''}`}
@@ -4242,6 +4325,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     )}
                     <CardView
                       cardInstance={handCard}
+                      animation={cardAnimations[handCard.instanceId]}
                       size={isCompactViewport ? 'xs' : 'sm'}
                       isSelected={isSelected}
                       onClick={() => {
