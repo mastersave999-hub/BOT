@@ -82,6 +82,10 @@ export function createLocalMatchState(
     currentPhase: 'DRAW',
     turnNumber: 1,
     roundNumber: 1,
+    // Rule Book 3.2 Game Setup step 3 (p.19): the opening-hand Mulligan gate
+    // opens for the first player in turn order before the Turn 1 Draw Phase.
+    pendingMulliganPlayerId: playerIds[0],
+    mulliganCompletedPlayerIds: [],
     landMagicZone: null,
     players: {
       [playerIds[0]]: createLocalPlayer(playerIds[0], 0, sides[0], 'p1'),

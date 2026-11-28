@@ -291,7 +291,9 @@ export type ManualOverrideAction =
   /** Phase 8.1: Symbol override on a field Avatar via a layer modifier; the printed Symbol is never mutated. */
   | { kind: 'MANUAL_SET_SYMBOL'; instanceId: string; symbol: string; duration: 'END_OF_TURN' | 'PERMANENT' }
   /** Phase 8.1: executes a fully parsed activated ability through the engine pipeline (costs, targets, once-per-turn). */
-  | { kind: 'MANUAL_ACTIVATE_ABILITY'; sourceInstanceId: string; abilityIndex: number; costInstanceIds: string[]; targetInstanceIds: string[] };
+  | { kind: 'MANUAL_ACTIVATE_ABILITY'; sourceInstanceId: string; abilityIndex: number; costInstanceIds: string[]; targetInstanceIds: string[] }
+  /** Universal Manual Resolver: summon an Avatar from hand into a chosen Avatar Zone slot (1-based). */
+  | { kind: 'SUMMON_FROM_HAND'; playerId: string; handInstanceId: string; slotIndex: number };
 
 export interface ManualOverrideContext {
   cardInstanceId?: string;
@@ -409,6 +411,14 @@ export interface GameState {
    * restored to the previous controller when the recorded turn ends.
    */
   temporaryControlChanges?: TemporaryControlChange[];
+  /**
+   * Rule Book 3.2 Game Setup step 3 (p.19): the opening-hand Mulligan gate.
+   * Set to the player who may still replace cards; cleared once every player
+   * has resolved (or skipped) their Mulligan, before the Turn 1 Draw Phase.
+   */
+  pendingMulliganPlayerId?: string;
+  /** Player ids that already resolved their opening-hand Mulligan, in resolution order. */
+  mulliganCompletedPlayerIds?: string[];
 }
 
 export interface TemporaryControlChange {

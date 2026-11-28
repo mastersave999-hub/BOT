@@ -4,6 +4,7 @@ import { validateDeck } from '../src/engine/deckValidator.js';
 import { validateAvatarZone } from '../src/engine/gameRules.js';
 import { deriveLegalHandActions } from '../src/engine/legalActions.js';
 import { createLocalMatchState, type LocalMatchSide } from '../src/engine/localMatch.js';
+import { applyMulligan } from '../src/engine/mulligan.js';
 import { GameState, PlayerState, CardInstance, Card } from '../src/engine/types.js';
 import starterDeckData from '../src/engine/starterDeck.json';
 
@@ -16,6 +17,18 @@ function side(name: string, hideHand = false): LocalMatchSide {
 
 function buildMatch(): GameState {
   return createLocalMatchState('DUEL', [side('You'), side('AI', true)]);
+}
+
+/** Resolves the opening-hand Mulligan gate for every player (skip = keep hand). */
+function resolveMulligans(state: GameState): GameState {
+  let next = state;
+  for (const playerId of state.playerOrder) {
+    if (!next.pendingMulliganPlayerId) break;
+    const result = applyMulligan(next, playerId, []);
+    if (!result.ok) throw new Error(result.reason ?? 'Mulligan failed');
+    next = result.state;
+  }
+  return next;
 }
 
 function zoneInstances(player: PlayerState): CardInstance[] {
@@ -77,7 +90,7 @@ describe('Match initialization (Rule Book 3.2 Game Set up)', () => {
 
 describe('Draw behavior (Rule Book 3.2 Draw Phase p.22)', () => {
   it('Turn 1 draw moves only deck cards to hand, never touches LIFE, and transitions to MAIN', () => {
-    const state = buildMatch();
+    const state = resolveMulligans(buildMatch());
     const before = state.players['player-1'];
     const beforeIds = new Set(zoneInstances(before).map(card => card.instanceId));
 
@@ -96,7 +109,7 @@ describe('Draw behavior (Rule Book 3.2 Draw Phase p.22)', () => {
   });
 
   it('a regular turn draw moves exactly one card from deck to hand', () => {
-    const state = buildMatch();
+    const state = resolveMulligans(buildMatch());
     const turnTwo: GameState = {
       ...state,
       turnNumber: 2,
@@ -110,7 +123,7 @@ describe('Draw behavior (Rule Book 3.2 Draw Phase p.22)', () => {
   });
 
   it('keeps LIFE at exactly 5 cards through the Draw Phase and reaches MAIN', () => {
-    const state = buildMatch();
+    const state = resolveMulligans(buildMatch());
     const next = executeDrawPhase(state);
     expect(next.players['player-1'].lifeDeck).toHaveLength(5);
     expect(next.players['player-2'].lifeDeck).toHaveLength(5);

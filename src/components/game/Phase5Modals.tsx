@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Check, X, Wrench, ShieldCheck, ShieldX, Loader2, Plus, ListX } from 'lucide-react';
+import { Check, X, Wrench, ShieldCheck, ShieldX, Loader2, Plus, ListX, RefreshCw } from 'lucide-react';
 import type {
   Card,
+  CardInstance,
   GameState,
   ManualDeckSearchCriteria,
   ManualOverrideAction,
@@ -90,6 +91,93 @@ interface HellChoiceModalProps {
   submitted: boolean;
   onConfirm: (selectedInstanceIds: string[]) => void;
 }
+
+interface MulliganModalProps {
+  hand: CardInstance[];
+  /** Locked while the command is in flight (online rooms). */
+  submitted?: boolean;
+  onConfirm: (selectedInstanceIds: string[]) => void;
+}
+
+/**
+ * Rule Book 3.2 Game Setup step 3 (p.19) — opening-hand Mulligan
+ * (เปลี่ยนมือเทิร์นแรก): select 0+ cards, they go to the bottom of the Main
+ * Deck, the same count is drawn from the top, then the Main Deck is shuffled.
+ */
+export const MulliganModal: React.FC<MulliganModalProps> = ({ hand, submitted = false, onConfirm }) => {
+  const [selected, setSelected] = useState<string[]>([]);
+  const toggle = (instanceId: string) =>
+    setSelected(prev => prev.includes(instanceId) ? prev.filter(id => id !== instanceId) : [...prev, instanceId]);
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-3">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mulligan-title"
+        className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[90dvh] overflow-y-auto shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
+          <h3 id="mulligan-title" className="font-bold text-sm text-amber-400 flex items-center gap-1.5">
+            <RefreshCw className="w-4 h-4" /> เปลี่ยนมือเทิร์นแรก (Mulligan)
+          </h3>
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-400">
+          เลือกการ์ดที่ต้องการเปลี่ยน (0 ใบขึ้นไป) — การ์ดที่เลือกจะถูกวางไว้<b className="text-amber-300">ท้าย Main Deck</b>{' '}
+          แล้วจั่วการ์ดจำนวนเท่ากันจากด้านบนมาแทน จากนั้นสับ Main Deck ใหม่ (Rule Book 3.2 p.19)
+        </p>
+        <div className="grid grid-cols-3 gap-1.5" aria-label="การ์ดตั้งต้นบนมือ">
+          {hand.map(card => {
+            const isSelected = selected.includes(card.instanceId);
+            return (
+              <button
+                key={card.instanceId}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => toggle(card.instanceId)}
+                className={`relative rounded-lg border-2 overflow-hidden text-left transition ${isSelected ? 'border-amber-400 ring-2 ring-amber-400/50' : 'border-slate-700 hover:border-amber-500/60'}`}
+              >
+                <img
+                  src={card.card.imageUrl}
+                  alt={card.card.name}
+                  crossOrigin="anonymous"
+                  referrerPolicy="no-referrer"
+                  loading="lazy"
+                  className="h-24 w-full object-cover"
+                  onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                />
+                <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                  {card.card.name}
+                </span>
+                {isSelected && (
+                  <span className="absolute right-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">เปลี่ยน</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={submitted || selected.length === 0}
+            onClick={() => onConfirm(selected)}
+            className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+          >
+            {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังส่ง…</> : <><Check className="w-4 h-4" /> เปลี่ยน {selected.length} ใบ</>}
+          </button>
+          <button
+            type="button"
+            disabled={submitted}
+            onClick={() => onConfirm([])}
+            className="flex-1 py-2.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs"
+          >
+            เก็บมือเดิม (ไม่เปลี่ยน)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 /** Hell recovery / summon-from-Hell resolution for the authorized viewer only. */
 export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state, submitted, onConfirm }) => {

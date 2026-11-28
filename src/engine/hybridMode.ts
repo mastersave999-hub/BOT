@@ -13,6 +13,8 @@ import {
   validateAvatarZone,
   validateGameState,
   getRegisteredLandMagicHook,
+  getLegalSummonSlots,
+  insertAvatarAtSlot,
   type PlayerZone,
 } from './gameRules';
 import { getRuntimeExecutionBlockers, parseCardAbility } from './abilityEngine';
@@ -215,6 +217,8 @@ export function describeManualOverrideAction(state: GameState, action: ManualOve
       const targetLabel = action.targetInstanceIds.length ? ` เป้าหมาย: ${action.targetInstanceIds.map(cardName).join(', ')}` : '';
       return `สั่งใช้ความสามารถของ "${cardName(action.sourceInstanceId)}"${costLabel}${targetLabel}`;
     }
+    case 'SUMMON_FROM_HAND':
+      return `อัญเชิญ "${cardName(action.handInstanceId)}" จากมือของ ${nameOf(action.playerId)} ลง Avatar Zone ช่องที่ ${action.slotIndex}`;
   }
 }
 
@@ -362,6 +366,18 @@ function validateManualOverrideAction(state: GameState, actorId: string, action:
       const fieldInstanceIds = new Set(state.playerOrder.flatMap(playerId =>
         ['avatarZone', 'constructZone', 'magicZone'].flatMap(zone => (state.players[playerId]?.[zone] ?? []).map(item => item.instanceId))));
       if (action.targetInstanceIds.some(id => !fieldInstanceIds.has(id))) return 'Ability target is not on a field zone';
+      return null;
+    }
+    case 'SUMMON_FROM_HAND': {
+      if (!state.players[action.playerId]) return 'Summon player does not exist';
+      const player = state.players[action.playerId];
+      const handCard = player.hand.find(card => card.instanceId === action.handInstanceId);
+      if (!handCard) return 'Summon target is not in that player\'s hand';
+      if (handCard.card.type !== 'Avatar') return 'Only an Avatar may be summoned from hand';
+      if (!Number.isSafeInteger(action.slotIndex) || action.slotIndex < 1) return 'Slot index must be a positive integer';
+      if (!getLegalSummonSlots(player, handCard).includes(action.slotIndex)) {
+        return 'Slot is not a legal Avatar Zone slot for this summon';
+      }
       return null;
     }
     default:
@@ -699,6 +715,32 @@ function applyOverrideStep(
     });
     if (!activated.ok) return { ok: false, state, reason: activated.reason ?? 'Activated ability failed' };
     next = activated.state;
+  } else if (action.kind === 'SUMMON_FROM_HAND') {
+    const player = next.players[action.playerId];
+    const handCard = player.hand.find(card => card.instanceId === action.handInstanceId);
+    if (!handCard || handCard.card.type !== 'Avatar') {
+      return { ok: false, state, reason: 'Summon target is not an Avatar in hand' };
+    }
+    const placed = insertAvatarAtSlot(player, handCard, action.slotIndex);
+    if (!placed.ok) return { ok: false, state, reason: placed.reason ?? 'Summon slot placement failed' };
+    const summoned: CardInstance = { ...handCard, isFaceUp: true, isRested: false };
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [action.playerId]: {
+          ...player,
+          hand: player.hand.filter(card => card.instanceId !== action.handInstanceId),
+          avatarZone: placed.avatarZone.map(card => card.instanceId === action.handInstanceId ? summoned : card)
+        }
+      }
+    };
+    events.push({
+      type: 'AVATAR_SUMMONED',
+      instanceId: summoned.instanceId,
+      playerId: action.playerId,
+      eventId: `${next.id}:${next.gameEvents?.length ?? 0}:manual-summon:${summoned.instanceId}:${pending.commandId}`
+    });
   }
   return { ok: true, state: next };
 }

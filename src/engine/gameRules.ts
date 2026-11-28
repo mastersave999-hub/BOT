@@ -2,7 +2,7 @@ import type { Card, CardInstance, GameState, PendingExitPrevention, PlayerState 
 import { appendGameEvents, type GameEvent } from './gameEvents';
 import { recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
-import { validateGemPayment } from './gemPayment';
+import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
 
 /**
  * Registered continuous Land Magic auras the engine fully implements. A Land Magic
@@ -63,6 +63,62 @@ export function validateAvatarZone(player: Pick<PlayerState, 'avatarZone'>): str
   if (player.avatarZone.length > 6) return 'Avatar Zone limit is 6 total Avatars and Tokens';
   if (player.avatarZone.some(card => card.card.type !== 'Avatar' && card.card.type !== 'Token')) return 'Avatar Zone contains an invalid card type';
   return null;
+}
+
+/**
+ * Board slots of the Avatar Zone: 4 while only normal Avatars are in play,
+ * 6 once Tokens are active (Rule Book 3.2 Board Area 1 — max 4 Avatars,
+ * max 6 total including Tokens).
+ */
+export function getSummonSlotCount(player: Pick<PlayerState, 'avatarZone'>): number {
+  return player.avatarZone.some(card => card.card.type === 'Token') ? 6 : 4;
+}
+
+/**
+ * 1-based Avatar Zone slots the incoming card may legally occupy right now.
+ * Slot `s` inserts the card at board position `s` (clamped to the current
+ * card count), and every candidate placement must still satisfy both zone
+ * limits before the slot is offered.
+ */
+export function getLegalSummonSlots(
+  player: Pick<PlayerState, 'avatarZone'>,
+  incoming: CardInstance
+): number[] {
+  const maxSlots = getSummonSlotCount(player);
+  const slots: number[] = [];
+  for (let slot = 1; slot <= maxSlots; slot += 1) {
+    const insertAt = Math.min(slot - 1, player.avatarZone.length);
+    const candidate = [
+      ...player.avatarZone.slice(0, insertAt),
+      incoming,
+      ...player.avatarZone.slice(insertAt)
+    ];
+    if (validateAvatarZone({ avatarZone: candidate }) === null) slots.push(slot);
+  }
+  return slots;
+}
+
+/** Inserts a card into the Avatar Zone at a 1-based slot; `ok: false` when the slot is illegal. */
+export function insertAvatarAtSlot(
+  player: Pick<PlayerState, 'avatarZone'>,
+  incoming: CardInstance,
+  slotIndex: number
+): { ok: boolean; avatarZone: CardInstance[]; reason?: string } {
+  if (!Number.isSafeInteger(slotIndex) || slotIndex < 1) {
+    return { ok: false, avatarZone: player.avatarZone, reason: 'Slot index must be a positive integer' };
+  }
+  if (!getLegalSummonSlots(player, incoming).includes(slotIndex)) {
+    return { ok: false, avatarZone: player.avatarZone, reason: 'Slot is not a legal Avatar Zone slot for this summon' };
+  }
+  const insertAt = Math.min(slotIndex - 1, player.avatarZone.length);
+  return {
+    ok: true,
+    avatarZone: [
+      ...player.avatarZone.slice(0, insertAt),
+      incoming,
+      ...player.avatarZone.slice(insertAt)
+    ]
+  };
 }
 
 export function validateConstructZone(player: Pick<PlayerState, 'constructZone'>): string | null {
@@ -209,7 +265,9 @@ export function validateGameState(state: GameState): string | null {
       (candidate.kind === 'MANUAL_ACTIVATE_ABILITY' && typeof candidate.sourceInstanceId === 'string' &&
         Number.isSafeInteger(candidate.abilityIndex) && candidate.abilityIndex >= 0 &&
         Array.isArray(candidate.costInstanceIds) && candidate.costInstanceIds.every(id => typeof id === 'string') &&
-        Array.isArray(candidate.targetInstanceIds) && candidate.targetInstanceIds.every(id => typeof id === 'string'))
+        Array.isArray(candidate.targetInstanceIds) && candidate.targetInstanceIds.every(id => typeof id === 'string')) ||
+      (candidate.kind === 'SUMMON_FROM_HAND' && typeof candidate.playerId === 'string' && !!state.players[candidate.playerId] &&
+        typeof candidate.handInstanceId === 'string' && Number.isSafeInteger(candidate.slotIndex) && candidate.slotIndex >= 1)
     );
     };
     // Phase 8: an optional multi-step queue; a Deck/Hell choice step must be the final step.
@@ -580,7 +638,8 @@ export function payGemAndPlayFromHand(
   actorId: string,
   targetInstanceId: string,
   paymentInstanceIds: string[],
-  requiredCost?: number
+  requiredCost?: number,
+  paymentOptions: GemPaymentOptions = {}
 ): GemPaidPlayResult {
   const player = state.players[actorId];
   if (!player || state.playerOrder[state.currentTurnPlayerIndex] !== actorId || state.currentPhase !== 'MAIN') {
@@ -591,7 +650,10 @@ export function payGemAndPlayFromHand(
     return { ok: false, state, reason: 'GEM payment requires an Avatar or Construct in hand' };
   }
   const cost = requiredCost ?? target.card.cost;
-  const payment = validateGemPayment(player.hand, target, paymentInstanceIds, cost);
+  // The engine command must apply the same Gem-color rules the legality layer
+  // used to authorize the action — including continuous auras that turn hand
+  // Gems colorless (ไร้สี), which are valid for ANY colored Cost.
+  const payment = validateGemPayment(player.hand, target, paymentInstanceIds, cost, paymentOptions);
   if (!payment.valid) return { ok: false, state, reason: 'Invalid GEM payment' };
 
   const paidCards = player.hand.filter(card => paymentInstanceIds.includes(card.instanceId));
