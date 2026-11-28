@@ -312,6 +312,8 @@ export interface PendingManualOverride {
   commandId: string;
   approvals: string[];
   rejections: string[];
+  /** AD_MUA: every surviving player other than the actor must approve; DUEL leaves this implicit. */
+  requiredApproverIds?: string[];
   context?: ManualOverrideContext;
 }
 

@@ -133,9 +133,13 @@ export function dispatchTriggersForEvent(state: GameState, event: GameEvent): Ga
   }));
   const existingWindow = state.reactionWindow;
   const turnOwnerId = state.playerOrder[state.currentTurnPlayerIndex];
-  if (!turnOwnerId || state.playerOrder.length !== 2) return state;
-  const opponent = state.playerOrder.find(id => id !== turnOwnerId);
-  if (!opponent) return state;
+  if (!turnOwnerId) return state;
+  // AD_MUA house rules: priority rotates clockwise from the next surviving player
+  // after the turn owner; for DUEL this reduces to the previous [opponent, owner].
+  const ownerIndex = state.playerOrder.indexOf(turnOwnerId);
+  const priorityOrder = [...state.playerOrder.slice(ownerIndex + 1), ...state.playerOrder.slice(0, ownerIndex + 1)];
+  const priorityPlayerId = priorityOrder[0];
+  if (!priorityPlayerId) return state;
   const nextSequence = (state.reactionSequence ?? 0) + Number(!existingWindow);
   const reactionWindow = existingWindow
     ? { ...existingWindow, chain: [...(existingWindow.chain ?? []), ...additions], revision: (existingWindow.revision ?? 0) + 1 }
@@ -143,9 +147,9 @@ export function dispatchTriggersForEvent(state: GameState, event: GameEvent): Ga
         id: `${state.id}:${nextSequence}:trigger:${event.eventId}`,
         trigger: actorTrigger,
         turnOwnerId,
-        priorityPlayerId: opponent,
+        priorityPlayerId,
         passedPlayerIds: [],
-        priorityOrder: [opponent, turnOwnerId],
+        priorityOrder,
         chain: additions,
         revision: 0
       };

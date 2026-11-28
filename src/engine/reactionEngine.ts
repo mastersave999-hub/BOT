@@ -152,7 +152,6 @@ function rotatePriorityOrder(state: GameState, playerId: string): string[] {
 }
 
 export function isReactionWindowStructurallyValid(state: GameState): boolean {
-  if (state.playerOrder.length > 2) return false;
   const window = state.reactionWindow;
   if (!window || window.turnOwnerId !== state.playerOrder[state.currentTurnPlayerIndex]) return false;
   if (!state.playerOrder.includes(window.priorityPlayerId)) return false;
@@ -248,8 +247,10 @@ export function openReactionWindow(
   trigger: ReactionTrigger,
   pendingAction?: ReactionWindow['pendingAction']
 ): GameState {
-  // Rule Book 3.2 p.18 defines priority for Duel only; do not invent a 3–4 player order.
-  if (state.playerOrder.length > 2 || state.reactionWindow || state.pendingDeckChoice || state.pendingHellChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || !state.playerOrder.includes(trigger.actorId)) return state;
+  // Rule Book 3.2 p.18 defines Duel priority; the AD_MUA house rules extend the
+  // same window clockwise across every surviving player (eliminated seats are
+  // already absent from playerOrder).
+  if (state.reactionWindow || state.pendingDeckChoice || state.pendingHellChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || !state.playerOrder.includes(trigger.actorId)) return state;
   const turnOwnerId = state.playerOrder[state.currentTurnPlayerIndex];
   if (!turnOwnerId || turnOwnerId !== trigger.actorId) return state;
 

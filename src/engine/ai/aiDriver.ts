@@ -400,7 +400,7 @@ function resolveManualOverrideForAi(state: GameState, aiPlayerId: string): AiSte
   if (!pending || pending.actorId === aiPlayerId) {
     return { kind: 'WAITING', state, logs: [], reason: 'Manual override is not awaiting AI approval' };
   }
-  const result = autoApproveManualOverride(state);
+  const result = autoApproveManualOverride(state, aiPlayerId);
   if (!result.ok) {
     return { kind: 'WAITING', state, logs: [], reason: result.reason ?? 'Manual override approval failed' };
   }
@@ -1177,7 +1177,11 @@ export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
   if (state.pendingEndPhaseDiscardPlayerId === aiPlayerId) return true;
   if (state.pendingDeckChoice?.authorizedViewerId === aiPlayerId) return true;
   if (state.pendingHellChoice?.authorizedViewerId === aiPlayerId) return true;
-  if (state.pendingManualOverride && state.pendingManualOverride.actorId !== aiPlayerId) return true;
+  if (state.pendingManualOverride && state.pendingManualOverride.actorId !== aiPlayerId) {
+    // Multi-approver Ad-Mua: a seat that already responded must not block the scheduler.
+    const pending = state.pendingManualOverride;
+    return !pending.approvals.includes(aiPlayerId) && !pending.rejections.includes(aiPlayerId);
+  }
   if (state.pendingDeckSearchVerification?.verifierPlayerIds.includes(aiPlayerId)) return true;
   if (state.pendingExitPrevention?.preventionPlayerId === aiPlayerId &&
     !state.pendingExitPrevention.usedActivatedPrevention) return true;

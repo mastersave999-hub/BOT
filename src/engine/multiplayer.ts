@@ -168,9 +168,37 @@ function collectPlayerCardInstances(player: GameState['players'][string]): CardI
   return result;
 }
 
+/**
+ * Ad-Mua eliminations shrink playerOrder. A post-elimination order is legal only when
+ * it is a strict order-preserving subsequence of the previous order and every removed
+ * seat is recorded as eliminated with empty board zones — forged insertions, turn
+ * reordering, and removals of live players stay rejected.
+ */
+function isEliminationSafePlayerOrder(previous: GameState, incoming: GameState): boolean {
+  if (JSON.stringify(incoming.playerOrder) === JSON.stringify(previous.playerOrder)) return true;
+  if (incoming.mode !== 'AD_MUA') return false;
+  const removedIds = previous.playerOrder.filter(id => !incoming.playerOrder.includes(id));
+  if (removedIds.length === 0) return false;
+  const eliminatedIds = new Set([...(previous.eliminatedPlayerIds ?? []), ...(incoming.eliminatedPlayerIds ?? [])]);
+  let cursor = 0;
+  if (!incoming.playerOrder.every(id => {
+    const index = previous.playerOrder.indexOf(id, cursor);
+    if (index === -1) return false;
+    cursor = index + 1;
+    return true;
+  })) return false;
+  return removedIds.every(id => {
+    if (!eliminatedIds.has(id)) return false;
+    const player = incoming.players[id];
+    if (!player) return false;
+    return (['deck', 'hand', 'lifeDeck', 'avatarZone', 'constructZone', 'magicZone', 'hell', 'darkDimension'] as const)
+      .every(zone => player[zone].length === 0);
+  });
+}
+
 export function isLegalGameStateSync(previous: GameState, incoming: GameState, senderPlayerId: string): boolean {
   if (!isGameStateValidForSync(incoming) || incoming.id !== previous.id || incoming.mode !== previous.mode || incoming.ruleMode !== previous.ruleMode ||
-    JSON.stringify(incoming.playerOrder) !== JSON.stringify(previous.playerOrder) ||
+    !isEliminationSafePlayerOrder(previous, incoming) ||
     Object.keys(incoming.players).sort().join('|') !== Object.keys(previous.players).sort().join('|') ||
     Object.entries(previous.players).some(([id, player]) => incoming.players[id]?.seat !== player.seat)) return false;
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];

@@ -441,6 +441,8 @@ export function beginManualOverrideQueue(
     commandId,
     approvals: [],
     rejections: [],
+    // AD_MUA: every surviving player other than the actor must approve.
+    ...(state.mode === 'AD_MUA' ? { requiredApproverIds: state.playerOrder.filter(id => id !== actorId) } : {}),
     ...(context ? { context } : {})
   };
   const candidate: GameState = {
@@ -793,7 +795,13 @@ export function approveManualOverride(state: GameState, approverId: string, comm
   }
   const approvals = [...pending.approvals, approverId];
   const processedCommandIds = commandId ? [...(state.processedCommandIds ?? []), commandId].slice(-128) : state.processedCommandIds;
-  const requiredApprovers = state.playerOrder.filter(id => id !== pending.actorId && state.players[id]).length;
+  const requiredApproverIds = pending.requiredApproverIds
+    ? pending.requiredApproverIds.filter(id => state.players[id])
+    : state.playerOrder.filter(id => id !== pending.actorId && state.players[id]);
+  if (!requiredApproverIds.includes(approverId)) {
+    return { ok: false, state, reason: 'This player is not a required approver' };
+  }
+  const requiredApprovers = requiredApproverIds.length;
   if (approvals.length < requiredApprovers) {
     const candidate: GameState = {
       ...state,
@@ -855,11 +863,17 @@ export function rejectManualOverride(state: GameState, rejectorId: string, comma
   };
 }
 
-/** Applies the staged override immediately; used for offline matches where the AI consents. */
-export function autoApproveManualOverride(state: GameState): ManualOverrideResult {
+/** Applies the staged override immediately; used for offline matches where the AI consents.
+ *  With an explicit approverId the named seat approves; otherwise the first surviving
+ *  required approver that has not responded yet is chosen. */
+export function autoApproveManualOverride(state: GameState, approverId?: string): ManualOverrideResult {
   const pending = state.pendingManualOverride;
   if (!pending) return { ok: false, state, reason: 'No manual override is pending' };
-  const approver = state.playerOrder.find(id => id !== pending.actorId && state.players[id]);
-  if (!approver) return { ok: false, state, reason: 'No other player can approve the override' };
+  const candidates = pending.requiredApproverIds ?? state.playerOrder;
+  const approver = approverId ?? candidates.find(id => id !== pending.actorId && state.players[id] &&
+    !pending.approvals.includes(id) && !pending.rejections.includes(id));
+  if (!approver || approver === pending.actorId || !state.players[approver]) {
+    return { ok: false, state, reason: 'No other player can approve the override' };
+  }
   return approveManualOverride(state, approver);
 }
