@@ -66,6 +66,19 @@ const actionOptionSchema = z.object({
   summary: z.string().max(600)
 })
 
+const opponentSummarySchema = z.object({
+  playerId: z.string().max(80).optional(),
+  name: z.string().max(120),
+  isCritical: z.boolean(),
+  handCount: z.number().int().nonnegative(),
+  avatarZone: z.array(cardSummarySchema).max(12),
+  constructZone: z.array(cardSummarySchema).max(12),
+  magicZone: z.array(cardSummarySchema).max(12),
+  hellFaceUp: z.array(cardSummarySchema).max(40),
+  deckCount: z.number().int().nonnegative(),
+  lifeDeck: lifeDeckSchema
+})
+
 const decisionContextSchema = z.object({
   aiPlayerId: z.string().min(1).max(80),
   activePlayerId: z.string().min(1).max(80),
@@ -89,17 +102,9 @@ const decisionContextSchema = z.object({
       opponentTurnRemaining: z.number()
     })
   }),
-  opponent: z.object({
-    name: z.string().max(120),
-    isCritical: z.boolean(),
-    handCount: z.number().int().nonnegative(),
-    avatarZone: z.array(cardSummarySchema).max(12),
-    constructZone: z.array(cardSummarySchema).max(12),
-    magicZone: z.array(cardSummarySchema).max(12),
-    hellFaceUp: z.array(cardSummarySchema).max(40),
-    deckCount: z.number().int().nonnegative(),
-    lifeDeck: lifeDeckSchema
-  }),
+  opponent: opponentSummarySchema,
+  // Ad-Mua: up to 3 surviving opponents, clockwise from the acting AI.
+  opponents: z.array(opponentSummarySchema).max(3).optional(),
   landMagicZone: cardSummarySchema.nullable(),
   pending: z.object({
     deckChoice: z.object({

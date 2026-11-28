@@ -225,16 +225,30 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     }
   };
 
-  const startMatch = (mode: 'DUEL' | 'AD_MUA', opponentName = 'ผู้เล่นฝ่ายตรงข้าม (AI Opponent)') => {
+  const startMatch = (
+    mode: 'DUEL' | 'AD_MUA',
+    opponentName = 'ผู้เล่นฝ่ายตรงข้าม (AI Opponent)',
+    adMuaPlayerCount: 3 | 4 = 3
+  ) => {
     const sampleCards = sampleCardsData as Card[];
-    const aiMainCandidates = shuffled(sampleCards.filter(card => card.type !== 'Life'));
-    const aiLifeCandidates = shuffled(sampleCards.filter(card => card.type === 'Life'));
-    const aiMainPool = aiMainCandidates.length >= 50
-      ? aiMainCandidates.slice(0, 50)
-      : (starterDeckData.mainDeck as Card[]);
-    const aiLifePool = aiLifeCandidates.length >= 5
-      ? aiLifeCandidates.slice(0, 5)
-      : (starterDeckData.lifeDeck as Card[]);
+
+    // Ad-Mua: every AI seat draws its own shuffled 50-card sample pool so the
+    // 3-4 player match does not play against N copies of one deck.
+    const buildAiSide = (seatIndex: number): LocalMatchSide => {
+      const mainCandidates = shuffled(sampleCards.filter(card => card.type !== 'Life'));
+      const lifeCandidates = shuffled(sampleCards.filter(card => card.type === 'Life'));
+      return {
+        // Ad-Mua seats are named after their table seat (2nd-4th player).
+        name: mode === 'AD_MUA' ? `AI ผู้เล่น ${seatIndex + 2}` : opponentName,
+        mainDeck: mainCandidates.length >= 50
+          ? mainCandidates.slice(0, 50)
+          : (starterDeckData.mainDeck as Card[]),
+        lifeDeck: lifeCandidates.length >= 5
+          ? lifeCandidates.slice(0, 5)
+          : (starterDeckData.lifeDeck as Card[]),
+        hideHand: true
+      };
+    };
 
     // Use custom decks if built, otherwise official starter deck
     const mainCardsPool = shuffled(
@@ -244,20 +258,16 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       customLifeDeck && customLifeDeck.length === 5 ? customLifeDeck : (starterDeckData.lifeDeck as Card[])
     );
 
-    // Rule Book 3.2 Game Set up: both sides start with empty field zones —
+    // Rule Book 3.2 Game Set up: every side starts with empty field zones —
     // no Avatar is pre-spawned; the AI summons during its own Main Phase.
-    const sides: [LocalMatchSide, LocalMatchSide] = [
+    const aiSideCount = mode === 'AD_MUA' ? adMuaPlayerCount - 1 : 1;
+    const sides: LocalMatchSide[] = [
       {
         name: user ? user.username : 'ผู้เล่นฝั่งเรา (You)',
         mainDeck: mainCardsPool,
         lifeDeck: lifeCardsPool
       },
-      {
-        name: opponentName,
-        mainDeck: aiMainPool,
-        lifeDeck: aiLifePool,
-        hideHand: true
-      }
+      ...Array.from({ length: aiSideCount }, (_, seat) => buildAiSide(seat))
     ];
     const initialGame = createLocalMatchState(mode, sides);
     // Kept so the pause menu's Restart can rebuild this exact matchup.
@@ -474,20 +484,13 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
             เข้าดวลทันที (Quick Match)
           </button>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => setCurrentView('LOBBY')}
               className="flex items-center justify-center gap-1.5 rounded-xl border border-amber-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-amber-200 shadow transition hover:border-amber-400/60 hover:bg-slate-900"
             >
               <Globe className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
               ห้องออนไลน์ 2–4 คน
-            </button>
-            <button
-              onClick={() => startMatch('AD_MUA')}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-purple-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-purple-200 shadow transition hover:border-purple-400/60 hover:bg-slate-900"
-            >
-              <Users className="h-3.5 w-3.5 text-purple-400" aria-hidden="true" />
-              อัดมั่ว 3–4 คน
             </button>
             <button
               onClick={() => {
@@ -498,6 +501,20 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
             >
               <Library className="h-3.5 w-3.5 text-slate-300" aria-hidden="true" />
               จัดเด็ค (Deck Builder)
+            </button>
+            <button
+              onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 3)}
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-purple-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-purple-200 shadow transition hover:border-purple-400/60 hover:bg-slate-900"
+            >
+              <Users className="h-3.5 w-3.5 text-purple-400" aria-hidden="true" />
+              อัดมั่ว 3 คน (ฉัน + 2 AI)
+            </button>
+            <button
+              onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 4)}
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-purple-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-purple-200 shadow transition hover:border-purple-400/60 hover:bg-slate-900"
+            >
+              <Users className="h-3.5 w-3.5 text-purple-400" aria-hidden="true" />
+              อัดมั่ว 4 คน (ฉัน + 3 AI)
             </button>
           </div>
         </div>

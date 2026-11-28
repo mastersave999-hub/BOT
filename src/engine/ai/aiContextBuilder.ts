@@ -71,6 +71,20 @@ export interface AiActionOption {
   summary: string;
 }
 
+/** Redacted per-opponent summary; hidden hand/deck/LIFE identities never appear. */
+export interface AiOpponentSummary {
+  playerId: string;
+  name: string;
+  isCritical: boolean;
+  handCount: number; // count only — hidden hand identities are never included
+  avatarZone: AiCardSummary[];
+  constructZone: AiCardSummary[];
+  magicZone: AiCardSummary[];
+  hellFaceUp: AiCardSummary[];
+  deckCount: number; // count only — deck order is never included
+  lifeDeck: { faceUp: AiCardSummary[]; faceDownCount: number };
+}
+
 export interface AiContext {
   aiPlayerId: string;
   activePlayerId: string;
@@ -91,17 +105,9 @@ export interface AiContext {
     lifeDeck: { faceUp: AiCardSummary[]; faceDownCount: number };
     reactBudget: { ownTurnRemaining: number; opponentTurnRemaining: number };
   };
-  opponent: {
-    name: string;
-    isCritical: boolean;
-    handCount: number; // count only — hidden hand identities are never included
-    avatarZone: AiCardSummary[];
-    constructZone: AiCardSummary[];
-    magicZone: AiCardSummary[];
-    hellFaceUp: AiCardSummary[];
-    deckCount: number; // count only — deck order is never included
-    lifeDeck: { faceUp: AiCardSummary[]; faceDownCount: number };
-  };
+  opponent: AiOpponentSummary;
+  /** Ad-Mua: every surviving opponent, ordered clockwise starting after the AI. */
+  opponents: AiOpponentSummary[];
   landMagicZone: AiCardSummary | null;
   pending: {
     deckChoice?: { kind: string; candidates: AiCardSummary[]; minSelect: number; maxSelect: number; destination: string };
@@ -164,6 +170,22 @@ function summarizeLifeDeck(zone: CardInstance[]): { faceUp: AiCardSummary[]; fac
   };
 }
 
+function summarizeOpponent(view: GameState, opponentId: string): AiOpponentSummary {
+  const opponent = view.players[opponentId];
+  return {
+    playerId: opponentId,
+    name: opponent?.name ?? opponentId,
+    isCritical: opponent?.isCritical ?? false,
+    handCount: opponent?.hand.length ?? 0,
+    avatarZone: summarizeZone(opponent?.avatarZone ?? []),
+    constructZone: summarizeZone(opponent?.constructZone ?? []),
+    magicZone: summarizeZone(opponent?.magicZone ?? []),
+    hellFaceUp: (opponent?.hell ?? []).filter(instance => instance.isFaceUp).map(summarizeCard),
+    deckCount: opponent?.deck.length ?? 0,
+    lifeDeck: summarizeLifeDeck(opponent?.lifeDeck ?? [])
+  };
+}
+
 function summarizeGameEvents(state: GameState, viewerId: string): string[] {
   return (state.gameEvents ?? []).slice(-6).map(({ sequence, event }) => {
     const parts = [`#${sequence}`, event.type, `actor=${('actorId' in event && event.actorId) || 'unknown'}`];
@@ -201,8 +223,25 @@ export function buildAiContext(state: GameState, aiPlayerId: string): AiContext 
   // Anti-cheat foundation: hidden zones are replaced with placeholders first.
   const view = redactLifeCardsForViewer(state, aiPlayerId);
   const ai = view.players[aiPlayerId];
-  const opponentId = view.playerOrder.find(id => id !== aiPlayerId);
-  const opponent = opponentId ? view.players[opponentId] : undefined;
+  // Ad-Mua: opponents are listed clockwise starting after the acting AI so the
+  // model reads seat order the same way the turn order runs.
+  const aiIndex = view.playerOrder.indexOf(aiPlayerId);
+  const clockwiseOpponentIds = aiIndex === -1
+    ? view.playerOrder.filter(id => id !== aiPlayerId)
+    : [...view.playerOrder.slice(aiIndex + 1), ...view.playerOrder.slice(0, aiIndex)];
+  const opponents = clockwiseOpponentIds.map(id => summarizeOpponent(view, id));
+  const opponent = opponents[0] ?? {
+    playerId: '',
+    name: 'opponent',
+    isCritical: false,
+    handCount: 0,
+    avatarZone: [],
+    constructZone: [],
+    magicZone: [],
+    hellFaceUp: [],
+    deckCount: 0,
+    lifeDeck: { faceUp: [], faceDownCount: 0 }
+  };
   const activePlayerId = view.playerOrder[view.currentTurnPlayerIndex];
   const isAiTurn = activePlayerId === aiPlayerId;
 
@@ -285,17 +324,8 @@ export function buildAiContext(state: GameState, aiPlayerId: string): AiContext 
       lifeDeck: summarizeLifeDeck(ai?.lifeDeck ?? []),
       reactBudget: ai?.reactMagicBudget ?? { ownTurnRemaining: 0, opponentTurnRemaining: 0 }
     },
-    opponent: {
-      name: opponent?.name ?? 'opponent',
-      isCritical: opponent?.isCritical ?? false,
-      handCount: opponent?.hand.length ?? 0,
-      avatarZone: summarizeZone(opponent?.avatarZone ?? []),
-      constructZone: summarizeZone(opponent?.constructZone ?? []),
-      magicZone: summarizeZone(opponent?.magicZone ?? []),
-      hellFaceUp: (opponent?.hell ?? []).filter(instance => instance.isFaceUp).map(summarizeCard),
-      deckCount: opponent?.deck.length ?? 0,
-      lifeDeck: summarizeLifeDeck(opponent?.lifeDeck ?? [])
-    },
+    opponent,
+    opponents,
     landMagicZone: view.landMagicZone ? summarizeCard(view.landMagicZone) : null,
     pending: {
       ...(view.pendingDeckChoice && view.pendingDeckChoice.authorizedViewerId === aiPlayerId

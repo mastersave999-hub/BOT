@@ -194,16 +194,28 @@ export function finishEndPhaseTurn(state: GameState): GameState {
       } } };
     }
     const nextPlayer = nextState.players[nextPlayerId];
+    // A round completes when the turn rotation returns to the player who opened
+    // it (Ad-Mua: the round counter drives the Global Round 1 no-battle window).
+    const roundStartId = state.roundStartPlayerId ?? state.playerOrder[0];
+    const wrapsRound = nextPlayerId === roundStartId;
     return {
       ...nextState,
       currentTurnPlayerIndex: nextIndex,
       currentPhase: 'DRAW',
       turnNumber,
+      roundNumber: wrapsRound ? state.roundNumber + 1 : state.roundNumber,
+      roundStartPlayerId: roundStartId,
       stateRevision: (prepared.stateRevision ?? 0) + 1,
       eventLog: [
         ...nextState.eventLog,
         { timestamp: Date.now(), type: 'TURN_ENDED', description: `${state.players[activePlayerId]?.name ?? activePlayerId} ended the turn.`, actorId: activePlayerId },
-        { timestamp: Date.now(), type: 'TURN_STARTED', description: `${nextPlayer?.name ?? nextPlayerId} started turn ${turnNumber}.`, actorId: nextPlayerId }
+        { timestamp: Date.now(), type: 'TURN_STARTED', description: `${nextPlayer?.name ?? nextPlayerId} started turn ${turnNumber}.`, actorId: nextPlayerId },
+        ...(wrapsRound ? [{
+          timestamp: Date.now(),
+          type: 'ROUND_STARTED',
+          description: `เริ่มรอบที่ ${state.roundNumber + 1}`,
+          actorId: nextPlayerId
+        }] : [])
       ]
     };
   }, [
@@ -261,6 +273,17 @@ export function eliminatePlayer(
       currentPhase: wasActive ? 'DRAW' : nextState.currentPhase,
       turnNumber: wasActive ? nextState.turnNumber + 1 : nextState.turnNumber,
       players: { ...nextState.players, [playerId]: clearedPlayer },
+      eliminatedPlayerIds: [...(nextState.eliminatedPlayerIds ?? []), playerId],
+      eliminations: [...(nextState.eliminations ?? []), {
+        playerId,
+        roundNumber: nextState.roundNumber,
+        reason
+      }],
+      // When the round starter is eliminated, the next surviving player in turn
+      // order opens the following rounds.
+      roundStartPlayerId: nextState.roundStartPlayerId === playerId && playerOrder.length > 0
+        ? playerOrder[eliminatedIndex % playerOrder.length]
+        : nextState.roundStartPlayerId,
       eventLog: [...nextState.eventLog, {
         timestamp: Date.now(),
         type: 'PLAYER_ELIMINATED',

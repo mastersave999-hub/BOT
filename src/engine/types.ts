@@ -419,6 +419,16 @@ export interface GameState {
   pendingMulliganPlayerId?: string;
   /** Player ids that already resolved their opening-hand Mulligan, in resolution order. */
   mulliganCompletedPlayerIds?: string[];
+  /** Ad-Mua: player ids eliminated from the match, in elimination order. */
+  eliminatedPlayerIds?: string[];
+  /** Ad-Mua elimination history (who, which round, why) for the event feed and UI. */
+  eliminations?: Array<{ playerId: string; roundNumber: number; reason: string }>;
+  /**
+   * The player who opened the current round. `roundNumber` increments when the
+   * turn rotation returns to this player; eliminatePlayer reassigns it to the
+   * next surviving player when the round starter is eliminated.
+   */
+  roundStartPlayerId?: string;
 }
 
 export interface TemporaryControlChange {

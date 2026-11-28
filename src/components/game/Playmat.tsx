@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GameState, CardInstance, Card, DeferredReactionAction, ManualOverrideAction, ManualOverrideContext } from '../../engine/types';
 import {
   isReactionCommandCurrent,
@@ -447,6 +447,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     focusedOpponentId && opponentIds.includes(focusedOpponentId)
       ? focusedOpponentId
       : opponentIds[0] ?? Object.keys(gameState.players).find(id => id !== meId)!;
+  // Local matches: every non-human seat is an AI opponent driven by the engine
+  // (Ad-Mua runs 2-3 AI seats alongside the local player).
+  const aiControlledIds = useMemo(
+    () => (isOnline ? [] : gameState.playerOrder.filter(id => id !== meId)),
+    [isOnline, gameState.playerOrder, meId]
+  );
   const isEliminated = !gameState.playerOrder.includes(meId);
   const activePlayerId = gameState.playerOrder[gameState.currentTurnPlayerIndex];
   const isAttackLockedInFirstRound =
@@ -688,25 +694,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     saveLocalMatch(gameState, null);
   }, [gameState, winnerName, isOnline]);
 
-  // Local AI opponent (Phase A refactor): every decision comes from the pure
+  // Local AI opponents (Phase A refactor): every decision comes from the pure
   // engine driver in src/engine/ai/aiDriver.ts — turn steps, pending Deck/Hell/
   // discard choices, manual-override approval and reaction windows included.
-  // Whenever the AI owns the next decision, schedule exactly one driver step
-  // after a human-like pause; the resulting state change re-triggers this effect.
+  // Multi-AI scheduler (Ad-Mua): whichever AI seat owns the next decision (its
+  // turn, an opening Mulligan, a pending choice, or reaction priority) acts
+  // next; the resulting state change re-triggers this effect.
   useEffect(() => {
     if (isOnline || isPaused || winnerName) return;
-    if (!shouldAiAct(gameState, opponentId)) return;
+    const actingAiId = aiControlledIds.find(id => shouldAiAct(gameState, id));
+    if (!actingAiId) return;
     const delay = AI_STEP_MIN_MS + Math.floor(Math.random() * AI_STEP_JITTER_MS);
     let cancelled = false;
     const timer = setTimeout(() => {
       void (async () => {
         // Strategic decisions consult the Gemini brain via /api/ai/decide;
         // trivial decisions stay on the local heuristic fast path.
-        const outcome = await runAiTurnStepWithBrain(gameState, opponentId);
+        const outcome = await runAiTurnStepWithBrain(gameState, actingAiId);
         if (cancelled) return;
         if (outcome.kind === 'WAITING') return;
         if (outcome.winnerId) setWinnerName(outcome.state.players[outcome.winnerId]?.name ?? outcome.winnerId);
-        if (outcome.pendingAction && outcome.pendingAction.actorId !== opponentId) {
+        if (outcome.pendingAction && outcome.pendingAction.actorId !== actingAiId) {
           // The window closed with a deferred action owned by the human player.
           finishDeferredReactionAction(outcome.state, outcome.pendingAction);
           return;
@@ -721,7 +729,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [gameState, isOnline, opponentId, isPaused, winnerName]);
+  }, [gameState, isOnline, isPaused, winnerName, aiControlledIds]);
 
   const leaveMatch = () => {
     link?.close();
@@ -859,10 +867,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   };
 
   const finishDeferredReactionAction = (state: GameState, action?: DeferredReactionAction) => {
-    // Phase A: deferred actions owned by the local AI opponent are resolved by the
+    // Phase A: deferred actions owned by a local AI seat are resolved by the
     // pure AI driver; only human-owned actions reach the UI prompts below.
-    if (!isOnline && action && action.actorId === opponentId) {
-      const outcome = applyAiDeferredAction(state, action, opponentId);
+    if (!isOnline && action && aiControlledIds.includes(action.actorId)) {
+      const outcome = applyAiDeferredAction(state, action, action.actorId);
       if (outcome.winnerId) setWinnerName(outcome.state.players[outcome.winnerId]?.name ?? outcome.winnerId);
       setGameState(outcome.state);
       if (outcome.kind === 'DONE') {

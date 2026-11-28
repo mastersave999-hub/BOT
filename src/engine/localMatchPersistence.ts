@@ -4,7 +4,7 @@ import type { LocalMatchSide } from './localMatch';
 export interface StoredLocalMatch {
   state: GameState;
   /** Deck pools the match was created from, kept so Restart can rebuild it. */
-  sides?: [LocalMatchSide, LocalMatchSide];
+  sides?: LocalMatchSide[];
   /** Set once the match has a winner; a finished match is never resumable. */
   winnerName?: string | null;
   savedAt: number;
@@ -50,7 +50,7 @@ export function saveLocalMatch(state: GameState, winnerName: string | null): voi
   }
 }
 
-export function saveLocalMatchSides(sides: [LocalMatchSide, LocalMatchSide]): void {
+export function saveLocalMatchSides(sides: LocalMatchSide[]): void {
   try {
     const existing = readRecord();
     writeRecord({ ...existing, sides, savedAt: Date.now() });

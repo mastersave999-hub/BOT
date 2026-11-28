@@ -233,8 +233,10 @@ export function deriveLegalAvatarActions(
   if (isNotActivePlayer(state, playerId)) return [];
   if (state.currentPhase !== 'BATTLE') return [];
   if (blockedByPendingChoice(state)) return [];
-  // AD_MUA first round: no player may attack until the last player of the round has taken a turn.
-  if (state.mode === 'AD_MUA' && state.turnNumber < state.playerOrder.length) return [];
+  // AD_MUA first round: no player may attack until the last player of the round
+  // has taken a turn. The original seat count is used (the players record keeps
+  // eliminated Ad-Mua players), so a round-1 elimination cannot release the lock early.
+  if (state.mode === 'AD_MUA' && state.turnNumber < Object.keys(state.players).length) return [];
   if (avatar.isRested) return [];
   return [{ kind: 'DECLARE_ATTACK', label: AVATAR_ACTION_LABELS.DECLARE_ATTACK }];
 }
