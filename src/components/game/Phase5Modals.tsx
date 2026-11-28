@@ -13,6 +13,7 @@ import type {
 } from '../../engine/types';
 import { describeManualOverrideAction } from '../../engine/hybridMode';
 import { parseCardText } from '../../engine/cardTextAdapter';
+import { getSummonSlotCount } from '../../engine/gameRules';
 import { ClassificationBadge, OrnamentDivider } from './botTheme';
 
 function findInstances(state: GameState, ownerPlayerId: string, zone: 'deck' | 'hell', ids: string[]): Card[] {
@@ -291,6 +292,8 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
   const [targetId, setTargetId] = useState<string>(manualCard?.instanceId ?? fieldCards[0]?.instanceId ?? '');
   const [lifeTarget, setLifeTarget] = useState<string>(actorId);
   const [discardId, setDiscardId] = useState<string>('');
+  const [summonHandId, setSummonHandId] = useState<string>('');
+  const [summonSlot, setSummonSlot] = useState('1');
 
   // Deck tab inputs
   const [searchName, setSearchName] = useState('');
@@ -592,6 +595,40 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
           </select>
           <button type="button" disabled={!discardId || queueFull} onClick={() => { addStep({ kind: 'DISCARD_CARD', instanceId: discardId }); setDiscardId(''); }} className={addStepClass}><Plus className="w-3.5 h-3.5" /> เพิ่มขั้นตอนทิ้ง</button>
         </div>
+      </div>
+      {/* Universal Manual Resolver: always-available Avatar summon from hand into
+          a chosen Avatar Zone slot (the engine re-validates the slot on apply). */}
+      <div className={groupClass}>
+        <p className={groupTitleClass}>อัญเชิญ Avatar จากมือ (Summon from Hand)</p>
+        <div className="grid grid-cols-2 gap-1.5">
+          <select
+            aria-label="เลือก Avatar บนมือเพื่ออัญเชิญ"
+            value={summonHandId}
+            onChange={event => setSummonHandId(event.target.value)}
+            className={inputClass}
+          >
+            <option value="">เลือก Avatar บนมือ…</option>
+            {(me?.hand ?? []).filter(card => card.card.type === 'Avatar').map(card => (
+              <option key={card.instanceId} value={card.instanceId}>{card.card.name}</option>
+            ))}
+          </select>
+          <select
+            aria-label="เลือกช่อง Avatar Zone"
+            value={summonSlot}
+            onChange={event => setSummonSlot(event.target.value)}
+            className={inputClass}
+          >
+            {Array.from({ length: me ? getSummonSlotCount(me) : 4 }, (_, index) => index + 1).map(slot => (
+              <option key={slot} value={slot}>ช่อง {slot}{me && slot <= me.avatarZone.length ? ` (ข้างการ์ด ${me.avatarZone[slot - 1].card.name})` : ''}</option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="button"
+          disabled={!summonHandId || queueFull}
+          onClick={() => { addStep({ kind: 'SUMMON_FROM_HAND', playerId: actorId, handInstanceId: summonHandId, slotIndex: Math.max(1, Number(summonSlot) || 1) }); setSummonHandId(''); }}
+          className={addStepClass}
+        ><Plus className="w-3.5 h-3.5" /> เพิ่มขั้นตอนอัญเชิญจากมือ</button>
       </div>
       <div className={groupClass}>
         <p className={groupTitleClass}>หยิบจากนรก / มิติมืด (Hell Choice)</p>

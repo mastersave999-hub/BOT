@@ -238,7 +238,7 @@ function useCompactViewport(): boolean {
 interface LifeCardTileProps {
   card: CardInstance;
   index: number;
-  /** 'col' fans downward inside the owner's LIFE column; 'row' fans sideways in tight boards. */
+  /** 'col' renders a distinct non-overlapping row in the owner's LIFE column; 'row' fans sideways in tight boards. */
   orientation: 'col' | 'row';
   /** Total tiles in the fan — compresses the sideways overlap so the fan never spills out of its fixed-width zone. */
   count?: number;
@@ -287,7 +287,10 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
       style={orientation === 'row' && overlapped ? { marginLeft: -rowOverlapPx } : undefined}
       className={`bot-life-tile relative shrink-0 cursor-pointer [perspective:700px] transition-all duration-500 rounded border text-[8px] font-bold ${
         orientation === 'col'
-          ? `mx-auto aspect-[59/82] h-[clamp(2.5rem,8dvh,4rem)] w-auto ${overlapped ? '-mt-[clamp(1.4rem,4.5dvh,2.25rem)]' : ''}`
+          ? // Vertical LIFE column: 5 distinct rows, zero overlap — every tile
+            // keeps its full face visible (flex-1 splits the column height evenly
+            // and the 59:82 aspect ratio derives the width from that height).
+            'mx-auto min-h-0 w-auto flex-1 aspect-[59/82] max-w-full'
           : 'aspect-[59/82] h-[clamp(2.25rem,7dvh,3rem)] w-auto'
       } ${card.isFaceUp ? 'z-10 border-emerald-400 shadow-lg shadow-emerald-900/40' : 'border-slate-700'}`}
     >
@@ -478,6 +481,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const selectedHandCard = (selectedHandCardId && me?.hand.find(card => card.instanceId === selectedHandCardId)) || null;
   const isMyTurn = gameState.playerOrder[gameState.currentTurnPlayerIndex] === meId;
   const isSubmittingEndPhaseDiscard = submittedDiscardRevision !== null && submittedDiscardRevision === gameState.pendingEndPhaseDiscardRevision;
+  // Rule Book 3.2 Board Area 1: 4 Avatar slots, expanding to 6 while Tokens exist.
+  // While a paid summon awaits placement these on-mat slots are the tappable chooser.
+  const summonSlotCount = getSummonSlotCount(me);
+  const pendingSummonLegalSlots = pendingSummonSlot
+    ? deriveLegalSummonSlots(gameState, meId, pendingSummonSlot.handCard)
+    : [];
 
   useEffect(() => {
     if (gameState.pendingEndPhaseDiscardPlayerId === meId && isMyTurn && !gameState.reactionWindow) {
@@ -1479,16 +1488,21 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     const requiresGemPayment =
       (handCard.card.type === 'Avatar' || handCard.card.type === 'Construct') && requiredCost > 0;
 
+    // Rule Book 3.2 p.6: a covering selection is resolved to its minimal legal
+    // payment — unnecessary GEM cards are trimmed back to hand, never discarded.
+    const gemValidation = requiresGemPayment && paidCost
+      ? validateGemPayment(me.hand, handCard, discardIds, requiredCost, {
+        colorlessGemInstanceIds: getColorlessGemInstanceIds(gameState, meId, me.hand)
+      })
+      : null;
     if (
-      (requiresGemPayment &&
-        (!paidCost || !validateGemPayment(me.hand, handCard, discardIds, requiredCost, {
-          colorlessGemInstanceIds: getColorlessGemInstanceIds(gameState, meId, me.hand)
-        }).valid)) ||
+      (requiresGemPayment && (!paidCost || !gemValidation?.valid)) ||
       (!requiresGemPayment && discardIds.length > 0)
     ) {
       showNotification('เลือก GEM ที่ถูกต้องและเพียงพอก่อนยืนยัน Cost');
       return;
     }
+    const effectiveDiscardIds = gemValidation?.effectiveSelectedIds ?? discardIds;
 
     if (handCard.card.type === 'Construct') {
       if (me.constructZone.length >= 3 || me.constructZone.some(card => card.card.name === handCard.card.name)) {
@@ -1500,9 +1514,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
 
     setPendingCost(null);
-    const discardedCards = me.hand.filter(c => discardIds.includes(c.instanceId));
+    const discardedCards = me.hand.filter(c => effectiveDiscardIds.includes(c.instanceId));
     const remainingHand = me.hand.filter(
-      c => c.instanceId !== handCard.instanceId && !discardIds.includes(c.instanceId)
+      c => c.instanceId !== handCard.instanceId && !effectiveDiscardIds.includes(c.instanceId)
     );
 
     // Phase 6: the hybrid pipeline still resolves the card automatically here; the
@@ -2408,6 +2422,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         </div>
       )}
 
+      {/* Avatar Zone slot chooser banner (Rule Book 3.2 Board Area 1): the paid
+          summon is placed by tapping one of the highlighted on-mat slots —
+          ช่อง 1..4, expanding to ช่อง 1..6 while Tokens are active. */}
+      {pendingSummonSlot && (
+        <div className="bg-amber-500 text-slate-950 font-bold text-xs px-4 py-1.5 flex items-center justify-between gap-2 z-30 shadow-lg">
+          <span className="min-w-0 truncate">
+            เลือกช่อง Avatar Zone สำหรับ &quot;{pendingSummonSlot.handCard.card.name}&quot; — แตะช่องที่ไฮไลต์บนสนาม (ช่อง 1–{summonSlotCount})
+          </span>
+          <button
+            type="button"
+            onClick={() => setPendingSummonSlot(null)}
+            className="shrink-0 px-2 py-0.5 rounded bg-slate-950/20 hover:bg-slate-950/30 text-[11px]"
+          >
+            ยกเลิก
+          </button>
+        </div>
+      )}
+
       {isEliminated && !winnerName && (
         <div role="status" className="bg-red-950 text-red-200 text-xs font-semibold px-4 py-1.5 z-30 border-b border-red-800">
           คุณถูกกำจัดออกจากเกมแล้ว — กำลังรับชมจนจบเกม
@@ -2554,16 +2586,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <span className="font-mono text-[10px] font-bold text-red-200">{me.lifeDeck.filter(c => !c.isFaceUp).length}</span>
                 </div>
 
-                {/* Horizontal LIFE fan: revealed cards show their real face and are
-                    tappable to inspect; face-down cards fan as card-back edges. */}
-                <div className="flex w-full items-center justify-center overflow-hidden my-auto py-0.5">
+                {/* Vertical LIFE column: 5 distinct rows with a gap and zero
+                    overlap — revealed cards show their real face in full and
+                    stay tappable to inspect; face-down cards show card backs. */}
+                <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-1 py-0.5">
                   {me.lifeDeck.map((lifeCard, idx) => (
                     <LifeCardTile
                       key={lifeCard.instanceId || idx}
                       card={lifeCard}
                       index={idx}
                       count={me.lifeDeck.length}
-                      orientation="row"
+                      orientation="col"
                       onInspect={() => setInspectedCard(lifeCard)}
                     />
                   ))}
@@ -2590,32 +2623,69 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     </span>
                   </div>
 
-                  <div className="flex-1 flex items-center justify-center gap-2 sm:gap-3 py-1">
-                    {me.avatarZone.length === 0 ? null : (
-                      me.avatarZone.map(avatar => (
-                        <div key={avatar.instanceId} className="relative flex flex-col items-center">
-                    <CardView
-                      cardInstance={avatar}
-                      size={isCompactViewport ? 'xs' : 'sm'}
-                      isRested={avatar.isRested}
-                      className={selectedAttackerId === avatar.instanceId ? 'bot-attack-glow' : ''}
-                      onClick={() => handleAvatarClick(avatar, true)}
-                      onInspect={() => setInspectedCard(avatar)}
-                    />
-                          <AvatarStatusChips avatar={avatar} />
-                          {selectedAttackerId === avatar.instanceId && (
-                            <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-black text-[8px] px-1.5 py-0.5 rounded shadow">
-                              โจมตี!
-                            </div>
+                  {/* Distinct tappable Avatar slots (ช่อง 1..4, 1..6 with Tokens).
+                      While a summon awaits placement, tapping a legal slot places
+                      the card exactly there (inserted before that slot's occupant). */}
+                  <div className="flex-1 flex items-center justify-center gap-1.5 sm:gap-3 py-1" aria-label="ช่อง Avatar Zone (ช่อง 1 ถึง ช่อง 6)">
+                    {Array.from({ length: summonSlotCount }, (_, slotIndex) => slotIndex + 1).map(slot => {
+                      const occupant = slot <= me.avatarZone.length ? me.avatarZone[slot - 1] : null;
+                      const legal = pendingSummonSlot ? pendingSummonLegalSlots.includes(slot) : false;
+                      const placeHere = () => {
+                        if (!pendingSummonSlot || !legal) return;
+                        const choice = pendingSummonSlot;
+                        setPendingSummonSlot(null);
+                        performAvatarSummon(choice.handCard, choice.discardIds, choice.paidCost, slot);
+                      };
+                      if (occupant) {
+                        return (
+                          <div key={slot} className="relative flex flex-col items-center">
+                            <CardView
+                              cardInstance={occupant}
+                              size={isCompactViewport ? 'xs' : 'sm'}
+                              isRested={occupant.isRested}
+                              className={`${selectedAttackerId === occupant.instanceId ? 'bot-attack-glow' : ''} ${pendingSummonSlot && legal ? 'ring-2 ring-amber-300/70' : ''}`}
+                              onClick={pendingSummonSlot && legal ? placeHere : () => handleAvatarClick(occupant, true)}
+                              onInspect={() => setInspectedCard(occupant)}
+                            />
+                            <AvatarStatusChips avatar={occupant} />
+                            <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-slate-950/80 px-0.5 text-[7px] font-bold leading-tight text-amber-300/80">
+                              {slot}
+                            </span>
+                            {selectedAttackerId === occupant.instanceId && (
+                              <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-black text-[8px] px-1.5 py-0.5 rounded shadow">
+                                โจมตี!
+                              </div>
+                            )}
+                            {selectedAttackerId && selectedAttackerId !== occupant.instanceId && !occupant.isRested && avatarHasKeyword(occupant, 'สามัคคี') && (
+                              <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-red-600 text-white font-bold text-[8px] px-1.5 py-0.5 rounded shadow animate-bounce">
+                                คลิกใช้สามัคคี
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+                      return (
+                        <button
+                          key={slot}
+                          type="button"
+                          disabled={!pendingSummonSlot || !legal}
+                          aria-label={`ช่องที่ ${slot}${pendingSummonSlot ? (legal ? ' — แตะเพื่ออัญเชิญที่นี่' : ' — อัญเชิญที่ช่องนี้ไม่ได้') : ' (ช่องว่าง)'}`}
+                          onClick={placeHere}
+                          className={`flex ${isCompactViewport ? 'h-[clamp(3.25rem,11dvh,4.5rem)] w-[clamp(2.5rem,8dvh,3.25rem)]' : 'h-24 w-16'} flex-col items-center justify-center gap-0.5 rounded-lg border-2 border-dashed text-center transition ${
+                            pendingSummonSlot && legal
+                              ? 'animate-pulse cursor-pointer border-amber-400 bg-amber-950/30 hover:bg-amber-900/40'
+                              : 'border-slate-800 bg-slate-950/40'
+                          } ${pendingSummonSlot && !legal ? 'opacity-40' : ''}`}
+                        >
+                          <span className={`text-[8px] font-black tracking-wider ${pendingSummonSlot && legal ? 'text-amber-300' : 'text-slate-600'}`}>
+                            ช่อง {slot}
+                          </span>
+                          {pendingSummonSlot && legal && (
+                            <span className="text-[8px] font-bold text-emerald-300">วางที่นี่</span>
                           )}
-                          {selectedAttackerId && selectedAttackerId !== avatar.instanceId && !avatar.isRested && avatarHasKeyword(avatar, 'สามัคคี') && (
-                            <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-red-600 text-white font-bold text-[8px] px-1.5 py-0.5 rounded shadow animate-bounce">
-                              คลิกใช้สามัคคี
-                            </div>
-                          )}
-                        </div>
-                      ))
-                    )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -2953,6 +3023,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           pendingCost.requiredCost,
           { colorlessGemInstanceIds: getColorlessGemInstanceIds(gameState, meId, me.hand) }
         );
+        // Rule Book 3.2 p.6: the engine trims a covering selection to its minimal
+        // legal payment — the trimmed cards stay in hand instead of dead-ending.
+        const effectiveIds = paymentValidation.effectiveSelectedIds ?? pendingCost.selectedDiscardIds;
+        const trimmedCards = selectedCards.filter(c => !effectiveIds.includes(c.instanceId));
         const actionLabel = pendingCost.handCard.card.type === 'Avatar' ? 'อัญเชิญ' : 'ก่อสร้าง';
 
         return (
@@ -3061,13 +3135,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     การ์ดที่เลือก: {selectedCards.length ? selectedCards.map(c => c.card.name).join(' / ') : 'ยังไม่ได้เลือก'}
                   </span>
                   <span className="text-slate-300">
-                    GEM รวม <b className="text-amber-400">{selectedTotal}</b> / {pendingCost.requiredCost}
+                    GEM รวม <b className="text-amber-400">{paymentValidation.valid ? paymentValidation.total : selectedTotal}</b> / {pendingCost.requiredCost}
                   </span>
                 </div>
+                {trimmedCards.length > 0 && (
+                  <p className="text-[10px] leading-snug text-emerald-300">
+                    ตัดการ์ด GEM ส่วนเกินออกตามกติกา (หน้า 6 — ห้ามจ่ายเกินเมื่อ Cost เพียงพอ): {trimmedCards.map(c => c.card.name).join(' / ')} จะอยู่บนมือต่อ
+                  </p>
+                )}
                 <button
                   type="button"
                   disabled={!paymentValidation.valid}
-                  onClick={() => finalizePlayCard(pendingCost.handCard, pendingCost.selectedDiscardIds, true)}
+                  onClick={() => finalizePlayCard(pendingCost.handCard, effectiveIds, true)}
                   className="w-full rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
                 >
                   ยืนยันจ่าย Cost และ{actionLabel}
@@ -3087,76 +3166,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           กำลังรอ {gameState.players[gameState.pendingMulliganPlayerId]?.name ?? 'ผู้เล่น'} เปลี่ยนมือเทิร์นแรก (Mulligan)…
         </div>
       )}
-
-      {/* Avatar Zone slot chooser for a paid summon (Rule Book 3.2 Board Area 1):
-          the summoning player taps the slot — 1..4, or 1..6 while Tokens are active. */}
-      {pendingSummonSlot && (() => {
-        const legalSlots = deriveLegalSummonSlots(gameState, meId, pendingSummonSlot.handCard);
-        const maxSlots = getSummonSlotCount(me);
-        return (
-          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="summon-slot-title"
-              className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-md w-full p-4 space-y-3 max-h-[85dvh] overflow-y-auto shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
-                <h3 id="summon-slot-title" className="font-bold text-sm text-amber-400">
-                  เลือกช่อง Avatar Zone สำหรับ &quot;{pendingSummonSlot.handCard.card.name}&quot;
-                </h3>
-                <button
-                  type="button"
-                  aria-label="ยกเลิกการเลือกช่องอัญเชิญ"
-                  onClick={() => setPendingSummonSlot(null)}
-                  className="text-slate-400 hover:text-white"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                แตะช่องที่ต้องการเพื่ออัญเชิญ (ช่อง {maxSlots} ช่องตามกติกา — Tokens ทำให้ใช้ได้ถึง 6 ช่อง) การ์ดใหม่จะวางไว้หน้าการ์ดในช่องนั้น
-              </p>
-              <div className="grid grid-cols-3 gap-2" aria-label="ช่อง Avatar Zone">
-                {Array.from({ length: maxSlots }, (_, index) => index + 1).map(slot => {
-                  const legal = legalSlots.includes(slot);
-                  const occupant = slot <= me.avatarZone.length ? me.avatarZone[slot - 1] : null;
-                  return (
-                    <button
-                      key={slot}
-                      type="button"
-                      disabled={!legal}
-                      aria-label={`อัญเชิญลงช่องที่ ${slot}${occupant ? ` (ข้างการ์ด ${occupant.card.name})` : ' (ช่องว่าง)'}`}
-                      onClick={() => {
-                        setPendingSummonSlot(null);
-                        performAvatarSummon(pendingSummonSlot.handCard, pendingSummonSlot.discardIds, pendingSummonSlot.paidCost, slot);
-                      }}
-                      className={`flex min-h-[4.5rem] flex-col items-center justify-center gap-0.5 rounded-xl border-2 p-2 text-center transition ${
-                        legal
-                          ? 'border-amber-400/70 bg-amber-950/30 hover:bg-amber-900/40 cursor-pointer'
-                          : 'border-slate-800 bg-slate-950 cursor-not-allowed opacity-50'
-                      }`}
-                    >
-                      <span className={`text-[10px] font-black tracking-wider ${legal ? 'text-amber-300' : 'text-slate-500'}`}>ช่อง {slot}</span>
-                      {occupant && (
-                        <span className="max-w-full truncate text-[9px] text-slate-400">{occupant.card.name}</span>
-                      )}
-                      {legal && <span className="text-[9px] font-bold text-emerald-300">อัญเชิญที่นี่</span>}
-                    </button>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                onClick={() => setPendingSummonSlot(null)}
-                className="w-full py-2 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs"
-              >
-                ยกเลิกการอัญเชิญ
-              </button>
-            </div>
-          </div>
-        );
-      })()}
 
       {/* Keyword Reference Modal (From Playmat Bottom-Left Legend) */}
       {showKeywordsModal && (
@@ -3197,10 +3206,29 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             <p className="text-[10px] text-slate-500">เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด) — แตะการ์ดเพื่อดูรายละเอียด</p>
             <div className="grid grid-cols-3 gap-2">
               {pileTopToBottom(showHellModal === 'ME' ? me.hell : opponent.hell).map((c, idx) => (
-                <div key={`${c.instanceId}-${idx}`} onClick={() => setInspectedCard(c)} className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] cursor-pointer hover:border-amber-500">
-                  <div className="font-bold text-slate-200 truncate">{idx === 0 ? '🃏 ' : ''}{c.card.name}</div>
-                  <div className="text-[9px] text-slate-400">{c.card.type} • {c.card.printId}</div>
-                </div>
+                <button
+                  key={`${c.instanceId}-${idx}`}
+                  type="button"
+                  onClick={() => setInspectedCard(c)}
+                  aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
+                  className="relative overflow-hidden rounded-lg border-2 border-slate-800 text-left transition hover:border-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <img
+                    src={c.card.imageUrl}
+                    alt={c.card.name}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-24 w-full object-cover"
+                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                  />
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                    {c.card.name}
+                  </span>
+                  {idx === 0 && (
+                    <span className="absolute left-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">ใบล่าสุด</span>
+                  )}
+                </button>
               ))}
               {(showHellModal === 'ME' ? me.hell : opponent.hell).length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มีการ์ดในนรก</div>
@@ -3225,10 +3253,29 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             <p className="text-[10px] text-slate-500">โซนสาธารณะสำหรับการ์ดที่ถูกนำออกจากเกม (Banish) ตาม Rule Book 3.2 — เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด)</p>
             <div className="grid grid-cols-3 gap-2">
               {pileTopToBottom(me.darkDimension).map((c, idx) => (
-                <div key={`${c.instanceId}-${idx}`} onClick={() => setInspectedCard(c)} className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] cursor-pointer hover:border-amber-500">
-                  <div className="font-bold text-slate-200 truncate">{idx === 0 ? '🃏 ' : ''}{c.card.name}</div>
-                  <div className="text-[9px] text-slate-400">{c.card.type} • {c.card.printId}</div>
-                </div>
+                <button
+                  key={`${c.instanceId}-${idx}`}
+                  type="button"
+                  onClick={() => setInspectedCard(c)}
+                  aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
+                  className="relative overflow-hidden rounded-lg border-2 border-slate-800 text-left transition hover:border-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <img
+                    src={c.card.imageUrl}
+                    alt={c.card.name}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-24 w-full object-cover"
+                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                  />
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                    {c.card.name}
+                  </span>
+                  {idx === 0 && (
+                    <span className="absolute left-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">ใบล่าสุด</span>
+                  )}
+                </button>
               ))}
               {me.darkDimension.length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มีการ์ดถูกเนรเทศไปมิติมืด</div>
