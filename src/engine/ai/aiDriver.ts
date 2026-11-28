@@ -79,6 +79,12 @@ function otherPlayerId(state: GameState, playerId: string): string | undefined {
   return state.playerOrder.find(id => id !== playerId);
 }
 
+/** True when the instance is a face-up Avatar on any player's field. */
+function isFaceUpAvatarOnField(state: GameState, instanceId: string): boolean {
+  return state.playerOrder.some(id =>
+    state.players[id]?.avatarZone.some(card => card.instanceId === instanceId && card.isFaceUp));
+}
+
 /** Deck-out (DUEL) / elimination (AD_MUA) win detection shared by every step. */
 function detectDeckOut(state: GameState): { state: GameState; winnerId?: string } {
   const deckOutPlayer = state.playerOrder.find(id => {
@@ -776,7 +782,9 @@ export function applyHandAction(
   state: GameState,
   aiPlayerId: string,
   handCard: CardInstance,
-  kind: HandActionKind
+  kind: HandActionKind,
+  /** Optional LLM-brain overrides; both are re-validated by the engine gates. */
+  overrides: { gemPaymentIds?: string[]; targetAvatarId?: string } = {}
 ): HandActionResult | null {
   const ai = state.players[aiPlayerId];
   if (!ai) return null;
@@ -788,10 +796,22 @@ export function applyHandAction(
   let discardIds: string[] = [];
   if (requiresGemPayment) {
     const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, aiPlayerId, ai.hand);
-    const payment = selectGemPayment(ai.hand, handCard, requiredCost, colorlessGemInstanceIds);
-    if (!payment) return null;
-    const validation = validateGemPayment(ai.hand, handCard, payment, requiredCost, { colorlessGemInstanceIds });
-    if (!validation.valid) return null;
+    let payment: string[] | null = null;
+    if (overrides.gemPaymentIds) {
+      // LLM-proposed payment: the engine is still the final authority. An
+      // invalid subset aborts the whole LLM move so the caller falls back.
+      const proposed = overrides.gemPaymentIds.filter(id =>
+        id !== handCard.instanceId && ai.hand.some(card => card.instanceId === id));
+      const validation = validateGemPayment(ai.hand, handCard, proposed, requiredCost, { colorlessGemInstanceIds });
+      if (validation.valid) payment = proposed;
+    }
+    if (!payment) {
+      if (overrides.gemPaymentIds) return null; // invalid LLM GEM subset → discard the move
+      payment = selectGemPayment(ai.hand, handCard, requiredCost, colorlessGemInstanceIds);
+      if (!payment) return null;
+      const validation = validateGemPayment(ai.hand, handCard, payment, requiredCost, { colorlessGemInstanceIds });
+      if (!validation.valid) return null;
+    }
     discardIds = payment;
   }
   const paidCost = requiredCost === 0 || discardIds.length > 0;
@@ -911,9 +931,11 @@ export function applyHandAction(
     }
 
     if (subtype === 'Modification') {
-      const target = [...updatedAi.avatarZone]
-        .filter(avatar => checkModificationEquip(handCard.card, avatar.card).legal)
-        .sort((a, b) => calculateNetPower(b) - calculateNetPower(a))[0];
+      const equipable = [...updatedAi.avatarZone]
+        .filter(avatar => checkModificationEquip(handCard.card, avatar.card).legal);
+      const target = overrides.targetAvatarId
+        ? equipable.find(avatar => avatar.instanceId === overrides.targetAvatarId)
+        : equipable.sort((a, b) => calculateNetPower(b) - calculateNetPower(a))[0];
       if (!target) return null;
       const updatedAvatars = updatedAi.avatarZone.map(avatar =>
         avatar.instanceId === target.instanceId
@@ -929,7 +951,14 @@ export function applyHandAction(
     }
 
     // Normal Magic (React timing is handled by the reaction policy instead).
-    const targetId = parsed.needsTargetAvatar ? chooseAbilityTarget(state, aiPlayerId, parsed) : undefined;
+    // An LLM-proposed target is honored only when it is a real face-up Avatar;
+    // otherwise the heuristic target choice applies.
+    const overrideTargetId = overrides.targetAvatarId && isFaceUpAvatarOnField(state, overrides.targetAvatarId)
+      ? overrides.targetAvatarId
+      : undefined;
+    const targetId = parsed.needsTargetAvatar
+      ? (overrideTargetId ?? chooseAbilityTarget(state, aiPlayerId, parsed))
+      : undefined;
     if (parsed.needsTargetAvatar && !targetId) return null;
     updatedAi.magicZone = [...updatedAi.magicZone, { ...handCard, isFaceUp: true }];
     nextState = { ...state, players: { ...state.players, [aiPlayerId]: updatedAi } };
@@ -988,7 +1017,7 @@ function runAiDrawStep(state: GameState, aiPlayerId: string): AiStepOutcome {
   return { kind: 'APPLIED', state: appendEventLog(nextState, logs, 'AI_TURN', aiPlayerId), logs };
 }
 
-function advanceFromPhase(state: GameState, aiPlayerId: string, phase: 'MAIN' | 'BATTLE'): AiStepOutcome {
+export function advanceFromPhase(state: GameState, aiPlayerId: string, phase: 'MAIN' | 'BATTLE'): AiStepOutcome {
   const ai = state.players[aiPlayerId];
   if (!ai) return { kind: 'WAITING', state, logs: [], reason: 'AI player not found' };
   const nextPhase = phase === 'MAIN' ? nextPhaseAfterMain(state, aiPlayerId) : 'END';
@@ -1038,25 +1067,46 @@ function runAiBattleStep(state: GameState, aiPlayerId: string): AiStepOutcome {
     if (!best || score > best.score) best = { attacker: avatar, score };
   }
   if (!best) return advanceFromPhase(state, aiPlayerId, 'BATTLE');
+  return applyAiAttackDeclaration(state, aiPlayerId, best.attacker.instanceId);
+}
+
+/**
+ * Declares an attack with one specific Avatar through the same engine gates the
+ * heuristic battle step uses. Used by the LLM brain (Phase 2) so a Gemini-picked
+ * DECLARE_ATTACK action can never bypass deriveLegalAvatarActions.
+ */
+export function applyAiAttackDeclaration(
+  state: GameState,
+  aiPlayerId: string,
+  attackerInstanceId: string
+): AiStepOutcome {
+  const ai = state.players[aiPlayerId];
+  const attacker = ai?.avatarZone.find(card => card.instanceId === attackerInstanceId);
+  if (!ai || !attacker) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Attacker not found' };
+  }
+  if (!deriveLegalAvatarActions(state, aiPlayerId, attacker).some(action => action.kind === 'DECLARE_ATTACK')) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Attack declaration is not legal' };
+  }
   const attackWindow = openReactionWindow(
     state,
     {
       type: 'ATTACK_DECLARED',
       actorId: aiPlayerId,
-      targetInstanceId: best.attacker.instanceId,
-      targetCardName: best.attacker.card.name,
-      sourceCardName: best.attacker.card.name
+      targetInstanceId: attacker.instanceId,
+      targetCardName: attacker.card.name,
+      sourceCardName: attacker.card.name
     },
-    { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: best.attacker }
+    { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: attacker }
   );
   if (attackWindow !== state) {
     return {
       kind: 'APPLIED',
       state: attackWindow,
-      logs: [`${ai.name} ประกาศโจมตีด้วย "${best.attacker.card.name}" — เปิด Reaction Window`]
+      logs: [`${ai.name} ประกาศโจมตีด้วย "${attacker.card.name}" — เปิด Reaction Window`]
     };
   }
-  return applyAiDeferredAction(state, { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: best.attacker }, aiPlayerId);
+  return applyAiDeferredAction(state, { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: attacker }, aiPlayerId);
 }
 
 function runAiEndStep(state: GameState, aiPlayerId: string): AiStepOutcome {
