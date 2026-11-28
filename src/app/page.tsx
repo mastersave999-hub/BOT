@@ -238,7 +238,8 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       const mainCandidates = shuffled(sampleCards.filter(card => card.type !== 'Life'));
       const lifeCandidates = shuffled(sampleCards.filter(card => card.type === 'Life'));
       return {
-        name: seatIndex === 0 ? opponentName : `AI ผู้เล่น ${seatIndex + 1}`,
+        // Ad-Mua seats are named after their table seat (2nd-4th player).
+        name: mode === 'AD_MUA' ? `AI ผู้เล่น ${seatIndex + 2}` : opponentName,
         mainDeck: mainCandidates.length >= 50
           ? mainCandidates.slice(0, 50)
           : (starterDeckData.mainDeck as Card[]),
