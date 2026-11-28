@@ -102,16 +102,26 @@ function detectDeckOut(state: GameState): { state: GameState; winnerId?: string 
   return { state, winnerId: otherPlayerId(state, deckOutPlayer) };
 }
 
-/** Parse "X ... lost the game" combat events into a winner id. */
-function detectCombatLoss(state: GameState, events: string[]): string | undefined {
+/** Parse "X ... lost the game" combat events into eliminations / a winner id. */
+function detectCombatLoss(state: GameState, events: string[]): { state: GameState; winnerId?: string } {
+  let nextState = state;
+  let winnerId: string | undefined;
   for (const event of events) {
     const match = event.match(/^(.+?)\s+(?:has lost the game|took lethal damage and has lost)/);
     if (!match) continue;
-    const loser = state.playerOrder.find(id => state.players[id]?.name === match[1]);
+    const loser = nextState.playerOrder.find(id => nextState.players[id]?.name === match[1]);
     if (!loser) continue;
-    return otherPlayerId(state, loser);
+    if (nextState.mode === 'AD_MUA') {
+      // Ad-Mua rule 4: a combat loss eliminates the player; the match continues
+      // until only one survivor remains.
+      const elimination = eliminatePlayer(nextState, loser, 'LIFE หมดและถูกกำจัดออกจากเกม');
+      nextState = elimination.state;
+      winnerId = elimination.winnerId ?? undefined;
+      continue;
+    }
+    return { state: nextState, winnerId: otherPlayerId(nextState, loser) };
   }
-  return undefined;
+  return { state: nextState, winnerId };
 }
 
 // ---------------------------------------------------------------------------
@@ -249,14 +259,21 @@ function chooseAbilityTarget(
   parsed: ReturnType<typeof parseCardAbility>
 ): string | undefined {
   const ai = state.players[aiPlayerId];
-  const opponentId = otherPlayerId(state, aiPlayerId);
-  const opponent = opponentId ? state.players[opponentId] : undefined;
+  // Ad-Mua: every other surviving seat is a legal effect target; the strongest
+  // opposing Avatar across all opponents is preferred.
+  const opponents = state.playerOrder
+    .filter(id => id !== aiPlayerId)
+    .map(id => state.players[id])
+    .filter((player): player is NonNullable<typeof player> => !!player);
   const wantsOpponent = parsed.targetScope === 'OPPONENT_AVATAR' ||
     (parsed.targetScope === 'ANY_AVATAR' &&
       (parsed.destroysTarget || parsed.bouncesTarget || parsed.resetsPower || parsed.powerMod < 0));
-  if (wantsOpponent && opponent && opponent.avatarZone.length > 0) {
-    const target = [...opponent.avatarZone].sort((a, b) => calculateNetPower(b) - calculateNetPower(a))[0];
-    return target?.instanceId;
+  if (wantsOpponent) {
+    const opponentAvatars = opponents.flatMap(opponent => opponent.avatarZone);
+    if (opponentAvatars.length > 0) {
+      const target = [...opponentAvatars].sort((a, b) => calculateNetPower(b) - calculateNetPower(a))[0];
+      return target?.instanceId;
+    }
   }
   if (!ai || ai.avatarZone.length === 0) return undefined;
   const sorted = [...ai.avatarZone].sort((a, b) => calculateNetPower(b) - calculateNetPower(a));
@@ -715,13 +732,15 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
     }
   }
   const deckOut = detectDeckOut(nextState);
-  const combatWinner = detectCombatLoss(nextState, logs);
+  nextState = deckOut.state;
+  const combat = detectCombatLoss(nextState, logs);
+  nextState = combat.state;
   const stillAiTurn = nextState.playerOrder[nextState.currentTurnPlayerIndex] === aiPlayerId;
   return {
-    kind: deckOut.winnerId || combatWinner || !stillAiTurn ? 'DONE' : 'APPLIED',
-    state: deckOut.state,
+    kind: deckOut.winnerId || combat.winnerId || !stillAiTurn ? 'DONE' : 'APPLIED',
+    state: nextState,
     logs,
-    winnerId: deckOut.winnerId ?? combatWinner
+    winnerId: deckOut.winnerId ?? combat.winnerId
   };
 }
 

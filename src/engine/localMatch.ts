@@ -5,8 +5,10 @@ import { Card, CardInstance, GameState, PlayerState } from './types';
  *
  * Rule Book 3.2 "Game Set up" (p.19): shuffle the Main Deck, deal 5 cards as the
  * opening hand, and shuffle the 5 LIFE Cards face-down into the LIFE Card Zone.
- * Both players therefore start with empty field zones — no Avatar is ever
- * pre-spawned — and the card distribution must conserve every instance exactly once.
+ * Every player starts with empty field zones — no Avatar is ever pre-spawned —
+ * and the card distribution must conserve every instance exactly once.
+ *
+ * Ad-Mua (PR1): the same setup generalizes to 3-4 seats; DUEL stays exactly 2.
  */
 
 export function createCardInstance(card: Card, ownerId: string, instanceId: string, isFaceUp = true): CardInstance {
@@ -68,34 +70,42 @@ function createLocalPlayer(
 
 export function createLocalMatchState(
   mode: 'DUEL' | 'AD_MUA',
-  sides: [LocalMatchSide, LocalMatchSide],
-  welcomeDescription = `ยินดีต้อนรับสู่ Battle of Talingchan Online (${mode} Mode)! เริ่มเกมรอบแรก`
+  sides: LocalMatchSide[],
+  welcomeDescription?: string
 ): GameState {
-  // Local Quick Match keeps the pre-existing fixed seating: player-1 always opens.
-  // (Online rooms resolve first player through rollOpeningOrder instead.)
-  const playerIds = ['player-1', 'player-2'];
+  if (mode === 'DUEL' && sides.length !== 2) {
+    throw new Error('DUEL mode requires exactly 2 sides');
+  }
+  if (mode === 'AD_MUA' && (sides.length < 3 || sides.length > 4)) {
+    throw new Error('AD_MUA mode requires 3 or 4 sides');
+  }
+  const playerIds = sides.map((_, index) => `player-${index + 1}`);
+  const players = Object.fromEntries(sides.map((side, index) => [
+    playerIds[index],
+    createLocalPlayer(playerIds[index], index, side, `p${index + 1}`)
+  ])) as Record<string, PlayerState>;
   return {
     id: `match-${Date.now()}`,
     mode,
-    playerOrder: ['player-1', 'player-2'],
+    playerOrder: playerIds,
     currentTurnPlayerIndex: 0,
     currentPhase: 'DRAW',
     turnNumber: 1,
     roundNumber: 1,
+    // The first player in turn order opens every round; roundNumber increments
+    // when the End Phase rotation returns to them (see finishEndPhaseTurn).
+    roundStartPlayerId: playerIds[0],
     // Rule Book 3.2 Game Setup step 3 (p.19): the opening-hand Mulligan gate
     // opens for the first player in turn order before the Turn 1 Draw Phase.
     pendingMulliganPlayerId: playerIds[0],
     mulliganCompletedPlayerIds: [],
     landMagicZone: null,
-    players: {
-      [playerIds[0]]: createLocalPlayer(playerIds[0], 0, sides[0], 'p1'),
-      [playerIds[1]]: createLocalPlayer(playerIds[1], 1, sides[1], 'p2')
-    },
+    players,
     eventLog: [
       {
         timestamp: Date.now(),
         type: 'GAME_STARTED',
-        description: welcomeDescription,
+        description: welcomeDescription ?? `ยินดีต้อนรับสู่ Battle of Talingchan Online (${mode} Mode)! เริ่มเกมรอบแรก`,
         actorId: 'system'
       }
     ]
