@@ -60,7 +60,8 @@ import {
   shouldOfferManualResolution
 } from '../../engine/hybridMode';
 import { deriveLegalAvatarActions, deriveLegalHandActions, describeBlockedHandReason, type HandActionKind } from '../../engine/legalActions';
-import { applyAiDeferredAction, runAiTurnStep, shouldAiAct } from '../../engine/ai/aiDriver';
+import { applyAiDeferredAction, shouldAiAct } from '../../engine/ai/aiDriver';
+import { runAiTurnStepWithBrain } from '../../engine/ai/aiBrain';
 import {
   beginDispatch,
   cancelHandSelection,
@@ -675,21 +676,30 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (isOnline || isPaused || winnerName) return;
     if (!shouldAiAct(gameState, opponentId)) return;
     const delay = AI_STEP_MIN_MS + Math.floor(Math.random() * AI_STEP_JITTER_MS);
+    let cancelled = false;
     const timer = setTimeout(() => {
-      const outcome = runAiTurnStep(gameState, opponentId);
-      if (outcome.kind === 'WAITING') return;
-      if (outcome.winnerId) setWinnerName(outcome.state.players[outcome.winnerId]?.name ?? outcome.winnerId);
-      if (outcome.pendingAction && outcome.pendingAction.actorId !== opponentId) {
-        // The window closed with a deferred action owned by the human player.
-        finishDeferredReactionAction(outcome.state, outcome.pendingAction);
-        return;
-      }
-      setGameState(outcome.state);
-      if (outcome.kind === 'DONE') {
-        showNotification(outcome.logs[outcome.logs.length - 1] ?? 'จบเทิร์นของคู่แข่ง');
-      }
+      void (async () => {
+        // Strategic decisions consult the Gemini brain via /api/ai/decide;
+        // trivial decisions stay on the local heuristic fast path.
+        const outcome = await runAiTurnStepWithBrain(gameState, opponentId);
+        if (cancelled) return;
+        if (outcome.kind === 'WAITING') return;
+        if (outcome.winnerId) setWinnerName(outcome.state.players[outcome.winnerId]?.name ?? outcome.winnerId);
+        if (outcome.pendingAction && outcome.pendingAction.actorId !== opponentId) {
+          // The window closed with a deferred action owned by the human player.
+          finishDeferredReactionAction(outcome.state, outcome.pendingAction);
+          return;
+        }
+        setGameState(outcome.state);
+        if (outcome.kind === 'DONE') {
+          showNotification(outcome.logs[outcome.logs.length - 1] ?? 'จบเทิร์นของคู่แข่ง');
+        }
+      })();
     }, delay);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [gameState, isOnline, opponentId, isPaused, winnerName]);
 
   const leaveMatch = () => {
