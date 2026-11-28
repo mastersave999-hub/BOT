@@ -9,6 +9,14 @@ export interface GemPaymentValidation {
   valid: boolean;
   total: number;
   exactGemPaid: boolean;
+  /**
+   * The selected ids after trimming unnecessary cards (Rule Book 3.2 p.6: once
+   * the Cost is covered the player may not pay more, so the engine resolves a
+   * covering-but-oversized selection down to its minimal legal payment). Only
+   * present when `valid` and `requiredCost > 0`; callers must discard exactly
+   * these cards, leaving the trimmed ones in hand.
+   */
+  effectiveSelectedIds?: string[];
 }
 
 export function getGemPaymentCardUnavailableReason(
@@ -42,6 +50,36 @@ export function getSelectedGemTotal(hand: CardInstance[], selectedIds: string[])
   );
 }
 
+/**
+ * Trims a covering GEM selection down to its minimal legal payment (Rule Book
+ * 3.2 p.6: once the Cost is covered the player may not pay more — e.g. Cost 4
+ * cannot be paid with GEM 4 + GEM 1). The smallest GEM cards are dropped one at
+ * a time while the rest still covers the Cost, so every remaining card stays
+ * necessary. Same-color and ไร้สี (colorless) GEMs count exactly as validated
+ * by `getGemPaymentCardUnavailableReason`.
+ */
+export function trimGemPaymentToMinimal(
+  hand: CardInstance[],
+  targetCard: CardInstance,
+  selectedIds: string[],
+  requiredCost: number,
+  options: GemPaymentOptions = {}
+): string[] {
+  const byId = new Map(hand.map(card => [card.instanceId, card]));
+  const selected = selectedIds.map(id => byId.get(id)).filter((card): card is CardInstance => !!card);
+  // Greedy pass over the smallest GEMs first; the returned ids keep the
+  // player's original selection order so logs and the UI stay predictable.
+  const removed = new Set<string>();
+  let total = selected.reduce((sum, card) => sum + (card.card.gem ?? 0), 0);
+  const ascending = [...selected].sort((left, right) => (left.card.gem ?? 0) - (right.card.gem ?? 0));
+  for (const card of ascending) {
+    if (total - (card.card.gem ?? 0) < requiredCost) break;
+    total -= card.card.gem ?? 0;
+    removed.add(card.instanceId);
+  }
+  return selectedIds.filter(id => !removed.has(id));
+}
+
 export function validateGemPayment(
   hand: CardInstance[],
   targetCard: CardInstance,
@@ -65,9 +103,24 @@ export function validateGemPayment(
     return { ...invalid, total: getSelectedGemTotal(hand, selectedIds) };
   }
 
-  const total = paymentCards.reduce((sum, card) => sum + (card?.card.gem ?? 0), 0);
-  const valid = total >= requiredCost && paymentCards.every(card => total - (card?.card.gem ?? 0) < requiredCost);
-  return { valid, total, exactGemPaid: valid && total === requiredCost };
+  const selectedTotal = paymentCards.reduce((sum, card) => sum + (card?.card.gem ?? 0), 0);
+  if (selectedTotal < requiredCost) {
+    return { ...invalid, total: selectedTotal };
+  }
+  // The selection covers the Cost: resolve it to the minimal legal payment so a
+  // player who selected every matching-color / colorless GEM in hand is never
+  // dead-ended by the p.6 "no overpayment" rule (the trimmed cards stay in hand).
+  const effectiveIds = trimGemPaymentToMinimal(hand, targetCard, selectedIds, requiredCost, options);
+  const effectiveCards = effectiveIds
+    .map(instanceId => paymentCards.find(card => card?.instanceId === instanceId))
+    .filter((card): card is CardInstance => !!card);
+  const total = effectiveCards.reduce((sum, card) => sum + (card.card.gem ?? 0), 0);
+  return {
+    valid: true,
+    total,
+    exactGemPaid: total === requiredCost,
+    effectiveSelectedIds: effectiveIds
+  };
 }
 
 /**

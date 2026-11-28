@@ -652,12 +652,15 @@ export function payGemAndPlayFromHand(
   const cost = requiredCost ?? target.card.cost;
   // The engine command must apply the same Gem-color rules the legality layer
   // used to authorize the action — including continuous auras that turn hand
-  // Gems colorless (ไร้สี), which are valid for ANY colored Cost.
+  // Gems colorless (ไร้สี), which are valid for ANY colored Cost. A covering
+  // selection is resolved to its minimal legal payment (Rule Book 3.2 p.6):
+  // only the trimmed cards are discarded, the rest stay in hand.
   const payment = validateGemPayment(player.hand, target, paymentInstanceIds, cost, paymentOptions);
   if (!payment.valid) return { ok: false, state, reason: 'Invalid GEM payment' };
+  const paidInstanceIds = payment.effectiveSelectedIds ?? paymentInstanceIds;
 
-  const paidCards = player.hand.filter(card => paymentInstanceIds.includes(card.instanceId));
-  const paidIds = new Set(paymentInstanceIds);
+  const paidCards = player.hand.filter(card => paidInstanceIds.includes(card.instanceId));
+  const paidIds = new Set(paidInstanceIds);
   const players = { ...state.players, [actorId]: { ...player, hand: player.hand.filter(card => !paidIds.has(card.instanceId)) } };
   for (const card of paidCards) {
     const ownerId = getOriginalOwnerId(card);

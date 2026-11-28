@@ -44,23 +44,15 @@ body {
 /* ===== Battle of Talingchan tabletop theme (Phase 6) ===== */
 
 /* Tabletop felt: layered arena lighting — a gold key light from the top, a faint
-   crimson underglow from the bottom edge, and a micro weave texture. The bottom
-   vignette stays off the hand fan via ::after pointer-events. */
+   crimson underglow from the bottom edge, and a micro weave texture. The former
+   ::after inset vignette was removed: it faded the bottom-right corner above the
+   HAND bar and made the playmat look washed out on phones. */
 .bot-felt {
   background-color: #0d120f;
   background-image:
     radial-gradient(ellipse 120% 90% at 50% 0%, rgba(251, 191, 36, 0.055), transparent 60%),
     radial-gradient(ellipse 90% 55% at 50% 115%, rgba(225, 29, 72, 0.05), transparent 65%),
     repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.014) 0 2px, transparent 2px 5px);
-}
-
-.bot-felt::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  pointer-events: none;
-  box-shadow: inset 0 0 90px rgba(0, 0, 0, 0.55);
 }
 
 /* Holo sheen sweep across a card face on hover (driven by .group:hover). */
