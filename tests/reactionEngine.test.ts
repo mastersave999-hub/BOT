@@ -135,14 +135,16 @@ describe('reaction window engine', () => {
     } }, 'player-2', protectReact).eligible).toBe(false);
   });
 
-  it('does not invent multi-player Reaction priority outside the official Duel rules', () => {
+  it('opens multi-player Reaction priority clockwise in Ad-Mua (PR2)', () => {
     const react = makeInstance(makeCard({ mainEffect: 'จั่วการ์ด 1 ใบ' }), 'player-2', 'react');
     const state = makeState([react]);
     state.mode = 'AD_MUA';
     state.playerOrder = ['player-1', 'player-2', 'player-3'];
     state.players['player-3'] = makePlayer('player-3');
 
-    expect(openReactionWindow(state, summon)).toBe(state);
+    const opened = openReactionWindow(state, summon);
+    expect(opened.reactionWindow?.priorityPlayerId).toBe('player-2');
+    expect(opened.reactionWindow?.priorityOrder).toEqual(['player-2', 'player-3', 'player-1']);
   });
 
   it('opens only for matching attack and ability trigger text', () => {

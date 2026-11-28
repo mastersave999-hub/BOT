@@ -1212,8 +1212,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
     if (!link) {
-      // Offline match: the AI opponent consents automatically so the action applies at once.
-      const applied = autoApproveManualOverride(begun.state);
+      // Offline match: every AI seat consents automatically so the action applies at once.
+      let applied = autoApproveManualOverride(begun.state);
+      while (applied.ok && applied.state.pendingManualOverride) {
+        const next = autoApproveManualOverride(applied.state);
+        if (!next.ok) break;
+        applied = next;
+      }
       if (applied.ok) {
         setGameState(applied.state);
         // `applied` is only set when the queue actually executed; a cancelled

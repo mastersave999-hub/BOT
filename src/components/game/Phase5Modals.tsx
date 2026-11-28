@@ -850,7 +850,10 @@ export const ManualOverrideBanner: React.FC<ManualOverrideBannerProps> = ({ pend
         {context?.cardText && <p className="text-[10px] text-amber-300/80 line-clamp-2">{context.cardText}</p>}
       </div>
       {isActor ? (
-        <span className="flex items-center gap-1.5 text-[11px] text-amber-300"><Loader2 className="w-3.5 h-3.5 animate-spin" /> รอคู่แข่งยืนยัน…</span>
+        <span className="flex items-center gap-1.5 text-[11px] text-amber-300">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" /> รอคู่แข่งยืนยัน…
+          {pending.requiredApproverIds && ` (${pending.approvals.length}/${pending.requiredApproverIds.length})`}
+        </span>
       ) : (
         <span className="flex items-center gap-2">
           <button type="button" onClick={onApprove} className="rounded bg-emerald-400 px-3 py-1.5 font-bold text-slate-950 flex items-center gap-1"><ShieldCheck className="w-3.5 h-3.5" /> ยืนยัน</button>
