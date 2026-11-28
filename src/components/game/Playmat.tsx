@@ -1208,7 +1208,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       const applied = autoApproveManualOverride(begun.state);
       if (applied.ok) {
         setGameState(applied.state);
-        showNotification('Manual Override ถูกนำไปใช้แล้ว');
+        // `applied` is only set when the queue actually executed; a cancelled
+        // queue (e.g. an illegal step) is logged to the event log instead.
+        showNotification(applied.applied ? 'Manual Override ถูกนำไปใช้แล้ว' : 'Manual Override นำไปใช้ไม่สำเร็จ — ดูบันทึกเหตุการณ์');
         setManualControlsOpen(false);
         return;
       }

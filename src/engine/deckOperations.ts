@@ -374,9 +374,13 @@ export function searchDeck(
   }
   const destination = options.destination ?? 'hand';
   const events: GameEvent[] = [];
+  // Fewer matches than requested is not an error for a manual Deck Search:
+  // the Deck may simply not hold enough eligible cards, so the selection is
+  // clamped to what matched instead of cancelling the whole override queue.
+  const selectCount = Math.min(count, candidates.length);
   const pending = makePendingChoice(state, {
     kind: 'SEARCH', deckOwnerId, actorId, authorizedViewerId,
-    candidateInstanceIds: candidates, minSelect: count, maxSelect: count,
+    candidateInstanceIds: candidates, minSelect: selectCount, maxSelect: selectCount,
     destination, unselectedDeckPosition: 'shuffle'
   });
 
@@ -402,8 +406,7 @@ export function searchDeck(
     return { ok: true, state: transaction.state, found: false, verificationRequired: true };
   }
 
-  if (candidates.length < count) return { ok: false, state, reason: 'Not enough eligible cards for the requested Search count' };
-  const selectedIds = options.selectedInstanceIds ?? (candidates.length === count ? candidates : undefined);
+  const selectedIds = options.selectedInstanceIds ?? (candidates.length === selectCount ? candidates : undefined);
   if (selectedIds) {
     const transaction = runGameTransaction(state, draft => {
       if (draft.pendingDeckChoice || draft.pendingHellChoice || draft.pendingDeckSearchVerification || draft.pendingEndPhaseDiscardPlayerId || draft.reactionWindow) return null;
