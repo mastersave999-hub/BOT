@@ -1,5 +1,5 @@
 import type { CardInstance, GameState } from './types';
-import { validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn } from './gameRules';
+import { validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots } from './gameRules';
 import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype } from './reactionEngine';
 import { classifyCard } from './hybridMode';
@@ -114,6 +114,30 @@ export function deriveLegalHandActions(
   }
 
   return [];
+}
+
+/**
+ * 1-based Avatar Zone slots the engine authorizes for summoning `handCard`
+ * right now (empty when the summon itself is not legal). The UI slot chooser
+ * renders exactly these slots and nothing else.
+ */
+export function deriveLegalSummonSlots(
+  state: GameState,
+  playerId: string,
+  handCard: CardInstance
+): number[] {
+  const player = state.players[playerId];
+  if (!player) return [];
+  if (!player.hand.some(card => card.instanceId === handCard.instanceId)) return [];
+  if (isNotActivePlayer(state, playerId)) return [];
+  if (blockedByPendingChoice(state)) return [];
+  if (state.currentPhase !== 'MAIN') return [];
+  if (handCard.card.type !== 'Avatar') return [];
+  if (validateAvatarZone({ avatarZone: [...player.avatarZone, handCard] })) return [];
+  const effectiveCost = getEffectiveCost(state, playerId, handCard);
+  const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, playerId, player.hand);
+  if (!canPayCost(player.hand, handCard, effectiveCost, { colorlessGemInstanceIds })) return [];
+  return getLegalSummonSlots(player, handCard);
 }
 
 const PHASE_LABELS_TH: Record<GameState['currentPhase'], string> = {

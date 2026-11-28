@@ -35,6 +35,7 @@ import { confirmNoSearchTarget, resolveDeckChoice } from '../deckOperations';
 import { resolveHellChoice } from '../hellChoice';
 import { autoApproveManualOverride, classifyCard } from '../hybridMode';
 import { eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, nextPhaseAfterMain, transitionGamePhase } from '../turnEngine';
+import { applyMulligan } from '../mulligan';
 
 /**
  * Phase A+B of the Hybrid AI Opponent plan: a pure, deterministic AI driver.
@@ -1131,8 +1132,29 @@ function runAiEndStep(state: GameState, aiPlayerId: string): AiStepOutcome {
 // Step machine entry points
 // ---------------------------------------------------------------------------
 
+/**
+ * Rule Book 3.2 p.19 opening-hand Mulligan for the AI. The AI keeps any hand
+ * that already holds a playable body (Avatar or Construct) and otherwise
+ * replaces its whole opening hand, so AI matches never stall on the gate.
+ */
+function resolveMulliganForAi(state: GameState, aiPlayerId: string): AiStepOutcome {
+  const ai = state.players[aiPlayerId];
+  if (!ai) return { kind: 'WAITING', state, logs: [], reason: 'AI player not found' };
+  const hasPlayableBody = ai.hand.some(card => card.card.type === 'Avatar' || card.card.type === 'Construct');
+  const selectedIds = hasPlayableBody ? [] : ai.hand.map(card => card.instanceId);
+  const result = applyMulligan(state, aiPlayerId, selectedIds);
+  if (!result.ok) {
+    return { kind: 'WAITING', state, logs: [], reason: result.reason ?? 'AI Mulligan failed' };
+  }
+  const logs = [selectedIds.length > 0
+    ? `${ai.name} เปลี่ยนการ์ดตั้งต้น ${selectedIds.length} ใบ (Mulligan)`
+    : `${ai.name} ไม่เปลี่ยนการ์ดตั้งต้น (Mulligan)`];
+  return { kind: 'APPLIED', state: result.state, logs };
+}
+
 /** True when the AI owns the next decision in the current state. */
 export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
+  if (state.pendingMulliganPlayerId === aiPlayerId) return true;
   if (state.pendingEndPhaseDiscardPlayerId === aiPlayerId) return true;
   if (state.pendingDeckChoice?.authorizedViewerId === aiPlayerId) return true;
   if (state.pendingHellChoice?.authorizedViewerId === aiPlayerId) return true;
@@ -1152,6 +1174,14 @@ export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
 export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutcome {
   const ai = state.players[aiPlayerId];
   if (!ai) return { kind: 'WAITING', state, logs: [], reason: 'AI player not found' };
+
+  // Rule Book 3.2 p.19: the opening-hand Mulligan resolves before any phase step.
+  if (state.pendingMulliganPlayerId === aiPlayerId) {
+    return resolveMulliganForAi(state, aiPlayerId);
+  }
+  if (state.pendingMulliganPlayerId && state.pendingMulliganPlayerId !== aiPlayerId) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Opening Mulligan is pending for the opponent' };
+  }
 
   if (state.pendingEndPhaseDiscardPlayerId === aiPlayerId) {
     return resolveEndPhaseDiscardForAi(state, aiPlayerId);

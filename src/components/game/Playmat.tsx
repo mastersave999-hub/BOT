@@ -42,7 +42,7 @@ import {
 import { calculateNetPower } from '../../engine/layers';
 import { checkModificationEquip } from '../../engine/equipLegality';
 import { appendGameEvents } from '../../engine/gameEvents';
-import { beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds } from '../../engine/gameRules';
+import { beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
 import {
   getGemPaymentCardUnavailableReason,
   getSelectedGemTotal,
@@ -59,7 +59,9 @@ import {
   rejectManualOverride,
   shouldOfferManualResolution
 } from '../../engine/hybridMode';
-import { deriveLegalAvatarActions, deriveLegalHandActions, describeBlockedHandReason, type HandActionKind } from '../../engine/legalActions';
+import { deriveLegalAvatarActions, deriveLegalHandActions, deriveLegalSummonSlots, describeBlockedHandReason, type HandActionKind } from '../../engine/legalActions';
+import { applyMulligan } from '../../engine/mulligan';
+import { pileTopCard, pileTopToBottom } from '../../engine/zoneOrder';
 import { applyAiDeferredAction, shouldAiAct } from '../../engine/ai/aiDriver';
 import { runAiTurnStepWithBrain } from '../../engine/ai/aiBrain';
 import {
@@ -74,7 +76,8 @@ import {
   DeckChoiceModal,
   HellChoiceModal,
   ManualOverrideBanner,
-  ManualOverrideControls
+  ManualOverrideControls,
+  MulliganModal
 } from './Phase5Modals';
 import { CardBack, CARD_BACK_SRC, ClassificationBadge, ClassificationDot, OrnamentDivider } from './botTheme';
 import {
@@ -135,6 +138,13 @@ interface PendingCostPayment {
   handCard: CardInstance;
   requiredCost: number;
   selectedDiscardIds: string[];
+}
+
+/** A paid Avatar summon waiting for the player to choose its Avatar Zone slot. */
+interface PendingSummonSlot {
+  handCard: CardInstance;
+  discardIds: string[];
+  paidCost: boolean;
 }
 
 const PHASE_STEPS = [
@@ -412,6 +422,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const notificationTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [pendingAbility, setPendingAbility] = useState<PendingAbilityAction | null>(null);
   const [pendingCost, setPendingCost] = useState<PendingCostPayment | null>(null);
+  // Rule Book 3.2: the summoning player chooses the Avatar Zone slot (1..4, or 1..6 with Tokens).
+  const [pendingSummonSlot, setPendingSummonSlot] = useState<PendingSummonSlot | null>(null);
   const [pendingEndPhaseDiscards, setPendingEndPhaseDiscards] = useState<string[] | null>(null);
   const [submittedDiscardRevision, setSubmittedDiscardRevision] = useState<number | null>(null);
   const [showKeywordsModal, setShowKeywordsModal] = useState<boolean>(false);
@@ -1026,6 +1038,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // Phase 1: Draw Phase Action
   const handleDrawPhase = () => {
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention) || gameState.reactionWindow || !isMyTurn || gameState.currentPhase !== 'DRAW' || winnerName) return;
+    // Rule Book 3.2 p.19: the opening-hand Mulligan resolves before the Turn 1 Draw Phase.
+    if (gameState.pendingMulliganPlayerId) {
+      showNotification(gameState.pendingMulliganPlayerId === meId
+        ? 'ต้องเปลี่ยนมือเทิร์นแรก (Mulligan) หรือกดเก็บมือเดิมก่อนจั่ว'
+        : `กำลังรอ ${gameState.players[gameState.pendingMulliganPlayerId]?.name ?? 'ผู้เล่น'} เปลี่ยนมือเทิร์นแรก (Mulligan)`);
+      return;
+    }
     let nextState = recomputeContinuousAuras(executeDrawPhase(gameState));
     if (nextState.players[meId].deck.length === 0 && gameState.players[meId].deck.length === 0) {
       if (gameState.mode === 'AD_MUA') {
@@ -1038,6 +1057,20 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
     setGameState(nextState);
     showNotification('จั่วการ์ดและตื่น Avatar ทั้งหมดแล้ว — เข้าสู่ Main Phase');
+  };
+
+  // Rule Book 3.2 p.19: resolve the opening-hand Mulligan for the local player.
+  const confirmMulligan = (selectedInstanceIds: string[]) => {
+    if (gameState.pendingMulliganPlayerId !== meId) return;
+    const result = applyMulligan(gameState, meId, selectedInstanceIds);
+    if (!result.ok) {
+      showNotification(result.reason ?? 'Mulligan ไม่สำเร็จ');
+      return;
+    }
+    setGameState(result.state);
+    showNotification(result.replacedCount && result.replacedCount > 0
+      ? `เปลี่ยนการ์ดตั้งต้น ${result.replacedCount} ใบ — วางท้ายเด็ค จั่วแทน แล้วสับเด็ค`
+      : 'เก็บมือเดิม — พร้อมเริ่มเทิร์นแรก');
   };
 
   const confirmEndPhaseDiscards = () => {
@@ -1362,6 +1395,78 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     handleInitiatePlayCard(handCard);
   };
 
+  // Places a paid Avatar summon into the chosen Avatar Zone slot (1-based).
+  // The Cost Step has already been validated by finalizePlayCard; this performs
+  // the Summon step and its After-Summon triggers (Reaction Window / จุติ).
+  const performAvatarSummon = (handCard: CardInstance, discardIds: string[], paidCost: boolean, slotIndex: number) => {
+    const discardedCards = me.hand.filter(c => discardIds.includes(c.instanceId));
+    const remainingHand = me.hand.filter(
+      c => c.instanceId !== handCard.instanceId && !discardIds.includes(c.instanceId)
+    );
+    const parsed = parseCardAbility(handCard.card);
+    const placed = insertAvatarAtSlot(me, handCard, slotIndex);
+    if (!placed.ok) {
+      showNotification(placed.reason ?? 'วาง Avatar ไม่สำเร็จ');
+      return;
+    }
+    let nextState: GameState = { ...gameState };
+    const summoned: CardInstance = { ...handCard, isFaceUp: true, isRested: false };
+    const updatedMe = {
+      ...me,
+      hand: remainingHand,
+      hell: [...me.hell, ...discardedCards],
+      avatarZone: placed.avatarZone.map(card => card.instanceId === handCard.instanceId ? summoned : card)
+    };
+    nextState.players = { ...nextState.players, [meId]: updatedMe };
+    nextState = recomputeContinuousAuras(nextState);
+    nextState = appendLogs(
+      nextState,
+      [`${me.name} อัญเชิญ Avatar "${handCard.card.name}" ลงช่องที่ ${slotIndex}${discardedCards.length > 0 ? ` (จ่าย Cost ${discardedCards.length} ใบ)` : ''}`],
+      'CARD_SUMMONED'
+    );
+
+    const summonWindow = openReactionWindow(
+      nextState,
+      {
+        type: 'AVATAR_SUMMONED',
+        actorId: meId,
+        targetInstanceId: summoned.instanceId,
+        targetCardName: summoned.card.name,
+        sourceCardName: summoned.card.name
+      },
+      paidCost && parsed.hasJuti
+        ? { type: 'SUMMON_JUTI', actorId: meId, sourceCard: summoned, paidCost }
+        : undefined
+    );
+    if (summonWindow !== nextState) {
+      setGameState(summonWindow);
+      showNotification(`อัญเชิญ "${summoned.card.name}" — เปิด Reaction Window ให้ผู้เล่นตามลำดับสิทธิ์`);
+      return;
+    }
+
+    // Trigger จุติ if paid Cost and card has จุติ
+    if (paidCost && parsed.hasJuti) {
+      if (parsed.needsTargetAvatar) {
+        setGameState(nextState);
+        setPendingAbility({
+          sourceCard: summoned,
+          triggerType: 'SUMMON_JUTI',
+          targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
+          prompt: `ความสามารถ จุติ ของ "${summoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+        });
+        showNotification(`เลือก Avatar เป้าหมายสำหรับ จุติ ของ "${summoned.card.name}"`);
+        return;
+      } else {
+        const res = executeCardAbility(nextState, meId, summoned, 'SUMMON_JUTI');
+        nextState = appendLogs(res.state, res.logs, 'ABILITY');
+        noteManualResolutionFromLogs(summoned, res.logs);
+      }
+    }
+
+    setGameState(nextState);
+    showNotification(`อัญเชิญ "${handCard.card.name}" สำเร็จ!`);
+  };
+
   // Finalize playing a card only after its Cost Step has been successfully completed.
   const finalizePlayCard = (handCard: CardInstance, discardIds: string[], paidCost: boolean, playAsReact = false) => {
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention) || gameState.reactionWindow || !isMyTurn || winnerName) return;
@@ -1409,57 +1514,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     const updatedMe = { ...me, hand: remainingHand, hell: [...me.hell, ...discardedCards] };
 
     if (handCard.card.type === 'Avatar') {
-      const summoned: CardInstance = { ...handCard, isFaceUp: true, isRested: false };
-      updatedMe.avatarZone = [...updatedMe.avatarZone, summoned];
-      nextState.players = { ...nextState.players, [meId]: updatedMe };
-      nextState = recomputeContinuousAuras(nextState);
-      nextState = appendLogs(
-        nextState,
-        [`${me.name} อัญเชิญ Avatar "${handCard.card.name}"${discardedCards.length > 0 ? ` (จ่าย Cost ${discardedCards.length} ใบ)` : ''}`],
-        'CARD_SUMMONED'
-      );
-
-      const summonWindow = openReactionWindow(
-        nextState,
-        {
-          type: 'AVATAR_SUMMONED',
-          actorId: meId,
-          targetInstanceId: summoned.instanceId,
-          targetCardName: summoned.card.name,
-          sourceCardName: summoned.card.name
-        },
-        paidCost && parsed.hasJuti
-          ? { type: 'SUMMON_JUTI', actorId: meId, sourceCard: summoned, paidCost }
-          : undefined
-      );
-      if (summonWindow !== nextState) {
-        setGameState(summonWindow);
-        showNotification(`อัญเชิญ "${summoned.card.name}" — เปิด Reaction Window ให้ผู้เล่นตามลำดับสิทธิ์`);
+      // Rule Book 3.2: the summoning player chooses the Avatar Zone slot
+      // (1..4, or 1..6 while Tokens are active). With exactly one legal slot
+      // the summon proceeds directly; otherwise the slot chooser opens first.
+      const legalSlots = deriveLegalSummonSlots(gameState, meId, handCard);
+      if (legalSlots.length > 1) {
+        setPendingSummonSlot({ handCard, discardIds, paidCost });
         return;
       }
-
-      // Trigger จุติ if paid Cost and card has จุติ
-      if (paidCost && parsed.hasJuti) {
-        if (parsed.needsTargetAvatar) {
-          setGameState(nextState);
-          setPendingAbility({
-            sourceCard: summoned,
-            triggerType: 'SUMMON_JUTI',
-            targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
-            prompt: `ความสามารถ จุติ ของ "${summoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
-          });
-          showNotification(`เลือก Avatar เป้าหมายสำหรับ จุติ ของ "${summoned.card.name}"`);
-          return;
-        } else {
-          const res = executeCardAbility(nextState, meId, summoned, 'SUMMON_JUTI');
-          nextState = appendLogs(res.state, res.logs, 'ABILITY');
-          noteManualResolutionFromLogs(summoned, res.logs);
-        }
-      }
-
-      setGameState(nextState);
-      showNotification(`อัญเชิญ "${handCard.card.name}" สำเร็จ!`);
-      return;
+      return performAvatarSummon(handCard, discardIds, paidCost, legalSlots[0] ?? me.avatarZone.length + 1);
     }
 
     if (handCard.card.type === 'Construct') {
@@ -2124,8 +2187,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 setFocusedOpponentId(boardPlayerId);
                 setShowHellModal('OPPONENT');
               }}
-              className="bot-zone-crimson flex flex-1 cursor-pointer flex-col items-center justify-center rounded-lg p-1 text-center transition hover:border-red-400"
+              className="bot-zone-crimson flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg p-1 text-center transition hover:border-red-400"
             >
+              {(() => {
+                const topOpponentHellCard = pileTopCard(boardPlayer.hell);
+                return topOpponentHellCard ? (
+                  <img
+                    src={topOpponentHellCard.card.imageUrl}
+                    alt={`การ์ดใบล่าสุดในนรกของ ${boardPlayer.name}: ${topOpponentHellCard.card.name}`}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-9 w-6 rounded object-cover shadow"
+                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                  />
+                ) : null;
+              })()}
               <span className="text-[9px] font-black tracking-wider text-red-300">HELL</span>
               <span className="text-sm font-black text-red-400">{boardPlayer.hell.length}</span>
             </div>
@@ -2211,76 +2288,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           </span>
         </div>
 
-        {/* Controls */}
-        <div className="flex items-center space-x-1.5">
-          <button
-            type="button"
-            onClick={() => setShowEventLog(open => !open)}
-            aria-label={showEventLog ? 'Close event log' : 'Open event log'}
-            aria-controls={showEventLog ? 'event-log' : undefined}
-            aria-expanded={showEventLog}
-            className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 border transition ${showEventLog ? 'bg-amber-500/15 border-amber-500/40 text-amber-200' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'}`}
-          >
-            <List className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Logs</span>
-          </button>
-          <button
-            type="button"
-            onClick={openManualResolverShortcut}
-            aria-label="เปิดตัวแก้ผลด้วยมือ (Manual Effect Resolver)"
-            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 border border-slate-700"
-          >
-            <Wrench className="w-3.5 h-3.5 text-sky-400" />
-            <span className="hidden sm:inline">Manual</span>
-          </button>
-          <button
-            onClick={() => setShowKeywordsModal(true)}
-            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 border border-slate-700"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">Keyword</span>
-          </button>
-
-          {!isOnline && (
-            <button
-              type="button"
-              onClick={() => setIsPaused(true)}
-              aria-label="หยุดเกมชั่วคราว (Pause)"
-              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 border border-slate-700"
-            >
-              <Pause className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">Pause</span>
-            </button>
-          )}
-
-          {isMyTurn ? (
-            gameState.currentPhase === 'DRAW' ? (
-              <button
-                onClick={handleDrawPhase}
-                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>จั่วการ์ด (Draw)</span>
-              </button>
-            ) : (
-              <button
-                onClick={handleNextPhase}
-                className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  {gameState.currentPhase === 'MAIN' && mainPhaseAdvanceLabel(gameState, meId)}
-                  {gameState.currentPhase === 'BATTLE' && 'เข้า End Phase'}
-                  {gameState.currentPhase === 'END' && 'จบเทิร์น'}
-                </span>
-              </button>
-            )
-          ) : (
-            <span className="text-xs text-amber-400 font-medium animate-pulse flex items-center gap-1 px-2">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              {isEliminated ? 'คุณถูกกำจัดแล้ว' : `เทิร์นของ ${gameState.players[activePlayerId]?.name ?? 'คู่แข่ง'}...`}
-            </span>
-          )}
+        {/* Controls moved to the action bar just above the HAND zone (thumb reach on phones). */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono">
+            TURN {gameState.turnNumber}
+          </span>
         </div>
       </header>
 
@@ -2509,13 +2521,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <span className="font-black tracking-wider text-amber-300/90">VOID</span>
                 <span className="font-mono text-[10px] text-slate-200">{me.darkDimension.length}</span>
               </div>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                {me.darkDimension.slice(0, 6).map(card => (
-                  <span key={card.instanceId} className="shrink-0 rounded bg-slate-900 border border-slate-700 px-1.5 py-0.5 text-[9px] font-semibold text-slate-300">
-                    {card.card.name}
-                  </span>
-                ))}
-              </div>
+              {/* The most recently banished card shows its face on top of the pile. */}
+              {(() => {
+                const topVoidCard = pileTopCard(me.darkDimension);
+                return topVoidCard ? (
+                  <img
+                    src={topVoidCard.card.imageUrl}
+                    alt={`การ์ดใบล่าสุดในมิติมืด: ${topVoidCard.card.name}`}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="mx-auto h-10 w-7 rounded object-cover shadow"
+                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                  />
+                ) : (
+                  <span className="text-center font-mono text-[9px] tracking-wider text-slate-500">ว่าง</span>
+                );
+              })()}
             </div>
           </div>
 
@@ -2532,14 +2554,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <span className="font-mono text-[10px] font-bold text-red-200">{me.lifeDeck.filter(c => !c.isFaceUp).length}</span>
                 </div>
 
-                <div className="flex w-full flex-col items-stretch my-auto py-0.5">
+                {/* Horizontal LIFE fan: revealed cards show their real face and are
+                    tappable to inspect; face-down cards fan as card-back edges. */}
+                <div className="flex w-full items-center justify-center overflow-hidden my-auto py-0.5">
                   {me.lifeDeck.map((lifeCard, idx) => (
                     <LifeCardTile
                       key={lifeCard.instanceId || idx}
                       card={lifeCard}
                       index={idx}
                       count={me.lifeDeck.length}
-                      orientation="col"
+                      orientation="row"
                       onInspect={() => setInspectedCard(lifeCard)}
                     />
                   ))}
@@ -2614,13 +2638,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
               {/* RIGHT COLUMN: HELL (TOP) + DECK (BOTTOM) */}
               <div className={`${isCompactViewport ? 'col-span-3' : 'col-span-2'} flex flex-col gap-1 sm:gap-2`}>
-                {/* HELL ZONE */}
+                {/* HELL ZONE — the most recently discarded card shows its face on top of the pile. */}
                 <div
                   onClick={() => setShowHellModal('ME')}
-                  className="bot-zone-crimson flex-1 rounded-xl hover:border-red-400 p-1.5 flex flex-col items-center justify-center text-center cursor-pointer transition"
+                  className="bot-zone-crimson flex-1 rounded-xl hover:border-red-400 p-1.5 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition"
                   title="คลิกเพื่อดูการ์ดในนรก"
                 >
                   <Skull className="w-4 h-4 text-red-400 mb-0.5" />
+                  {(() => {
+                    const topHellCard = pileTopCard(me.hell);
+                    return topHellCard ? (
+                      <img
+                        src={topHellCard.card.imageUrl}
+                        alt={`การ์ดใบล่าสุดในนรก: ${topHellCard.card.name}`}
+                        crossOrigin="anonymous"
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="h-10 w-7 rounded object-cover shadow"
+                        onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                      />
+                    ) : null;
+                  })()}
                   <span className="text-xs sm:text-sm font-black tracking-wider text-red-300">HELL</span>
                   <span className="font-mono text-[10px] font-bold text-red-200">{me.hell.length}</span>
                 </div>
@@ -2675,6 +2713,81 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </div>
             );
           })()}
+
+          {/* ==================== ACTION BAR (just above the HAND zone) ==================== */}
+          {/* Primary phase buttons + utility icons live here instead of the top edge so
+              they stay within thumb reach on phones (360-412px) while the 100dvh
+              viewport never scrolls. */}
+          <div className="mb-1 flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-amber-500/25 bg-slate-950/80 px-2 py-1.5 shadow-[inset_0_1px_0_rgba(251,191,36,0.06)]">
+            {isMyTurn ? (
+              gameState.currentPhase === 'DRAW' ? (
+                <button
+                  onClick={handleDrawPhase}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>จั่วการ์ด (Draw)</span>
+                </button>
+              ) : (
+                <button
+                  onClick={handleNextPhase}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {gameState.currentPhase === 'MAIN' && mainPhaseAdvanceLabel(gameState, meId)}
+                    {gameState.currentPhase === 'BATTLE' && 'เข้า End Phase'}
+                    {gameState.currentPhase === 'END' && 'จบเทิร์น'}
+                  </span>
+                </button>
+              )
+            ) : (
+              <span className="text-xs text-amber-400 font-medium animate-pulse flex items-center gap-1 px-2">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                {isEliminated ? 'คุณถูกกำจัดแล้ว' : `เทิร์นของ ${gameState.players[activePlayerId]?.name ?? 'คู่แข่ง'}...`}
+              </span>
+            )}
+            <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-slate-700 sm:block" />
+            <button
+              type="button"
+              onClick={() => setShowEventLog(open => !open)}
+              aria-label={showEventLog ? 'Close event log' : 'Open event log'}
+              aria-controls={showEventLog ? 'event-log' : undefined}
+              aria-expanded={showEventLog}
+              className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 border transition ${showEventLog ? 'bg-amber-500/15 border-amber-500/40 text-amber-200' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'}`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Logs</span>
+            </button>
+            <button
+              type="button"
+              onClick={openManualResolverShortcut}
+              aria-label="เปิดตัวแก้ผลด้วยมือ (Manual Effect Resolver)"
+              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 border border-slate-700"
+            >
+              <Wrench className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Manual</span>
+            </button>
+            <button
+              onClick={() => setShowKeywordsModal(true)}
+              aria-label="เปิดคำอธิบาย Keyword"
+              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 border border-slate-700"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Keyword</span>
+            </button>
+            {!isOnline && (
+              <button
+                type="button"
+                onClick={() => setIsPaused(true)}
+                aria-label="หยุดเกมชั่วคราว (Pause)"
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 border border-slate-700"
+              >
+                <Pause className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="hidden sm:inline">Pause</span>
+              </button>
+            )}
+          </div>
 
           {/* ==================== PLAYER HAND FAN (tap-first) ==================== */}
           <div className="mt-1 rounded-xl border border-amber-500/25 bg-slate-950/80 p-1 sm:p-2 flex flex-col shrink-0 shadow-[inset_0_1px_0_rgba(251,191,36,0.06)]">
@@ -2965,6 +3078,86 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         );
       })()}
 
+      {/* Rule Book 3.2 p.19: opening-hand Mulligan for the gated player */}
+      {gameState.pendingMulliganPlayerId === meId && !winnerName && (
+        <MulliganModal hand={me.hand} onConfirm={confirmMulligan} />
+      )}
+      {gameState.pendingMulliganPlayerId && gameState.pendingMulliganPlayerId !== meId && !winnerName && (
+        <div role="status" className="fixed inset-x-0 top-10 z-40 border-b border-amber-400/40 bg-amber-950/95 px-3 py-2 text-center text-xs text-amber-100">
+          กำลังรอ {gameState.players[gameState.pendingMulliganPlayerId]?.name ?? 'ผู้เล่น'} เปลี่ยนมือเทิร์นแรก (Mulligan)…
+        </div>
+      )}
+
+      {/* Avatar Zone slot chooser for a paid summon (Rule Book 3.2 Board Area 1):
+          the summoning player taps the slot — 1..4, or 1..6 while Tokens are active. */}
+      {pendingSummonSlot && (() => {
+        const legalSlots = deriveLegalSummonSlots(gameState, meId, pendingSummonSlot.handCard);
+        const maxSlots = getSummonSlotCount(me);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="summon-slot-title"
+              className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-md w-full p-4 space-y-3 max-h-[85dvh] overflow-y-auto shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
+                <h3 id="summon-slot-title" className="font-bold text-sm text-amber-400">
+                  เลือกช่อง Avatar Zone สำหรับ &quot;{pendingSummonSlot.handCard.card.name}&quot;
+                </h3>
+                <button
+                  type="button"
+                  aria-label="ยกเลิกการเลือกช่องอัญเชิญ"
+                  onClick={() => setPendingSummonSlot(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                แตะช่องที่ต้องการเพื่ออัญเชิญ (ช่อง {maxSlots} ช่องตามกติกา — Tokens ทำให้ใช้ได้ถึง 6 ช่อง) การ์ดใหม่จะวางไว้หน้าการ์ดในช่องนั้น
+              </p>
+              <div className="grid grid-cols-3 gap-2" aria-label="ช่อง Avatar Zone">
+                {Array.from({ length: maxSlots }, (_, index) => index + 1).map(slot => {
+                  const legal = legalSlots.includes(slot);
+                  const occupant = slot <= me.avatarZone.length ? me.avatarZone[slot - 1] : null;
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      disabled={!legal}
+                      aria-label={`อัญเชิญลงช่องที่ ${slot}${occupant ? ` (ข้างการ์ด ${occupant.card.name})` : ' (ช่องว่าง)'}`}
+                      onClick={() => {
+                        setPendingSummonSlot(null);
+                        performAvatarSummon(pendingSummonSlot.handCard, pendingSummonSlot.discardIds, pendingSummonSlot.paidCost, slot);
+                      }}
+                      className={`flex min-h-[4.5rem] flex-col items-center justify-center gap-0.5 rounded-xl border-2 p-2 text-center transition ${
+                        legal
+                          ? 'border-amber-400/70 bg-amber-950/30 hover:bg-amber-900/40 cursor-pointer'
+                          : 'border-slate-800 bg-slate-950 cursor-not-allowed opacity-50'
+                      }`}
+                    >
+                      <span className={`text-[10px] font-black tracking-wider ${legal ? 'text-amber-300' : 'text-slate-500'}`}>ช่อง {slot}</span>
+                      {occupant && (
+                        <span className="max-w-full truncate text-[9px] text-slate-400">{occupant.card.name}</span>
+                      )}
+                      {legal && <span className="text-[9px] font-bold text-emerald-300">อัญเชิญที่นี่</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSummonSlot(null)}
+                className="w-full py-2 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs"
+              >
+                ยกเลิกการอัญเชิญ
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Keyword Reference Modal (From Playmat Bottom-Left Legend) */}
       {showKeywordsModal && (
         <div onClick={() => setShowKeywordsModal(false)} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -3001,10 +3194,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <p className="text-[10px] text-slate-500">เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด) — แตะการ์ดเพื่อดูรายละเอียด</p>
             <div className="grid grid-cols-3 gap-2">
-              {(showHellModal === 'ME' ? me.hell : opponent.hell).map((c, idx) => (
-                <div key={idx} onClick={() => setInspectedCard(c)} className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] cursor-pointer hover:border-amber-500">
-                  <div className="font-bold text-slate-200 truncate">{c.card.name}</div>
+              {pileTopToBottom(showHellModal === 'ME' ? me.hell : opponent.hell).map((c, idx) => (
+                <div key={`${c.instanceId}-${idx}`} onClick={() => setInspectedCard(c)} className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] cursor-pointer hover:border-amber-500">
+                  <div className="font-bold text-slate-200 truncate">{idx === 0 ? '🃏 ' : ''}{c.card.name}</div>
                   <div className="text-[9px] text-slate-400">{c.card.type} • {c.card.printId}</div>
                 </div>
               ))}
@@ -3028,11 +3222,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-[10px] text-slate-500">โซนสาธารณะสำหรับการ์ดที่ถูกนำออกจากเกม (Banish) ตาม Rule Book 3.2</p>
+            <p className="text-[10px] text-slate-500">โซนสาธารณะสำหรับการ์ดที่ถูกนำออกจากเกม (Banish) ตาม Rule Book 3.2 — เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด)</p>
             <div className="grid grid-cols-3 gap-2">
-              {me.darkDimension.map((c, idx) => (
-                <div key={idx} onClick={() => setInspectedCard(c)} className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] cursor-pointer hover:border-amber-500">
-                  <div className="font-bold text-slate-200 truncate">{c.card.name}</div>
+              {pileTopToBottom(me.darkDimension).map((c, idx) => (
+                <div key={`${c.instanceId}-${idx}`} onClick={() => setInspectedCard(c)} className="p-2 rounded bg-slate-950 border border-slate-800 text-[11px] cursor-pointer hover:border-amber-500">
+                  <div className="font-bold text-slate-200 truncate">{idx === 0 ? '🃏 ' : ''}{c.card.name}</div>
                   <div className="text-[9px] text-slate-400">{c.card.type} • {c.card.printId}</div>
                 </div>
               ))}

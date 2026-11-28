@@ -33,6 +33,11 @@ export function transitionGamePhase(state: GameState, playerId: string, nextPhas
 export function executeDrawPhase(inputState: GameState): GameState {
   const currentTurnPlayerId = inputState.playerOrder[inputState.currentTurnPlayerIndex];
   if (!currentTurnPlayerId || !inputState.players[currentTurnPlayerId]) throw new Error('Player not found');
+  // Rule Book 3.2 Game Setup step 3 (p.19): the opening-hand Mulligan resolves
+  // for every player before the Turn 1 Draw Phase may run.
+  if (inputState.pendingMulliganPlayerId) {
+    throw new Error('Mulligan must be resolved before the Draw Phase (Rule Book 3.2 p.19)');
+  }
 
   const transaction = runGameTransaction(inputState, draft => {
     const expiredState = expireModifiersAt(draft, 'DRAW_PHASE', currentTurnPlayerId);
