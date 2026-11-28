@@ -137,6 +137,25 @@ describe('phase 8 manual Deck Search with mandatory shuffle and redaction', () =
     expect(validateGameState(resolved.state)).toBeNull();
   });
 
+  it('applies the search with fewer matches than requested instead of cancelling the queue', () => {
+    const state = makeState();
+    // Only one deck card is named 'p1 Deck 3', but the player asked for two.
+    const begun = beginManualOverrideQueue(state, 'p1', [{
+      kind: 'MANUAL_SEARCH_DECK',
+      deckOwnerId: 'p1',
+      criteria: { nameIncludes: 'p1 Deck 3' },
+      selectCount: 2,
+      destination: 'hand'
+    }], CONTEXT, 'cmd-search-fewer');
+    expect(begun.ok).toBe(true);
+    const approved = approveAll(begun.state);
+    // The single match is taken automatically; the queue must not be cancelled.
+    expect(approved.pendingDeckChoice).toBeUndefined();
+    expect(approved.players.p1.hand.some(card => card.instanceId === 'p1-deck-3')).toBe(true);
+    expect(approved.players.p1.deck.some(card => card.instanceId === 'p1-deck-3')).toBe(false);
+    expect(validateGameState(approved)).toBeNull();
+  });
+
   it('shuffles and demands opponent verification when the search finds nothing', () => {
     const state = makeState();
     const begun = beginManualOverrideQueue(state, 'p1', [{
