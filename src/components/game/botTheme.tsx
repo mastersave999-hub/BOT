@@ -116,7 +116,7 @@ interface CardBackProps {
 export const CardBack: React.FC<CardBackProps> = ({ className = '' }) => (
   <span
     aria-hidden="true"
-    className={`block overflow-hidden rounded-[inherit] border border-amber-500/30 bg-black shadow-[inset_0_0_0_1px_rgba(251,191,36,0.12),0_2px_6px_rgba(0,0,0,0.55)] ${className}`}
+    className={`block [contain:paint] overflow-hidden rounded-[inherit] border border-amber-500/30 bg-black shadow-[inset_0_0_0_1px_rgba(251,191,36,0.12),0_2px_6px_rgba(0,0,0,0.55)] ${className}`}
   >
     <img
       src={CARD_BACK_SRC}
