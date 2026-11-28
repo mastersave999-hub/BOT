@@ -81,6 +81,15 @@ import {
 } from './Phase5Modals';
 import { CardBack, CARD_BACK_SRC, ClassificationBadge, ClassificationDot, OrnamentDivider } from './botTheme';
 import {
+  buildOpponentPods,
+  formatEliminatedBadge,
+  getDisconnectedPlayerNames,
+  getStripPlayerIds,
+  resolveZoneModalPlayerId,
+  shouldUseSummaryPods,
+  type OpponentPodModel
+} from './opponentPods';
+import {
   Swords, Shield, Flame, Play, RefreshCw,
   CheckCircle2, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause
 } from 'lucide-react';
@@ -415,6 +424,101 @@ const AvatarStatusChips: React.FC<{ avatar: CardInstance }> = ({ avatar }) => {
   );
 };
 
+/**
+ * PR3 mobile strip: one ~44px summary row per opponent (3-4 player Ad-Mua on
+ * compact phones). Tapping the row expands that opponent's full board (accordion)
+ * while the other seats stay collapsed; eliminated seats render muted with an
+ * explicit elimination badge instead of silently vanishing from the strip.
+ */
+const OpponentSummaryPod: React.FC<{
+  pod: OpponentPodModel;
+  onToggle: () => void;
+  onInspectHell: () => void;
+  onInspectVoid: () => void;
+}> = ({ pod, onToggle, onInspectHell, onInspectVoid }) => {
+  const subtitle = pod.isEliminated
+    ? pod.eliminationReason ?? 'ออกจากการประลอง'
+    : pod.isTargetable
+      ? 'แตะเพื่อเลือกเป้าโจมตี'
+      : pod.isFocused
+        ? 'แตะเพื่อยุบบอร์ด'
+        : 'แตะเพื่อดูบอร์ดเต็ม';
+  return (
+    <div
+      className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-1.5 py-1 text-[10px] transition ${
+        pod.isEliminated
+          ? 'border-slate-800 bg-slate-900/60 opacity-75'
+          : pod.isTargetable
+            ? 'animate-pulse border-red-500 bg-red-950/40 ring-2 ring-red-500/40'
+            : pod.isFocused
+              ? 'border-amber-400/70 bg-slate-900/90'
+              : 'border-slate-800 bg-slate-950/70'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        disabled={pod.isEliminated}
+        aria-expanded={pod.isEliminated ? undefined : pod.isFocused}
+        aria-label={`${pod.isEliminated ? 'ผู้เล่นที่ถูกกำจัด' : 'สนามของ'} ${pod.name}`}
+        className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-default"
+      >
+        {pod.isEliminated ? (
+          <Skull className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
+        ) : (
+          <span
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${pod.isActiveTurn ? 'animate-pulse bg-amber-400' : 'bg-slate-700'}`}
+            aria-label={pod.isActiveTurn ? 'กำลังเล่นเทิร์น' : undefined}
+          />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className={`flex items-center gap-1 ${pod.isEliminated ? 'text-slate-400' : 'font-bold text-red-400'}`}>
+            <span className="truncate">{pod.name}</span>
+            {!pod.isEliminated && pod.isCritical && (
+              <span className="shrink-0 animate-pulse rounded bg-red-600 px-1 text-[8px] font-bold text-white">สาหัส!</span>
+            )}
+          </span>
+          <span className="block truncate text-[8px] text-slate-500">{subtitle}</span>
+        </span>
+        <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
+          <span>AVATAR {pod.avatarCount}/4</span>
+          <span className={!pod.isEliminated && pod.isCritical ? 'font-bold text-red-300' : ''}>
+            LIFE {pod.lifeRemaining}/{pod.lifeTotal}
+          </span>
+        </span>
+        <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
+          <span>HAND {pod.handCount}</span>
+          <span className="text-amber-300">DECK {pod.deckCount}</span>
+        </span>
+      </button>
+      {pod.isEliminated ? (
+        <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[8px] font-bold text-slate-300">
+          {formatEliminatedBadge(pod.eliminationRound)}
+        </span>
+      ) : (
+        <span className="flex shrink-0 flex-col gap-0.5">
+          <button
+            type="button"
+            onClick={onInspectHell}
+            aria-label={`ดูการ์ดในนรกของ ${pod.name}`}
+            className="rounded border border-red-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-red-300 transition hover:border-red-400"
+          >
+            HELL {pod.hellCount}
+          </button>
+          <button
+            type="button"
+            onClick={onInspectVoid}
+            aria-label={`ดูการ์ดในมิติมืดของ ${pod.name}`}
+            className="rounded border border-slate-700 bg-slate-900 px-1 font-mono text-[8px] font-black text-slate-300 transition hover:border-slate-500"
+          >
+            VOID {pod.voidCount}
+          </button>
+        </span>
+      )}
+    </div>
+  );
+};
+
 export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, isHost = true, link, onExitToMenu, onRestartMatch }) => {
   const [gameState, setGameState] = useState<GameState>(() => recomputeContinuousAuras(initialState));
   const isCompactViewport = useCompactViewport();
@@ -431,9 +535,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [submittedDiscardRevision, setSubmittedDiscardRevision] = useState<number | null>(null);
   const [showKeywordsModal, setShowKeywordsModal] = useState<boolean>(false);
   const [showEventLog, setShowEventLog] = useState<boolean>(false);
-  const [showHellModal, setShowHellModal] = useState<'ME' | 'OPPONENT' | null>(null);
+  // PR3: HELL/VOID inspection is per player — tapping the counter on any opponent
+  // pod opens that specific player's card-face grid (ordered top-to-bottom).
+  const [showHellModalPlayerId, setShowHellModalPlayerId] = useState<string | null>(null);
+  const [showVoidModalPlayerId, setShowVoidModalPlayerId] = useState<string | null>(null);
   const [winnerName, setWinnerName] = useState<string | null>(null);
   const [opponentLeft, setOpponentLeft] = useState<boolean>(false);
+  // PR3: every peer that dropped out of a 3-4 player room, so the banner can name each one.
+  const [disconnectedPlayerIds, setDisconnectedPlayerIds] = useState<string[]>([]);
   const [showOpeningRoll, setShowOpeningRoll] = useState<boolean>(() => !!initialState.openingRolls);
   const isOnline = !!link;
   // Last state that did not originate from a local action; it must not be echoed back to the peer.
@@ -457,6 +566,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const activePlayerId = gameState.playerOrder[gameState.currentTurnPlayerIndex];
   const isAttackLockedInFirstRound =
     gameState.mode === 'AD_MUA' && gameState.turnNumber < Object.keys(gameState.players).length;
+  // PR3 mobile strip: seat-ordered opponents (eliminated players included) rendered
+  // as summary pods on compact phones once the match has 2+ opponents.
+  const stripPlayerIds = useMemo(() => getStripPlayerIds(gameState, meId), [gameState, meId]);
+  const useSummaryPods = shouldUseSummaryPods(opponentIds.length, isCompactViewport);
+  const opponentPods = useMemo(
+    () => buildOpponentPods(gameState, meId, { activePlayerId, focusedOpponentId, selectedAttackerId }),
+    [gameState, meId, activePlayerId, focusedOpponentId, selectedAttackerId]
+  );
+  const eliminatedPods = useMemo(() => opponentPods.filter(pod => pod.isEliminated), [opponentPods]);
+  const disconnectedPlayerNames = useMemo(
+    () => getDisconnectedPlayerNames(gameState, disconnectedPlayerIds),
+    [gameState, disconnectedPlayerIds]
+  );
   const leftPlayerIdsRef = useRef<Set<string>>(new Set());
   const [leftTick, setLeftTick] = useState<number>(0);
   // Phase 5: Deck/Hell choice submission guard and Hybrid manual resolution tracking.
@@ -466,7 +588,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const activeRuleMode = gameState.ruleMode ?? 'HYBRID';
   // Phase 6 tap-first hand: first tap selects/previews, the action dock executes.
   const [selectedHandCardId, setSelectedHandCardId] = useState<string | null>(null);
-  const [showDarkDimensionModal, setShowDarkDimensionModal] = useState<boolean>(false);
+  // PR3 tap-to-target: the opponent pod tapped while an attacker is selected, shown
+  // on the confirmation dock so the player can see who they are about to hit.
+  const [selectedTargetPlayerId, setSelectedTargetPlayerId] = useState<string | null>(null);
   // Phase 6: rapid-tap dispatch guard and two-step attack confirmation tracking.
   const dispatchGuardRef = useRef<DispatchGuard>(EMPTY_DISPATCH_GUARD);
   const [attackCommittedId, setAttackCommittedId] = useState<string | null>(null);
@@ -475,6 +599,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
   useEffect(() => {
     setAttackCommittedId(current => (current !== null && current !== selectedAttackerId ? null : current));
+  }, [selectedAttackerId]);
+
+  // The tapped target opponent only matters while an attacker is selected; every
+  // path that clears the attacker (combat resolved, phase change, sync) clears it too.
+  useEffect(() => {
+    if (!selectedAttackerId) setSelectedTargetPlayerId(null);
   }, [selectedAttackerId]);
 
   useEffect(() => {
@@ -642,6 +772,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     const offClose = link.onClose(() => setOpponentLeft(true));
     const offPeerLeft = link.onPeerLeft?.(playerId => {
       leftPlayerIdsRef.current.add(playerId);
+      setDisconnectedPlayerIds(current => (current.includes(playerId) ? current : [...current, playerId]));
       setLeftTick(tick => tick + 1);
     });
     return () => {
@@ -2035,6 +2166,20 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     showNotification(battle.events.join(' '));
   };
 
+  // PR3: tapping a summary pod toggles its accordion; while an attacker is
+  // selected the tap instead marks that opponent as the attack target and expands
+  // their board so the player can aim precisely (Avatar or LIFE) before committing.
+  const handleOpponentPodTap = (pod: OpponentPodModel) => {
+    if (pod.isEliminated) return;
+    if (selectedAttackerId) {
+      setSelectedTargetPlayerId(pod.playerId);
+      setFocusedOpponentId(pod.playerId);
+      showNotification(`เลือก "${pod.name}" เป็นเป้าโจมตี — แตะ Avatar หรือ LIFE เพื่อยืนยัน`);
+      return;
+    }
+    setFocusedOpponentId(current => (current === pod.playerId ? null : pod.playerId));
+  };
+
   // Toggle Construct Activation
   const handleConstructClick = (cons: CardInstance) => {
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
@@ -2107,7 +2252,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <span className="text-[8px] font-black tracking-wider text-amber-300">DECK {boardPlayer.deck.length}</span>
               </div>
               <div
-                onClick={() => setShowHellModal('OPPONENT')}
+                onClick={() => setShowHellModalPlayerId(boardPlayerId)}
                 className="bot-zone-crimson flex h-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-[8px] font-black tracking-wider text-red-300 transition hover:border-red-400"
               >
                 HELL {boardPlayer.hell.length}
@@ -2214,7 +2359,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             <div
               onClick={() => {
                 setFocusedOpponentId(boardPlayerId);
-                setShowHellModal('OPPONENT');
+                setShowHellModalPlayerId(boardPlayerId);
               }}
               className="bot-zone-crimson flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg p-1 text-center transition hover:border-red-400"
             >
@@ -2461,6 +2606,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         </div>
       )}
 
+      {/* PR3: name every disconnected peer in a 3-4 player room instead of one boolean banner. */}
+      {disconnectedPlayerNames.length > 0 && !winnerName && !opponentLeft && (
+        <div role="status" className="bg-red-950/90 text-red-200 text-[11px] font-semibold px-4 py-1 z-30 border-b border-red-800">
+          ผู้เล่นหลุดการเชื่อมต่อ: {disconnectedPlayerNames.join(', ')} — ถูกกำจัดออกจากเกมแล้ว
+        </div>
+      )}
+
       {isAttackLockedInFirstRound && !isEliminated && (
         <div role="status" className="bg-purple-950 text-purple-200 text-[11px] px-4 py-1 z-30 border-b border-purple-800">
           โหมดอัดมั่ว: รอบแรกห้ามโจมตี จนกว่าผู้เล่นคนสุดท้ายของรอบจะได้เล่นเทิร์น (เทิร์น {gameState.turnNumber}/{Object.keys(gameState.players).length})
@@ -2488,17 +2640,53 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           {/* 2 players: one full-width mirrored board. 3 players: two boards side by side.
               4 players: three boards in a responsive row — every participant keeps a clearly
               identifiable board area with the official Rule Book 3.2 zone relationships. */}
-          <div
-            className={
-              opponentIds.length >= 3
-                ? 'grid shrink-0 grid-cols-1 gap-2 md:grid-cols-3'
-                : opponentIds.length === 2
-                  ? 'grid shrink-0 grid-cols-1 gap-2 md:grid-cols-2'
-                  : 'shrink-0'
-            }
-          >
-            {opponentIds.map(boardPlayerId => renderOpponentBoard(boardPlayerId, opponentIds.length > 1))}
-          </div>
+          {useSummaryPods ? (
+            /* PR3: compact 3-4 player strip — one summary pod per seat, the focused
+               seat's full board expands beneath it (accordion, auto-follows the turn). */
+            <div role="list" aria-label="แถบสรุปคู่แข่ง (โหมดอัดมั่ว)" className="shrink-0 space-y-1">
+              {opponentPods.map(pod => (
+                <div key={pod.playerId} role="listitem" className="space-y-1">
+                  <OpponentSummaryPod
+                    pod={pod}
+                    onToggle={() => handleOpponentPodTap(pod)}
+                    onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
+                    onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
+                  />
+                  {pod.isFocused && renderOpponentBoard(pod.playerId, true)}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div
+                className={
+                  opponentIds.length >= 3
+                    ? 'grid shrink-0 grid-cols-1 gap-2 md:grid-cols-3'
+                    : opponentIds.length === 2
+                      ? 'grid shrink-0 grid-cols-1 gap-2 md:grid-cols-2'
+                      : 'shrink-0'
+                }
+              >
+                {opponentIds.map(boardPlayerId => renderOpponentBoard(boardPlayerId, opponentIds.length > 1))}
+              </div>
+              {/* Eliminated players never vanish from the strip: muted pods keep the
+                  elimination round and reason visible on every viewport size. */}
+              {eliminatedPods.length > 0 && (
+                <div role="list" aria-label="ผู้เล่นที่ถูกกำจัด" className="shrink-0 space-y-1">
+                  {eliminatedPods.map(pod => (
+                    <div key={pod.playerId} role="listitem">
+                      <OpponentSummaryPod
+                        pod={pod}
+                        onToggle={() => handleOpponentPodTap(pod)}
+                        onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
+                        onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
 
           <PhaseTracker
             currentPhase={gameState.currentPhase}
@@ -2560,7 +2748,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
             {/* Dark Dimension Zone (Rule Book 3.2 Zone 7 — มิติมืด, public banish pile) */}
             <div
-              onClick={() => setShowDarkDimensionModal(true)}
+              onClick={() => setShowVoidModalPlayerId(meId)}
               className="bot-zone col-span-5 rounded-xl p-1.5 sm:p-2 flex flex-col justify-between min-h-[2rem] sm:min-h-[56px] cursor-pointer hover:border-amber-400/50 transition"
               title="คลิกเพื่อดูการ์ดในมิติมืด"
             >
@@ -2725,7 +2913,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <div className={`${isCompactViewport ? 'col-span-3' : 'col-span-2'} flex flex-col gap-1 sm:gap-2`}>
                 {/* HELL ZONE — the most recently discarded card shows its face on top of the pile. */}
                 <div
-                  onClick={() => setShowHellModal('ME')}
+                  onClick={() => setShowHellModalPlayerId(meId)}
                   className="bot-zone-crimson flex-1 rounded-xl hover:border-red-400 p-1.5 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition"
                   title="คลิกเพื่อดูการ์ดในนรก"
                 >
@@ -2769,6 +2957,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             return (
               <div className="bot-modal-in mt-1.5 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-red-500/50 bg-gradient-to-r from-red-950/80 via-red-900/60 to-red-950/80 px-3 py-2 shadow-[0_0_24px_rgba(239,68,68,0.18)]">
                 <span className="text-[11px] font-bold text-red-100">เลือกโจมตีด้วย "{attackAvatar.card.name}"</span>
+                {selectedTargetPlayerId && gameState.players[selectedTargetPlayerId] && (
+                  <span className="rounded border border-red-400/60 bg-red-950/80 px-2 py-0.5 text-[10px] font-bold text-red-100">
+                    เป้าหมาย: {gameState.players[selectedTargetPlayerId].name}
+                  </span>
+                )}
                 {attackCommittedId === selectedAttackerId ? (
                   <span className="text-[10px] text-red-200">ประกาศโจมตีแล้ว — คลิกเป้าหมายฝ่ายตรงข้าม (Avatar หรือ LIFE)</span>
                 ) : legalAvatarActions.length > 0 ? (
@@ -2830,6 +3023,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <span className="text-xs text-amber-400 font-medium animate-pulse flex items-center gap-1 px-2">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                 {isEliminated ? 'คุณถูกกำจัดแล้ว' : `เทิร์นของ ${gameState.players[activePlayerId]?.name ?? 'คู่แข่ง'}...`}
+              </span>
+            )}
+            {/* PR3: explicit Round-1 lock badge on the action dock — every player sees
+                why attacks stay locked until the last Round-1 seat has played. */}
+            {isAttackLockedInFirstRound && (
+              <span
+                role="status"
+                className="rounded-full border border-purple-400/60 bg-purple-950/80 px-2.5 py-1 text-[10px] font-bold text-purple-200"
+              >
+                รอบที่ 1 — ยังโจมตีไม่ได้
               </span>
             )}
             <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-slate-700 sm:block" />
@@ -3206,21 +3409,25 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         </div>
       )}
 
-      {/* Hell Inspection Modal */}
-      {showHellModal && (
-        <div onClick={() => setShowHellModal(null)} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+      {/* Hell Inspection Modal — PR3: opens for whichever player's HELL counter was tapped. */}
+      {(() => {
+        const hellPlayerId = resolveZoneModalPlayerId(showHellModalPlayerId, gameState);
+        if (!hellPlayerId) return null;
+        const hellPlayer = gameState.players[hellPlayerId];
+        return (
+        <div onClick={() => setShowHellModalPlayerId(null)} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div onClick={e => e.stopPropagation()} className="rounded-2xl border border-amber-500/40 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
               <h3 className="font-bold text-sm text-red-400">
-                นรก (Hell) — {showHellModal === 'ME' ? me.name : opponent.name}
+                นรก (Hell) — {hellPlayer.name}
               </h3>
-              <button onClick={() => setShowHellModal(null)} aria-label="ปิดดูการ์ดในนรก" className="text-slate-400 hover:text-white">
+              <button onClick={() => setShowHellModalPlayerId(null)} aria-label="ปิดดูการ์ดในนรก" className="text-slate-400 hover:text-white">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-[10px] text-slate-500">เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด) — แตะการ์ดเพื่อดูรายละเอียด</p>
             <div className="grid grid-cols-3 gap-2">
-              {pileTopToBottom(showHellModal === 'ME' ? me.hell : opponent.hell).map((c, idx) => (
+              {pileTopToBottom(hellPlayer.hell).map((c, idx) => (
                 <button
                   key={`${c.instanceId}-${idx}`}
                   type="button"
@@ -3245,29 +3452,35 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   )}
                 </button>
               ))}
-              {(showHellModal === 'ME' ? me.hell : opponent.hell).length === 0 && (
+              {hellPlayer.hell.length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มีการ์ดในนรก</div>
               )}
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
-      {/* Dark Dimension (Banish) Inspection Modal — Rule Book 3.2 Zone 7 */}
-      {showDarkDimensionModal && (
-        <div onClick={() => setShowDarkDimensionModal(false)} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+      {/* Dark Dimension (Banish) Inspection Modal — Rule Book 3.2 Zone 7.
+          PR3: opens for whichever player's VOID counter was tapped. */}
+      {(() => {
+        const voidPlayerId = resolveZoneModalPlayerId(showVoidModalPlayerId, gameState);
+        if (!voidPlayerId) return null;
+        const voidPlayer = gameState.players[voidPlayerId];
+        return (
+        <div onClick={() => setShowVoidModalPlayerId(null)} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div onClick={e => e.stopPropagation()} className="rounded-2xl border border-amber-500/40 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
               <h3 className="font-bold text-sm text-amber-400">
-                มิติมืด (Dark Dimension) — {me.name}
+                มิติมืด (Dark Dimension) — {voidPlayer.name}
               </h3>
-              <button onClick={() => setShowDarkDimensionModal(false)} aria-label="ปิดดูการ์ดในมิติมืด" className="text-slate-400 hover:text-white">
+              <button onClick={() => setShowVoidModalPlayerId(null)} aria-label="ปิดดูการ์ดในมิติมืด" className="text-slate-400 hover:text-white">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-[10px] text-slate-500">โซนสาธารณะสำหรับการ์ดที่ถูกนำออกจากเกม (Banish) ตาม Rule Book 3.2 — เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด)</p>
             <div className="grid grid-cols-3 gap-2">
-              {pileTopToBottom(me.darkDimension).map((c, idx) => (
+              {pileTopToBottom(voidPlayer.darkDimension).map((c, idx) => (
                 <button
                   key={`${c.instanceId}-${idx}`}
                   type="button"
@@ -3292,13 +3505,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   )}
                 </button>
               ))}
-              {me.darkDimension.length === 0 && (
+              {voidPlayer.darkDimension.length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มีการ์ดถูกเนรเทศไปมิติมืด</div>
               )}
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Pause menu (local matches): the full-screen overlay also blocks every board action. */}
       {isPaused && !winnerName && (
@@ -3359,21 +3573,30 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         </div>
       )}
 
-      {/* Opponent Disconnected */}
-      {opponentLeft && !winnerName && (
-        <div role="alertdialog" aria-label="คู่แข่งหลุดการเชื่อมต่อ" className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-900 border-2 border-red-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
-            <h2 className="text-xl font-black text-red-400">คู่แข่งหลุดการเชื่อมต่อ</h2>
-            <p className="text-sm text-slate-300">เพื่อนของคุณออกจากห้องหรือเครือข่ายขัดข้อง เกมนี้จึงไม่สามารถเล่นต่อได้</p>
+      {/* Opponent Disconnected — PR3: list every remote player who dropped instead of a single boolean banner. */}
+      {opponentLeft && !winnerName && (() => {
+        const leftNames = disconnectedPlayerNames.length > 0
+          ? disconnectedPlayerNames
+          : stripPlayerIds.map(id => gameState.players[id]?.name ?? id);
+        return (
+          <div role="alertdialog" aria-label="คู่แข่งหลุดการเชื่อมต่อ" className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="bg-slate-900 border-2 border-red-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
+              <h2 className="text-xl font-black text-red-400">คู่แข่งหลุดการเชื่อมต่อ</h2>
+              <p className="text-sm text-slate-300">
+                ผู้เล่นที่หลุด: <b className="text-red-300">{leftNames.join(', ') || 'คู่แข่ง'}</b>
+                <br />
+                ออกจากห้องหรือเครือข่ายขัดข้อง เกมนี้จึงไม่สามารถเล่นต่อได้
+              </p>
             <button
               onClick={leaveMatch}
               className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
             >
               กลับสู่หน้าหลัก
             </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Phase 5: Deck choice (Scout / Deck search) modal for the authorized viewer */}
       {gameState.pendingDeckChoice && gameState.pendingDeckChoice.authorizedViewerId === meId && (
