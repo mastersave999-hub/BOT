@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { requestGeminiText } from '../../../../engine/ai/geminiClient'
 
 export const dynamic = 'force-dynamic'
 
@@ -183,21 +184,6 @@ function buildUserPrompt(context: unknown, legalActionIds: string[]): string {
   ].join('\n')
 }
 
-interface GeminiCandidate {
-  content?: {
-    parts?: Array<{ text?: string }>
-  }
-}
-
-function extractGeminiText(data: unknown): string | undefined {
-  const candidates = (data as { candidates?: GeminiCandidate[] })?.candidates
-  const text = candidates?.[0]?.content?.parts
-    ?.map(part => part.text ?? '')
-    .join('')
-    .trim()
-  return text || undefined
-}
-
 interface GeminiCallResult {
   ok: boolean;
   decision?: unknown;
@@ -210,54 +196,30 @@ async function callGemini(
   userPrompt: string,
   legalActionIds: string[]
 ): Promise<GeminiCallResult> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const result = await requestGeminiText({
+    apiKey,
+    model,
+    systemPrompt: SYSTEM_PROMPT,
+    userPrompt,
+    responseSchema: DECISION_RESPONSE_SCHEMA,
+    temperature: 0.4,
+    maxOutputTokens: 1024,
+    timeoutMs: REQUEST_TIMEOUT_MS
+  })
+  if (!result.ok) return { ok: false, reason: result.reason }
+  let raw: unknown
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: 0.4,
-            maxOutputTokens: 1024,
-            responseMimeType: 'application/json',
-            responseSchema: DECISION_RESPONSE_SCHEMA
-          }
-        }),
-        signal: controller.signal
-      }
-    )
-    if (response.status === 429) return { ok: false, reason: 'RATE_LIMITED' }
-    if (!response.ok) return { ok: false, reason: `GEMINI_HTTP_${response.status}` }
-    const data: unknown = await response.json()
-    const text = extractGeminiText(data)
-    if (!text) return { ok: false, reason: 'EMPTY_RESPONSE' }
-    let raw: unknown
-    try {
-      raw = JSON.parse(text)
-    } catch {
-      return { ok: false, reason: 'INVALID_JSON' }
-    }
-    const parsed = decisionSchema.safeParse(raw)
-    if (!parsed.success) return { ok: false, reason: 'INVALID_DECISION' }
-    // Grounding check: the model may only pick an enumerated legal action.
-    if (!legalActionIds.includes(parsed.data.actionId)) {
-      return { ok: false, reason: 'ILLEGAL_ACTION_ID' }
-    }
-    return { ok: true, decision: parsed.data }
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') return { ok: false, reason: 'TIMEOUT' }
-    return { ok: false, reason: 'NETWORK_ERROR' }
-  } finally {
-    clearTimeout(timer)
+    raw = JSON.parse(result.text)
+  } catch {
+    return { ok: false, reason: 'INVALID_JSON' }
   }
+  const parsed = decisionSchema.safeParse(raw)
+  if (!parsed.success) return { ok: false, reason: 'INVALID_DECISION' }
+  // Grounding check: the model may only pick an enumerated legal action.
+  if (!legalActionIds.includes(parsed.data.actionId)) {
+    return { ok: false, reason: 'ILLEGAL_ACTION_ID' }
+  }
+  return { ok: true, decision: parsed.data }
 }
 
 export async function POST(request: Request) {
