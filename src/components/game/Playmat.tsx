@@ -2309,6 +2309,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <span className="rounded border border-amber-500/30 bg-slate-900 px-1 text-amber-300">DECK {boardPlayer.deck.length}</span>
             </span>
           </div>
+          {/* Compact zone badges — opponent Magic/Construct stay visible even when the zones are empty; tap to inspect */}
+          <div className="mt-1 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowMagicModalPlayerId(boardPlayerId)}
+              aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
+              className="bot-zone flex flex-1 cursor-pointer items-center justify-between rounded-md px-1.5 py-0.5 text-[8px] font-black tracking-wider text-violet-300 transition hover:border-violet-400"
+            >
+              MAGIC
+              <span className="font-mono text-[8px] text-slate-200">{boardPlayer.magicZone.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
+              aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
+              className="bot-zone flex flex-1 cursor-pointer items-center justify-between rounded-md px-1.5 py-0.5 text-[8px] font-black tracking-wider text-emerald-300 transition hover:border-emerald-400"
+            >
+              CONSTRUCT
+              <span className="font-mono text-[8px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
+            </button>
+          </div>
           <div className="mt-1 flex items-stretch gap-1">
             {/* Deck + Hell mini column */}
             <div className="flex w-11 shrink-0 flex-col gap-0.5">
