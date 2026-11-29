@@ -286,3 +286,29 @@ body {
     animation: none;
   }
 }
+
+/* Draw animation: a card back flies from the deck zone into the hand fan. */
+@keyframes bot-draw-flight {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1);
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--flight-dx, 0px), var(--flight-dy, 0px)) rotate(var(--flight-rot, 20deg)) scale(0.55);
+    opacity: 0;
+  }
+}
+
+.bot-draw-flight {
+  animation: bot-draw-flight 620ms cubic-bezier(0.3, 0.7, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-draw-flight {
+    animation: none;
+    opacity: 0;
+  }
+}
