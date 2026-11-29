@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { Music, VolumeX } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Music, SlidersHorizontal, VolumeX } from 'lucide-react';
 import {
   lobbyMusicManager,
   subscribeSoundPreferences,
@@ -13,38 +13,116 @@ interface LobbyMusicToggleProps {
 
 export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = false }) => {
   const [muted, setMuted] = useState(false);
+  const [volumePct, setVolumePct] = useState(25);
+  const [sliderOpen, setSliderOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setMuted(lobbyMusicManager.isMuted());
-    return subscribeSoundPreferences(() => {
+    const syncState = () => {
       setMuted(lobbyMusicManager.isMuted());
-    });
+      setVolumePct(Math.round(lobbyMusicManager.getVolume() * 100));
+    };
+    syncState();
+    return subscribeSoundPreferences(syncState);
   }, []);
+
+  useEffect(() => {
+    if (!sliderOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setSliderOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSliderOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [sliderOpen]);
 
   const handleToggle = () => {
     lobbyMusicManager.toggleMute();
     setMuted(lobbyMusicManager.isMuted());
   };
 
+  const handleVolumeChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const nextPct = Number(event.target.value);
+    setVolumePct(nextPct);
+    lobbyMusicManager.setVolume(nextPct / 100);
+    setMuted(lobbyMusicManager.isMuted());
+  };
+
+  const shellClass = compact
+    ? 'inline-flex shrink-0 items-center divide-x divide-slate-700/80 rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-200'
+    : 'inline-flex shrink-0 items-center divide-x divide-amber-500/25 rounded-lg border border-amber-500/35 bg-slate-950/75 text-xs font-semibold text-amber-200 shadow';
+
   return (
-    <button
-      type="button"
-      onClick={handleToggle}
-      aria-pressed={!muted}
-      aria-label={muted ? 'เปิดเพลงล็อบบี้' : 'ปิดเพลงล็อบบี้'}
-      title={muted ? 'เปิดเพลงล็อบบี้' : 'ปิดเพลงล็อบบี้'}
-      className={
-        compact
-          ? 'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-amber-500/60 hover:text-amber-300'
-          : 'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-500/35 bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-amber-200 shadow transition hover:border-amber-400 hover:bg-slate-900 hover:text-amber-300'
-      }
-    >
-      {muted ? (
-        <VolumeX className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-      ) : (
-        <Music className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+    <div ref={containerRef} className="relative inline-flex shrink-0">
+      <div className={shellClass}>
+        <button
+          type="button"
+          onClick={handleToggle}
+          aria-pressed={!muted}
+          aria-label={muted ? 'เปิดเพลงล็อบบี้' : 'ปิดเพลงล็อบบี้'}
+          title={muted ? 'เปิดเพลงล็อบบี้' : 'ปิดเพลงล็อบบี้'}
+          className={
+            compact
+              ? 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-l-lg px-2.5 py-2 transition hover:bg-slate-800 hover:text-amber-300'
+              : 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-l-lg px-2.5 py-1.5 transition hover:bg-slate-900 hover:text-amber-300'
+          }
+        >
+          {muted ? (
+            <VolumeX className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+          ) : (
+            <Music className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+          )}
+          <span>{muted ? 'ปิดเพลง' : 'เพลงล็อบบี้'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSliderOpen((prev) => !prev)}
+          aria-expanded={sliderOpen}
+          aria-label="ปรับระดับเสียงเพลงล็อบบี้"
+          title="ปรับระดับเสียงเพลงล็อบบี้"
+          className={
+            compact
+              ? 'inline-flex items-center justify-center rounded-r-lg px-2 py-2 text-slate-400 transition hover:bg-slate-800 hover:text-amber-300'
+              : 'inline-flex items-center justify-center rounded-r-lg px-2 py-1.5 text-amber-300/80 transition hover:bg-slate-900 hover:text-amber-200'
+          }
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      {sliderOpen && (
+        <div
+          role="dialog"
+          aria-label="ปรับระดับเสียงเพลงล็อบบี้"
+          className="absolute right-0 top-full z-40 mt-1.5 w-52 rounded-xl border border-amber-500/35 bg-slate-950/95 p-3 text-left shadow-2xl backdrop-blur-md"
+        >
+          <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-300">
+            <span>ระดับเสียงเพลง</span>
+            <span className="tabular-nums text-amber-300">{muted ? 'ปิดอยู่' : `${volumePct}%`}</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={muted ? 0 : volumePct}
+            onChange={handleVolumeChange}
+            aria-label="ความดังเพลงล็อบบี้"
+            className="h-1.5 w-full cursor-pointer accent-amber-400"
+          />
+        </div>
       )}
-      <span>{muted ? 'ปิดเพลง' : 'เพลงล็อบบี้'}</span>
-    </button>
+    </div>
   );
 };

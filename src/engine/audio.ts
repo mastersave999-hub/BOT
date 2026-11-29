@@ -21,6 +21,7 @@ export interface SoundPreferences {
   volume: number;
   bgmMuted: boolean;
   bgmVolume: number;
+  bgmVolumeCustomized?: boolean;
 }
 
 export interface AudioParamLike {
@@ -102,12 +103,13 @@ interface NoiseSpec {
 export const LOBBY_BGM_SRC =
   '/assets/aistudio/ALIBI_Music_-_Come_and_Get_It_Now__Pasulol_Battle_Of_Talingchan__0e71cb27.mp3';
 
+const LEGACY_DEFAULT_BGM_VOLUME = 0.35;
 const SOUND_PREFS_KEY = 'bot_sound_prefs_v1';
 const DEFAULT_PREFS: SoundPreferences = {
   muted: false,
   volume: 0.55,
   bgmMuted: false,
-  bgmVolume: 0.35,
+  bgmVolume: 0.25,
 };
 const MAX_SEEN_EVENT_IDS = 512;
 const DEFAULT_COOLDOWN_MS = 30;
@@ -222,11 +224,17 @@ export class WebAudioManager {
         return this.cachedPrefs;
       }
       const parsed = JSON.parse(raw) as Partial<SoundPreferences>;
+      const hasCustomBgmVolume = parsed.bgmVolumeCustomized === true;
+      const rawBgmVolume =
+        !hasCustomBgmVolume && parsed.bgmVolume === LEGACY_DEFAULT_BGM_VOLUME
+          ? DEFAULT_PREFS.bgmVolume
+          : parsed.bgmVolume;
       this.cachedPrefs = {
         muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_PREFS.muted,
         volume: clampVolume(parsed.volume, DEFAULT_PREFS.volume),
         bgmMuted: typeof parsed.bgmMuted === 'boolean' ? parsed.bgmMuted : DEFAULT_PREFS.bgmMuted,
-        bgmVolume: clampVolume(parsed.bgmVolume, DEFAULT_PREFS.bgmVolume),
+        bgmVolume: clampVolume(rawBgmVolume, DEFAULT_PREFS.bgmVolume),
+        ...(hasCustomBgmVolume ? { bgmVolumeCustomized: true } : {}),
       };
       return this.cachedPrefs;
     } catch {
@@ -236,12 +244,16 @@ export class WebAudioManager {
   }
 
   setPreferences(next: Partial<SoundPreferences>): SoundPreferences {
+    const prev = this.getPreferences();
     const merged: SoundPreferences = {
-      ...this.getPreferences(),
+      ...prev,
       ...next,
     };
     merged.volume = clampVolume(merged.volume, DEFAULT_PREFS.volume);
     merged.bgmVolume = clampVolume(merged.bgmVolume, DEFAULT_PREFS.bgmVolume);
+    if (next.bgmVolume !== undefined && next.bgmVolumeCustomized === undefined) {
+      merged.bgmVolumeCustomized = true;
+    }
     this.cachedPrefs = merged;
     const storage = this.getStorage();
     if (storage) {
@@ -682,6 +694,19 @@ export class BackgroundMusicManager {
     this.syncPlayback();
   }
 
+  getVolume(): number {
+    return this.sfxManager.getPreferences().bgmVolume;
+  }
+
+  setVolume(volume: number): SoundPreferences {
+    const clamped = clampVolume(volume, DEFAULT_PREFS.bgmVolume);
+    return this.sfxManager.setPreferences({
+      bgmVolume: clamped,
+      bgmVolumeCustomized: true,
+      ...(clamped <= 0.01 ? { bgmMuted: true } : { bgmMuted: false, muted: false }),
+    });
+  }
+
   toggleMute(): SoundPreferences {
     const prefs = this.sfxManager.getPreferences();
     if (prefs.muted) {
@@ -710,7 +735,8 @@ export class BackgroundMusicManager {
 
     audio.loop = true;
     audio.muted = false;
-    audio.volume = prefs.bgmVolume;
+    // Perceptual curve keeps commercial MP3 background music gentle relative to game SFX.
+    audio.volume = Math.max(0, Math.min(1, Math.pow(prefs.bgmVolume, 1.6) * 0.65));
 
     if (!audio.paused) return;
 

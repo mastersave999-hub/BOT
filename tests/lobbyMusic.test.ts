@@ -187,4 +187,48 @@ describe('Lobby background music manager', () => {
 
     bgm.dispose();
   });
+
+  it('uses a gentle default volume, migrates legacy 0.35 default, and updates live via setVolume', async () => {
+    const storage = createMemoryStorage({
+      bot_sound_prefs_v1: JSON.stringify({
+        muted: false,
+        volume: 0.55,
+        bgmMuted: false,
+        bgmVolume: 0.35,
+      }),
+    });
+    const sfx = new WebAudioManager({ storage, createContext: () => null });
+    let audio: ReturnType<typeof createFakeAudio> | null = null;
+    const bgm = new BackgroundMusicManager({
+      sfxManager: sfx,
+      createAudio: (src) => {
+        audio = createFakeAudio(src);
+        return audio;
+      },
+      registerGestureUnlock: () => () => {},
+    });
+
+    bgm.setActive(true);
+    await Promise.resolve();
+
+    expect(bgm.getVolume()).toBe(0.25);
+    expect(audio!.volume).toBeLessThanOrEqual(0.1);
+    expect(audio!.volume).toBeGreaterThan(0);
+
+    bgm.setVolume(0);
+    expect(bgm.isMuted()).toBe(true);
+    expect(audio!.paused).toBe(true);
+
+    bgm.setVolume(0.5);
+    await Promise.resolve();
+    expect(bgm.isMuted()).toBe(false);
+    expect(bgm.getVolume()).toBe(0.5);
+    expect(audio!.paused).toBe(false);
+    expect(audio!.volume).toBeGreaterThan(0.15);
+    expect(audio!.volume).toBeLessThan(0.3);
+    expect(sfx.getPreferences().bgmVolumeCustomized).toBe(true);
+
+    bgm.dispose();
+  });
 });
+
