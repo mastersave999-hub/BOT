@@ -41,7 +41,7 @@ import {
 } from '../../engine/abilityEngine';
 import { calculateNetPower } from '../../engine/layers';
 import { checkModificationEquip } from '../../engine/equipLegality';
-import { appendGameEvents } from '../../engine/gameEvents';
+import { appendGameEvents, subscribeGameEvents, type GameEvent } from '../../engine/gameEvents';
 import { beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
 import {
   getGemPaymentCardUnavailableReason,
@@ -98,8 +98,16 @@ import {
 import { clearLocalMatch, saveLocalMatch } from '../../engine/localMatchPersistence';
 import { createCardInstance, shuffled } from '../../engine/localMatch';
 import { rollOpeningOrder } from '../../engine/opening';
-import { getSoundPreferences, playGameSfx, setSoundPreferences } from '../../engine/soundEngine';
+import {
+  attachBattleAudioSubscriber,
+  audioManager,
+  dispatchAudioForEvents,
+  getSoundPreferences,
+  playGameSfx,
+  setSoundPreferences,
+} from '../../engine/audio';
 import { CombatVfxLayer, FRIEND_EMOTE_PRESETS, type CombatVfxEvent, type FriendEmoteBubble } from './CombatVfxLayer';
+import { AttackVFX, strikeFromBattleEndedEvent, type AttackStrikeEvent } from './AttackVFX';
 import { RulebookModal } from './RulebookModal';
 
 interface PlaymatProps {
@@ -568,11 +576,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [showRulebookModal, setShowRulebookModal] = useState<boolean>(false);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => getSoundPreferences().muted);
   const [vfxQueue, setVfxQueue] = useState<CombatVfxEvent[]>([]);
+  const [attackStrikes, setAttackStrikes] = useState<AttackStrikeEvent[]>([]);
+  const seenStrikeIdsRef = useRef<Set<string>>(new Set());
+  const strikeTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [emoteBubbles, setEmoteBubbles] = useState<FriendEmoteBubble[]>([]);
   const [emoteMenuOpen, setEmoteMenuOpen] = useState<boolean>(false);
   const [customEmoteText, setCustomEmoteText] = useState<string>('');
   const [rematchVotes, setRematchVotes] = useState<string[]>([]);
   const prevEventLogCountRef = useRef<number>(initialState.eventLog.length);
+  const prevGameEventSeqRef = useRef<number>(initialState.gameEvents?.at(-1)?.sequence ?? -1);
   const prevTurnKeyRef = useRef<string>(`${initialState.turnNumber}-${initialState.currentTurnPlayerIndex}`);
   const prevReactionWindowIdRef = useRef<string | null>(initialState.reactionWindow?.id ?? null);
   const prevWinnerRef = useRef<string | null>(null);
@@ -1039,9 +1051,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     initialGameStateRef.current = recomputed;
     baselineStateRef.current = isHost ? null : recomputed;
     prevEventLogCountRef.current = recomputed.eventLog.length;
+    prevGameEventSeqRef.current = recomputed.gameEvents?.at(-1)?.sequence ?? -1;
     prevTurnKeyRef.current = `${recomputed.turnNumber}-${recomputed.currentTurnPlayerIndex}`;
     prevReactionWindowIdRef.current = recomputed.reactionWindow?.id ?? null;
     prevWinnerRef.current = null;
+    setAttackStrikes([]);
     setGameState(recomputed);
     setWinnerName(null);
     setRematchVotes([]);
@@ -1129,8 +1143,68 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     applyLocalRematchReset(freshState);
   };
 
-  // Drive Sound Effects & non-blocking Combat VFX from real state transitions.
+  const enqueueStrikeEvents = (events: readonly GameEvent[]) => {
+    const freshStrikes: AttackStrikeEvent[] = [];
+    for (const event of events) {
+      const strike = strikeFromBattleEndedEvent(event);
+      if (!strike || seenStrikeIdsRef.current.has(strike.id)) continue;
+      seenStrikeIdsRef.current.add(strike.id);
+      if (seenStrikeIdsRef.current.size > 128) {
+        const oldest = seenStrikeIdsRef.current.values().next().value;
+        if (oldest !== undefined) seenStrikeIdsRef.current.delete(oldest);
+      }
+      freshStrikes.push(strike);
+    }
+    if (freshStrikes.length === 0) return;
+    setAttackStrikes(prev => [...prev.slice(-2), ...freshStrikes].slice(-3));
+    for (const strike of freshStrikes) {
+      const timer = setTimeout(() => {
+        setAttackStrikes(prev => prev.filter(item => item.id !== strike.id));
+      }, 680);
+      strikeTimersRef.current.push(timer);
+    }
+  };
+
+  // Subscribe Web Audio manager and AttackVFX directly to battle engine GameEvent dispatches.
   useEffect(() => {
+    const initialEvents = initialGameStateRef.current.gameEvents?.map(item => item.event) ?? [];
+    if (initialEvents.length > 0) {
+      audioManager.markEventIdsSeen(initialEvents);
+      for (const event of initialEvents) {
+        if (event.type === 'BATTLE_ENDED') seenStrikeIdsRef.current.add(event.eventId);
+      }
+    }
+    const unsubAudio = attachBattleAudioSubscriber(meId);
+    const unsubStrikes = subscribeGameEvents((event) => {
+      enqueueStrikeEvents([event]);
+    });
+    return () => {
+      unsubAudio();
+      unsubStrikes();
+      strikeTimersRef.current.forEach(clearTimeout);
+      strikeTimersRef.current = [];
+    };
+  }, [meId]);
+
+  // Drive Sound Effects, AttackVFX (including peer-synced GameEvents) & Combat VFX from state transitions.
+  useEffect(() => {
+    const engineEvents = gameState.gameEvents ?? [];
+    const lastSeq = engineEvents.at(-1)?.sequence ?? -1;
+    let handledTypedAudio = false;
+    if (lastSeq > prevGameEventSeqRef.current) {
+      const freshEngineEvents = engineEvents
+        .filter(item => item.sequence > prevGameEventSeqRef.current)
+        .map(item => item.event);
+      prevGameEventSeqRef.current = lastSeq;
+      if (freshEngineEvents.length > 0) {
+        handledTypedAudio = true;
+        dispatchAudioForEvents(freshEngineEvents, meId);
+        enqueueStrikeEvents(freshEngineEvents);
+      }
+    } else if (lastSeq < prevGameEventSeqRef.current) {
+      prevGameEventSeqRef.current = lastSeq;
+    }
+
     const prevCount = prevEventLogCountRef.current;
     if (gameState.eventLog.length > prevCount) {
       const freshLogs = gameState.eventLog.slice(prevCount);
@@ -1138,22 +1212,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       const latest = freshLogs[freshLogs.length - 1];
       if (latest) {
         if (latest.type === 'ATTACK') {
-          playGameSfx('attack');
+          if (!handledTypedAudio) playGameSfx('attack');
           pushVfxEvent({ kind: 'ATTACK', title: 'ประกาศโจมตี!', subtitle: latest.description });
         } else if (latest.type === 'LIFE' || latest.description.includes('LIFE')) {
           playGameSfx('life_break');
           pushVfxEvent({ kind: 'LIFE_BREAK', title: 'LIFE BREAK!', subtitle: latest.description });
         } else if (latest.type === 'COMBAT') {
-          playGameSfx('damage');
+          if (!handledTypedAudio) playGameSfx('damage');
           pushVfxEvent({ kind: 'DAMAGE', title: 'ปะทะพลัง!', subtitle: latest.description });
         } else if (latest.type === 'MAGIC' || latest.type === 'REACTION') {
-          playGameSfx('magic');
+          if (!handledTypedAudio) playGameSfx('magic');
           pushVfxEvent({ kind: 'MAGIC', title: latest.type === 'REACTION' ? 'ตอบโต้ Chain!' : 'ร่ายเวทมนตร์!', subtitle: latest.description });
         } else if (latest.type === 'SUMMON') {
-          playGameSfx('summon');
+          if (!handledTypedAudio) playGameSfx('summon');
           pushVfxEvent({ kind: 'SUMMON', title: 'อัญเชิญลงสนาม!', subtitle: latest.description });
         } else if (latest.type === 'DRAW') {
-          playGameSfx('draw');
+          if (!handledTypedAudio) playGameSfx('draw');
         }
       }
     } else {
@@ -1165,7 +1239,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       prevTurnKeyRef.current = turnKey;
       const currentActor = gameState.players[gameState.playerOrder[gameState.currentTurnPlayerIndex]];
       if (currentActor) {
-        playGameSfx('turn');
+        if (!handledTypedAudio) playGameSfx('turn');
         pushVfxEvent({
           kind: 'TURN',
           title: currentActor.id === meId ? 'ถึงเทิร์นของคุณ!' : `เทิร์นของ ${currentActor.name}`,
@@ -4507,7 +4581,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           <CardBack className="h-full w-full rounded shadow-lg shadow-black/50" />
         </div>
       )}
-      {/* Non-blocking Combat VFX & Friend Emote Layer */}
+      {/* Non-blocking Combat VFX, Framer Motion Attack Strike VFX & Friend Emote Layer */}
+      <AttackVFX strikes={attackStrikes} />
       <CombatVfxLayer vfxQueue={vfxQueue} emoteBubbles={emoteBubbles} />
 
       {/* Full In-App Rulebook v3.2 Modal */}

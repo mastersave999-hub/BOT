@@ -408,9 +408,18 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   next = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(next)), 'END_OF_BATTLE');
   const { battleContext: _battleContext, ...closedState } = next;
   const finalState = appendGameEvents(closedState, [{
-    type: 'BATTLE_ENDED', attackerId: attacker.instanceId,
+    type: 'BATTLE_ENDED',
+    attackerId: attacker.instanceId,
     targetId: redirected.target.type === 'LIFE' ? `${targetPlayerId}:LIFE` : redirected.target.instanceId,
     playerId: attackerPlayerId,
+    targetType: redirected.target.type,
+    targetPlayerId,
+    attackPower,
+    attackerName: attacker.card.name,
+    targetName: redirected.target.type === 'LIFE' ? 'LIFE' : resolvedTarget?.card.name,
+    redirectedByShield: redirected.redirected,
+    destroyedDefender,
+    destroyedAttacker,
     eventId: `${eventIdBase}:ended`
   }]);
   return { ok: true, state: finalState, events: logs };

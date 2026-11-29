@@ -35,6 +35,8 @@ import packageJson from '../../package.json';
 import { Swords, Users, Library, Globe, User, Plus, Flame, Play, BookOpen, BookMarked } from 'lucide-react';
 import { PwaInstallButton } from '../components/PwaInstallButton';
 import { CARD_BACK_SRC, OrnamentDivider } from '../components/game/botTheme';
+import { LobbyMusicToggle } from '../components/lobby/LobbyMusicToggle';
+import { lobbyMusicManager } from '../engine/audio';
 
 function resolveDecks(main: Card[] | undefined, life: Card[] | undefined) {
   return {
@@ -181,6 +183,16 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       setInviteRoomCode(deepLinkedCode);
       setCurrentView('LOBBY');
     }
+  }, []);
+
+  useEffect(() => {
+    lobbyMusicManager.setActive(currentView !== 'GAME');
+  }, [currentView]);
+
+  useEffect(() => {
+    return () => {
+      lobbyMusicManager.dispose();
+    };
   }, []);
 
   const handleLogout = async () => {
@@ -448,6 +460,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
           RULE BOOK VER. 3.2
         </span>
         <div className="flex items-center gap-2 text-xs">
+          <LobbyMusicToggle />
           <PwaInstallButton />
           {user ? (
             <ProfileMenu user={user} onLogout={() => void handleLogout()} />

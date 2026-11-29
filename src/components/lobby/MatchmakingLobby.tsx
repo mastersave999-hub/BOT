@@ -17,6 +17,7 @@ import {
   type RoomMode
 } from '../../engine/multiplayer';
 import { deckViolatesAutoStrict } from '../../engine/hybridMode';
+import { LobbyMusicToggle } from './LobbyMusicToggle';
 
 interface MatchmakingLobbyProps {
   onBack: () => void;
@@ -148,15 +149,15 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 font-kanit flex flex-col items-center justify-between p-6">
       {/* Header */}
-      <header className="w-full max-w-2xl flex items-center justify-between py-4 border-b border-slate-800">
+      <header className="w-full max-w-2xl flex items-center justify-between gap-2 py-4 border-b border-slate-800">
         <button
           onClick={handleBack}
-          className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition"
+          className="shrink-0 whitespace-nowrap p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition"
         >
           <ArrowLeft className="w-4 h-4" /> ย้อนกลับ
         </button>
-        <h1 className="text-lg font-bold text-amber-400">ระบบจับคู่ & เล่นกับเพื่อนออนไลน์</h1>
-        <div className="w-20" />
+        <h1 className="text-center text-base sm:text-lg font-bold text-amber-400">ระบบจับคู่ & เล่นกับเพื่อนออนไลน์</h1>
+        <LobbyMusicToggle compact />
       </header>
 
       {/* Main Form Box */}

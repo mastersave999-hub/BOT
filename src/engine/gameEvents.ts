@@ -11,7 +11,20 @@ type GameEventPayload =
   | { type: 'AVATAR_SUMMONED'; instanceId: string; playerId: string; exactGemPaid?: boolean }
   | { type: 'TOKEN_CREATED' | 'TOKEN_DESTROYED'; instanceId: string; playerId: string }
   | { type: 'ATTACK_DECLARED'; attackerId: string; targetId: string; playerId: string }
-  | { type: 'BATTLE_ENDED'; attackerId: string; targetId: string; playerId: string }
+  | {
+      type: 'BATTLE_ENDED';
+      attackerId: string;
+      targetId: string;
+      playerId: string;
+      targetType?: 'AVATAR' | 'CONSTRUCT' | 'LIFE';
+      targetPlayerId?: string;
+      attackPower?: number;
+      attackerName?: string;
+      targetName?: string;
+      redirectedByShield?: boolean;
+      destroyedDefender?: boolean;
+      destroyedAttacker?: boolean;
+    }
   | { type: 'LIFE_REVEALED'; instanceId: string; playerId: string; actorId: string }
   | { type: 'CARD_DRAWN'; instanceId?: string; playerId: string; actorId: string }
   | { type: 'CARD_DISCARDED'; instanceId: string; playerId: string; actorId: string }
@@ -33,6 +46,21 @@ export type GameEvent = GameEventPayload & { eventId: string };
 
 export interface PendingGameEvent { sequence: number; event: GameEvent }
 
+export type GameEventHandler = (event: GameEvent) => void;
+
+const registeredGameEventHandlers = new Set<GameEventHandler>();
+const activeDispatchKeys = new Set<string>();
+let dispatchDepth = 0;
+const MAX_EVENT_DISPATCH_DEPTH = 32;
+
+/** Registers a side-effect listener (e.g., audio/VFX) invoked whenever new GameEvents are appended. */
+export function subscribeGameEvents(handler: GameEventHandler): () => void {
+  registeredGameEventHandlers.add(handler);
+  return () => {
+    registeredGameEventHandlers.delete(handler);
+  };
+}
+
 /** Deterministic append-only event collection. Explicit event IDs make retries idempotent. */
 export function appendGameEvents<T extends { gameEvents?: PendingGameEvent[] }>(target: T, events: GameEvent[]): T {
   const existing = target.gameEvents ?? [];
@@ -45,6 +73,10 @@ export function appendGameEvents<T extends { gameEvents?: PendingGameEvent[] }>(
     appended.push({ sequence: existing.length + appended.length, event });
   }
   if (!appended.length) return target;
+  const appendedEvents = appended.map(item => item.event);
+  if (registeredGameEventHandlers.size > 0) {
+    dispatchGameEvents(appendedEvents, [...registeredGameEventHandlers]);
+  }
   const next = { ...target, gameEvents: [...existing, ...appended] };
   if ('players' in next && 'playerOrder' in next && 'currentTurnPlayerIndex' in next) {
     let dispatched = next as unknown as GameState;
@@ -53,12 +85,6 @@ export function appendGameEvents<T extends { gameEvents?: PendingGameEvent[] }>(
   }
   return next;
 }
-
-export type GameEventHandler = (event: GameEvent) => void;
-
-const activeDispatchKeys = new Set<string>();
-let dispatchDepth = 0;
-const MAX_EVENT_DISPATCH_DEPTH = 32;
 
 /** Dispatches an immutable snapshot and stops reentrant cycles for the same identified event. */
 export function dispatchGameEvents(events: readonly GameEvent[], handlers: readonly GameEventHandler[]): void {
