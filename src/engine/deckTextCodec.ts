@@ -87,6 +87,20 @@ export function resolveCardCode(code: string, catalog: Card[]): Card | null {
   const insensitive = catalog.find(card => card.printId.toLowerCase() === trimmed.toLowerCase());
   if (insensitive) return insensitive;
 
+  // Parallel printings share one printId across rarities (e.g. KD01-012 exists
+  // as a red C and a colorless SCR parallel with a different GEM color). When
+  // the code carries a rarity suffix, match that exact printing before falling
+  // back to the shared printId's first entry — otherwise an imported colorless
+  // SCR parallel silently becomes its colored C counterpart and can no longer
+  // pay for off-color targets (Rulebook: GEM ไร้สี จ่ายได้ทุกสี).
+  const suffixMatch = trimmed.match(/^(.+)-([A-Za-z]+)$/);
+  if (suffixMatch) {
+    const rarity = suffixMatch[2].toUpperCase();
+    const byRarity = catalog.find(card => card.printId === suffixMatch[1] && (card.rarity ?? '').toUpperCase() === rarity) ??
+      catalog.find(card => card.printId.toLowerCase() === suffixMatch[1].toLowerCase() && (card.rarity ?? '').toUpperCase() === rarity);
+    if (byRarity) return byRarity;
+  }
+
   let candidate = trimmed;
   while (true) {
     const stripped = stripRaritySuffix(candidate);
@@ -182,13 +196,27 @@ export function applyParsedDeck(
  * printId with counts and sorted by code so the output is deterministic and
  * round-trips through parseDeckText.
  */
-export function formatDeckToText(mainDeck: Card[], lifeDeck: Card[], deckName: string): string {
+export function formatDeckToText(mainDeck: Card[], lifeDeck: Card[], deckName: string, catalog?: Card[]): string {
+  // Parallel printings share one printId (e.g. KD01-012 as red C + colorless
+  // SCR). A bare printId re-imports as the catalog's first variant, so emit
+  // printId-RARITY for ambiguous printIds to keep export -> import exact.
+  const ambiguousPrintIds = new Set<string>();
+  if (catalog) {
+    const catalogCounts = new Map<string, number>();
+    for (const card of catalog) catalogCounts.set(card.printId, (catalogCounts.get(card.printId) ?? 0) + 1);
+    for (const [printId, count] of catalogCounts) {
+      if (count > 1) ambiguousPrintIds.add(printId);
+    }
+  }
   const group = (cards: Card[]): string[] => {
     const counts = new Map<string, number>();
-    for (const card of cards) counts.set(card.printId, (counts.get(card.printId) ?? 0) + 1);
+    for (const card of cards) {
+      const code = ambiguousPrintIds.has(card.printId) ? `${card.printId}-${card.rarity}` : card.printId;
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
     return Array.from(counts.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([printId, count]) => `${count}x ${printId}`);
+      .map(([code, count]) => `${count}x ${code}`);
   };
 
   const sections: string[] = [deckName.trim() || 'เด็คของฉัน', '', 'Main Deck', '', ...group(mainDeck)];

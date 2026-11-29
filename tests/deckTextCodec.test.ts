@@ -55,6 +55,25 @@ describe('resolveCardCode', () => {
     expect(resolveCardCode('XXXX-9999-SR', catalog)).toBeNull();
     expect(resolveCardCode('', catalog)).toBeNull();
   });
+
+  it('resolves a rarity-suffixed parallel printing to its exact variant (KD01-012-SCR is the colorless SCR)', () => {
+    const scr = resolveCardCode('KD01-012-SCR', catalog);
+    expect(scr).not.toBeNull();
+    expect(scr!.printId).toBe('KD01-012');
+    expect(scr!.rarity).toBe('SCR');
+    expect(scr!.color).toBe('ไร้สี');
+  });
+
+  it('keeps resolving a bare ambiguous printId to the first catalog entry', () => {
+    const bare = resolveCardCode('KD01-012', catalog);
+    expect(bare!.printId).toBe('KD01-012');
+    expect(bare!.rarity).toBe('C');
+  });
+
+  it('falls back to suffix stripping when the rarity does not match any printing', () => {
+    const fallback = resolveCardCode('SD01-001-UR', catalog);
+    expect(fallback!.printId).toBe('SD01-001');
+  });
 });
 
 describe('parseDeckText — "สุดโหด" community deck list', () => {
@@ -208,5 +227,27 @@ describe('formatDeckToText — symmetric exporter', () => {
     expect(reparsed.mainDeck.map(card => card.printId).sort()).toEqual(parsed.mainDeck.map(card => card.printId).sort());
     expect(reparsed.lifeDeck.map(card => card.printId).sort()).toEqual(parsed.lifeDeck.map(card => card.printId).sort());
     expect(reparsed.validation.isValid).toBe(true);
+  });
+
+  it('emits printId-RARITY for ambiguous printIds so parallel variants round-trip exactly', () => {
+    const redC = catalog.find(card => card.printId === 'KD01-012' && card.rarity === 'C')!;
+    const colorlessScr = catalog.find(card => card.printId === 'KD01-012' && card.rarity === 'SCR')!;
+    const text = formatDeckToText([colorlessScr, redC], [], 'พาราเลลล์', catalog);
+
+    expect(text).toContain('1x KD01-012-C');
+    expect(text).toContain('1x KD01-012-SCR');
+
+    const reparsed = parseDeckText(text, catalog, 'พาราเลลล์');
+    expect(reparsed.unknownCodes).toHaveLength(0);
+    expect(reparsed.mainDeck).toHaveLength(2);
+    const restoredScr = reparsed.mainDeck.find(card => card.rarity === 'SCR');
+    expect(restoredScr!.color).toBe('ไร้สี');
+    const restoredC = reparsed.mainDeck.find(card => card.rarity === 'C');
+    expect(restoredC!.color).toBe('แดง');
+  });
+
+  it('keeps emitting bare printIds for unambiguous cards even with a catalog', () => {
+    const text = formatDeckToText([catalog.find(card => card.printId === 'SD01-001')!], [], 'เด็ค', catalog);
+    expect(text).toContain('1x SD01-001');
   });
 });
