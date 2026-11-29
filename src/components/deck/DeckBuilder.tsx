@@ -129,7 +129,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   };
 
   const handleExportDeck = async () => {
-    const text = formatDeckToText(mainDeck, lifeDeck, deckName);
+    const text = formatDeckToText(mainDeck, lifeDeck, deckName, allCards);
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -147,6 +147,14 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   };
 
   const allCards = allCardsData as Card[];
+
+  // Parallel printings share one printId (e.g. KD01-012 red C + colorless SCR);
+  // badge the rarity on those cards so the correct GEM-color variant is picked.
+  const ambiguousPrintIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const card of allCards) counts.set(card.printId, (counts.get(card.printId) ?? 0) + 1);
+    return new Set(Array.from(counts.entries()).filter(([, count]) => count > 1).map(([printId]) => printId));
+  }, [allCards]);
 
   // Filtered Cards Pool
   const filteredCards = useMemo(() => {
@@ -525,6 +533,11 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                       <span className="text-[9px] font-mono font-bold px-1 py-0.5 rounded bg-slate-950/90 text-amber-400 border border-slate-800">
                         {card.printId}
                       </span>
+                      {ambiguousPrintIds.has(card.printId) && (
+                        <span className="text-[9px] font-black px-1 py-0.5 rounded bg-slate-950/90 text-fuchsia-300 border border-fuchsia-800/60">
+                          {card.rarity} · {card.color}
+                        </span>
+                      )}
                       <ClassificationBadge card={card} size="sm" />
                     </div>
 
