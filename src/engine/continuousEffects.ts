@@ -22,6 +22,21 @@ function activeFieldCards(state: GameState): CardInstance[] {
   ];
 }
 
+/**
+ * Phase 9.3 defense-in-depth: an AI-compiled continuous effect may only be
+ * applied when its layer assignment is unambiguous under Rule Book 3.2
+ * pp.15-17 — Layer 1 is a strictly self-targeting effect on a source Avatar,
+ * everything else is a Layer 2 indirect aura. Anything else fails closed
+ * (the effect is not applied) instead of being silently reinterpreted.
+ */
+function isApplicableAiContinuousEffect(source: CardInstance, effect: ContinuousPowerEffect): boolean {
+  const selfTargeted = effect.targetSelf === true;
+  if (selfTargeted && effect.layer !== 1) return false;
+  if (!selfTargeted && effect.layer !== 2) return false;
+  if (effect.layer === 1 && source.card.type !== 'Avatar') return false;
+  return true;
+}
+
 function isEffectTarget(state: GameState, source: CardInstance, effect: ContinuousPowerEffect, target: CardInstance): boolean {
   if (effect.targetCardType && target.card.type !== effect.targetCardType) return false;
   if (effect.targetSelf && target.instanceId !== source.instanceId) return false;
@@ -57,7 +72,8 @@ function effectiveSymbolWithActiveAdds(
   const base = calculateEffectiveSymbol(target);
   const adds = [...new Set(sources.flatMap(source => [
     ...(source.continuousEffects ?? []),
-    ...(source.cardTextContinuousEffects ?? [])
+    ...(source.cardTextContinuousEffects ?? []),
+    ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
   ].filter(effect => effect.symbolAdd && isEffectTarget(state, source, effect, target))
     .map(effect => effect.symbolAdd!)))];
   if (adds.length === 0) return base;
@@ -104,7 +120,11 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   }
   for (const source of sources) {
     const text = source.card.mainEffect ?? '';
-    if (source.cardTextContinuousEffects?.length || (text.includes('ต่อเนื่อง') && !source.registeredContinuousAbilities?.length)) continue;
+    // A source whose continuous text is already covered by the parser or by a
+    // Phase 9.3 AI registration must not ALSO contribute a legacy heuristic
+    // aura — that would double-count the same printed effect.
+    if (source.cardTextContinuousEffects?.length || source.aiCompiledContinuousEffects?.length ||
+      (text.includes('ต่อเนื่อง') && !source.registeredContinuousAbilities?.length)) continue;
     const powerMod = cardPowerMod(source);
     if (powerMod === 0 || source.instanceId === state.landMagicZone?.instanceId) continue;
     if (source.card.type === 'Avatar' && !text.includes('ต่อเนื่อง')) continue;
@@ -120,7 +140,8 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   const land = state.landMagicZone;
   if (land) {
     const text = land.card.mainEffect ?? '';
-    if (land.cardTextContinuousEffects?.length || (text.includes('ต่อเนื่อง') && !land.registeredContinuousAbilities?.length)) return result;
+    if (land.cardTextContinuousEffects?.length || land.aiCompiledContinuousEffects?.length ||
+      (text.includes('ต่อเนื่อง') && !land.registeredContinuousAbilities?.length)) return result;
     const powerMod = cardPowerMod(land);
     const appliesToAll = !text.includes('ชื่อ') && !text.includes('{symbol');
     const matchesSymbol = /\{symbol\s+([^}]+)\}/.exec(text)?.[1];
@@ -136,7 +157,8 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
 function recalculatePlayer(state: GameState, player: PlayerState, sources: CardInstance[]): PlayerState {
   const recalculate = (target: CardInstance): CardInstance => {
     const retained = target.layerModifiers.filter(modifier =>
-      !modifier.sourceCardId.startsWith('continuous:') && !modifier.sourceCardId.startsWith('card-text-continuous:') && !modifier.sourceCardId.startsWith('aura-')
+      !modifier.sourceCardId.startsWith('continuous:') && !modifier.sourceCardId.startsWith('card-text-continuous:') &&
+      !modifier.sourceCardId.startsWith('ai-continuous:') && !modifier.sourceCardId.startsWith('aura-')
     );
     const typed = sources.flatMap(source => [
       ...(source.continuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
@@ -150,13 +172,25 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
         ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
         ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `card-text-continuous:${source.instanceId}:${index}`
-      }] : [])
+      }] : []),
+      // Phase 9.3: AI-compiled continuous effects registered from a validated
+      // EffectAst. Evaluated by the SAME pipeline — no separate engine, no AI
+      // call — and namespaced so they can never collide with parser or
+      // legacy modifier ids.
+      ...(source.aiCompiledContinuousEffects ?? []).flatMap((effect, index) =>
+        isApplicableAiContinuousEffect(source, effect) && isEffectTarget(state, source, effect, target) ? [{
+          layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
+          ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
+          ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
+          sourceCardId: `ai-continuous:${source.instanceId}:${index}`
+        }] : [])
     ]);
     // Continuous keyword grants ("ได้รับ สามัคคี / เตะไข่ / ลูกฮึด") are recomputed
     // alongside the stat auras so combat keyword checks see them immediately.
     const grantedKeywords = [...new Set(sources.flatMap(source => [
       ...(source.continuousEffects ?? []),
-      ...(source.cardTextContinuousEffects ?? [])
+      ...(source.cardTextContinuousEffects ?? []),
+      ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
     ].flatMap(effect => effect.grantKeyword && isEffectTarget(state, source, effect, target)
       ? [effect.grantKeyword] : [])))];
     const derived = [...legacyAuras(state, sources, target), ...typed]

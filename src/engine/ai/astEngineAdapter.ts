@@ -9,7 +9,7 @@ import {
   type EffectResolution
 } from '../effectResolver';
 import type { AiEffectAst, AiEffectClause } from './effectAst';
-import type { CardInstance, GameState } from '../types';
+import type { CardInstance, ContinuousPowerEffect, GameState } from '../types';
 
 /**
  * Phase 9.2 — deterministic AST-to-engine adapter for ONE-SHOT effects.
@@ -29,7 +29,9 @@ import type { CardInstance, GameState } from '../types';
  * - Preflight validation runs across ALL clauses BEFORE any Cost is paid;
  *   execution itself is one atomic transaction, so a mid-plan failure rolls
  *   back to the original state with zero partial mutations.
- * - Continuous effects are Phase 9.3 scope and are rejected here.
+ * - Continuous ONE-SHOT execution is out of scope: clauses that carry
+ *   continuous effects are rejected here and must go through the Phase 9.3
+ *   registration bridge (`registerAstContinuousEffects`) instead.
  */
 
 type AstSelector = NonNullable<AiEffectClause['selector']>;
@@ -734,4 +736,156 @@ export function executeAstOneShot(
   if (compiled.ok === false) return { ok: false, state, logs: [], reason: compiled.reason, code: compiled.code };
   const result = resolveEffectPlan(state, compiled.plan);
   return result.ok ? result : { ...result, code: 'ENGINE_REJECTED' };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 9.3 — continuous effect registration bridge
+// ---------------------------------------------------------------------------
+
+export type AstContinuousFailureCode =
+  | 'AST_NOT_COMPILE_CANDIDATE'
+  | 'AST_HAS_UNSUPPORTED_REASONS'
+  | 'AST_HAS_UNRESOLVED_CLAUSES'
+  | 'NO_CONTINUOUS_CLAUSES'
+  | 'MISSING_SOURCE_BINDING'
+  | 'SOURCE_NOT_ON_FIELD'
+  | 'LAYER_MISMATCH'
+  | 'LAYER_ASSIGNMENT_AMBIGUOUS';
+
+export type AstContinuousRegistrationResult =
+  | { ok: true; state: GameState; sourceInstanceId: string; registeredCount: number }
+  | { ok: false; code: AstContinuousFailureCode; reason: string };
+
+/**
+ * Rule Book 3.2 pp.15-17: Layer 1 is a direct effect on the source Avatar
+ * itself; every indirect aura (from Avatar, Construct, or Land Magic) is
+ * Layer 2. A layer-1 effect that is not strictly self-targeting — or a
+ * layer-1 effect whose source is not an Avatar — has no unambiguous layer
+ * assignment and fails closed instead of being silently fixed.
+ */
+function continuousLayerFailure(
+  effect: AiEffectClause['continuousEffects'][number],
+  sourceCardType: string,
+  sourceLabel: string
+): { code: AstContinuousFailureCode; reason: string } | null {
+  const selfTargeted = effect.targetSelf === true;
+  if (selfTargeted && effect.layer !== 1) {
+    return { code: 'LAYER_MISMATCH', reason: `Self-targeting continuous effect on ${sourceLabel} must be Layer 1, got Layer ${effect.layer}` };
+  }
+  if (!selfTargeted && effect.layer !== 2) {
+    return { code: 'LAYER_MISMATCH', reason: `Indirect continuous aura from ${sourceLabel} must be Layer 2, got Layer ${effect.layer}` };
+  }
+  if (effect.layer === 1 && sourceCardType !== 'Avatar') {
+    return { code: 'LAYER_ASSIGNMENT_AMBIGUOUS', reason: `Layer 1 is reserved for direct effects on the source Avatar itself; ${sourceLabel} (${sourceCardType}) cannot carry a self-targeting Layer 1 effect` };
+  }
+  return null;
+}
+
+/**
+ * Phase 9.3 — registers validated CONTINUOUS clauses from a compiled AST onto
+ * the source `CardInstance` so the existing `recomputeContinuousEffects()`
+ * pipeline evaluates them automatically.
+ *
+ * Contract:
+ * - Purely deterministic: no Gemini call, no network, no AI output trusted
+ *   beyond the already-validated AST.
+ * - Writes ONLY the dedicated `aiCompiledContinuousEffects` field, isolated
+ *   from `cardTextContinuousEffects`, so parser re-registration (PR #53 fix)
+ *   never overwrites or wipes AI registrations.
+ * - Registration is idempotent: the field is REPLACED, never appended, so
+ *   re-registering the same source can never duplicate modifiers.
+ * - Fails closed on any ambiguity: non-candidate ASTs, unresolved clauses,
+ *   sources not on an active field zone, and ambiguous layer assignments.
+ */
+export function registerAstContinuousEffects(
+  state: GameState,
+  ast: AiEffectAst,
+  context: AstAdapterContext
+): AstContinuousRegistrationResult {
+  if (ast.status !== 'COMPILE_CANDIDATE') {
+    return { ok: false, code: 'AST_NOT_COMPILE_CANDIDATE', reason: `AST status "${ast.status}" is not registrable; route to the Universal Manual Resolver` };
+  }
+  if (ast.unsupportedReasons.length > 0) {
+    return { ok: false, code: 'AST_HAS_UNSUPPORTED_REASONS', reason: `Compiler reported unsupported reasons: ${ast.unsupportedReasons.join('; ')}` };
+  }
+  const continuous: AiEffectClause['continuousEffects'] = [];
+  for (const clause of ast.clauses) {
+    if (clause.unresolved.length > 0) {
+      return { ok: false, code: 'AST_HAS_UNRESOLVED_CLAUSES', reason: `Clause "${clause.sourceText}" has unresolved fragments: ${clause.unresolved.join('; ')}` };
+    }
+    continuous.push(...clause.continuousEffects);
+  }
+  if (continuous.length === 0) {
+    return { ok: false, code: 'NO_CONTINUOUS_CLAUSES', reason: 'The AST carries no continuous effect to register' };
+  }
+  if (!context.sourceInstanceId) {
+    return { ok: false, code: 'MISSING_SOURCE_BINDING', reason: 'Registering continuous effects requires the source instance binding' };
+  }
+
+  // The source must already sit on an active field zone (Avatar Zone,
+  // Construct Zone, relocated Magic-Zone Avatar, or the shared Land Magic
+  // Zone). Anything else has no field presence to anchor an aura to.
+  let sourceLocation: { playerId?: string; zone: 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone'; cardType: string } | undefined;
+  for (const playerId of survivingPlayerIds(state)) {
+    const player = state.players[playerId];
+    if (!player) continue;
+    for (const zone of ['avatarZone', 'constructZone', 'magicZone'] as const) {
+      const found = player[zone].find(card => card.instanceId === context.sourceInstanceId);
+      if (found) sourceLocation = { playerId, zone, cardType: found.card.type };
+    }
+  }
+  if (!sourceLocation && state.landMagicZone?.instanceId === context.sourceInstanceId) {
+    sourceLocation = { zone: 'landMagicZone', cardType: state.landMagicZone.card.type };
+  }
+  if (!sourceLocation) {
+    return { ok: false, code: 'SOURCE_NOT_ON_FIELD', reason: `Source ${context.sourceInstanceId} is not on an active field zone; continuous effects only register from Avatar, Construct, or Land Magic zones` };
+  }
+  const isLandSource = sourceLocation.zone === 'landMagicZone';
+  const isFieldSource = sourceLocation.cardType === 'Avatar' || sourceLocation.cardType === 'Construct' || isLandSource;
+  if (!isFieldSource) {
+    return { ok: false, code: 'SOURCE_NOT_ON_FIELD', reason: `Source ${context.sourceInstanceId} (${sourceLocation.cardType}) is not an Avatar, Construct, or Land Magic continuous source` };
+  }
+
+  // Validate every effect's layer assignment BEFORE writing anything, then
+  // normalize into the engine's `ContinuousPowerEffect` shape (the AST schema
+  // guarantees layer/powerMod are present; the guard keeps this fail-closed).
+  const typedContinuous: ContinuousPowerEffect[] = [];
+  for (const effect of continuous) {
+    if (effect.layer !== 1 && effect.layer !== 2) {
+      return { ok: false, code: 'LAYER_MISMATCH', reason: `Continuous effect on ${context.sourceInstanceId} has no unambiguous layer assignment` };
+    }
+    const layerFailure = continuousLayerFailure(effect, sourceLocation.cardType, `${context.sourceInstanceId} (${sourceLocation.cardType})`);
+    if (layerFailure) return { ok: false, ...layerFailure };
+    typedContinuous.push({ ...effect, layer: effect.layer, powerMod: effect.powerMod });
+  }
+
+  const writeRegistration = (card: CardInstance): CardInstance =>
+    card.instanceId === context.sourceInstanceId
+      ? { ...card, aiCompiledContinuousEffects: typedContinuous }
+      : card;
+
+  let players = state.players;
+  if (sourceLocation.playerId) {
+    const player = players[sourceLocation.playerId];
+    if (!player) {
+      return { ok: false, code: 'SOURCE_NOT_ON_FIELD', reason: `Source ${context.sourceInstanceId} sits on a player who no longer exists in the game state` };
+    }
+    const zoneCards = sourceLocation.zone === 'avatarZone' ? player.avatarZone
+      : sourceLocation.zone === 'constructZone' ? player.constructZone
+      : player.magicZone;
+    const updated = zoneCards.map(writeRegistration);
+    const patched = sourceLocation.zone === 'avatarZone' ? { avatarZone: updated }
+      : sourceLocation.zone === 'constructZone' ? { constructZone: updated }
+      : { magicZone: updated };
+    players = { ...players, [sourceLocation.playerId]: { ...player, ...patched } };
+  }
+  const landMagicZone = isLandSource && state.landMagicZone
+    ? writeRegistration(state.landMagicZone)
+    : state.landMagicZone;
+  return {
+    ok: true,
+    state: { ...state, players, landMagicZone },
+    sourceInstanceId: context.sourceInstanceId,
+    registeredCount: continuous.length
+  };
 }

@@ -102,6 +102,16 @@ export interface CardInstance {
   registeredActivatedAbilities?: import('./cardTextAdapter').ParsedCardTextClause[];
   registeredContinuousAbilities?: import('./cardTextAdapter').ParsedCardTextClause[];
   cardTextContinuousEffects?: ContinuousPowerEffect[];
+  /**
+   * Phase 9.3: continuous effects compiled from a validated AI EffectAst.
+   * Stored on a dedicated field — NEVER merged into
+   * `cardTextContinuousEffects` — so the parser's re-registration inside
+   * `recomputeContinuousEffects()` cannot overwrite or wipe AI registrations
+   * (preserves the PR #53 fix). Applied only while the source sits on an
+   * active field zone; leaving the field makes them vanish on the next
+   * recompute, and re-entering re-applies them without duplication.
+   */
+  aiCompiledContinuousEffects?: ContinuousPowerEffect[];
   /** Combat keywords granted by continuous auras (e.g. เสาธง grants ลูกฮึด); recomputed, never printed. */
   grantedKeywords?: string[];
   /** Keyword grants from one-shot effects with an optional turn-number expiry. */
