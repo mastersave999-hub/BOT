@@ -78,7 +78,7 @@ import {
   ManualOverrideBanner,
   ManualOverrideControls
 } from './Phase5Modals';
-import { CardBack, CARD_BACK_SRC, ClassificationBadge, ClassificationDot, OrnamentDivider } from './botTheme';
+import { CardBack, CARD_BACK_SRC, ClassificationBadge, OrnamentDivider } from './botTheme';
 import {
   buildOpponentPods,
   formatEliminatedBadge,
@@ -2473,16 +2473,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               )}
             </div>
 
-            {/* Opponent Construct Zone — tap to inspect (max 3, no duplicate names) */}
-            <button
-              type="button"
-              onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
-              aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
-              className="bot-zone flex min-h-[26px] cursor-pointer items-center justify-between rounded-lg px-2 py-1 text-[10px] transition hover:border-emerald-400"
-            >
-              <span className="font-black tracking-wider text-emerald-300">CONSTRUCT</span>
-              <span className="font-mono text-[10px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
-            </button>
+            {/* Opponent Construct Zone — Constructs are face-up public info, so the chips render inline;
+                tap the header to inspect the full zone modal */}
+            <div className="bot-zone flex min-h-[26px] flex-col justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] transition hover:border-emerald-400">
+              <button
+                type="button"
+                onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
+                aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
+                className="flex cursor-pointer items-center justify-between"
+              >
+                <span className="font-black tracking-wider text-emerald-300">CONSTRUCT</span>
+                <span className="font-mono text-[10px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
+              </button>
+              {boardPlayer.constructZone.length > 0 && (
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {boardPlayer.constructZone.map(c => (
+                    <MagicChip key={c.instanceId} card={c.card} small tone="construct" onClick={() => setInspectedCard(c)} />
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Opponent Avatar Zone (Avatar max 4, total with Tokens max 6 — Rule Book 3.2 Board Area 1) */}
             <div className={`bot-zone relative flex items-center justify-center gap-2 rounded-xl p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}>
@@ -2807,14 +2817,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <div className="flex items-center gap-1.5 mt-1 overflow-x-auto no-scrollbar">
                 {me.constructZone.length === 0 ? null : (
                   me.constructZone.map(cons => (
-                    <div
+                    <MagicChip
                       key={cons.instanceId}
+                      card={cons.card}
+                      tone="construct"
                       onClick={() => handleConstructClick(cons)}
-                      className="flex items-center gap-1 px-2 py-1 rounded bg-slate-900 border border-amber-500/40 text-[10px] font-semibold text-amber-300 cursor-pointer hover:bg-slate-800 shrink-0"
-                    >
-                      <ClassificationDot card={cons.card} />
-                      {cons.card.name}
-                    </div>
+                    />
                   ))
                 )}
               </div>
