@@ -269,7 +269,7 @@ describe('phase 6 engine-driven legal hand actions', () => {
 
   it('offers nothing in Auto-Strict rooms for cards the engine cannot fully resolve', () => {
     const state = makeState(2, { ruleMode: 'AUTO_STRICT' });
-    const card = instance('a1', 'p1', avatarCard({ mainEffect: 'เมื่อโจมตี : จั่วการ์ด 1 ใบ' }));
+    const card = instance('a1', 'p1', avatarCard({ mainEffect: 'เมื่อฝ่ายตรงข้ามอัญเชิญการ์ด : จั่วการ์ด 1 ใบ' }));
     state.players.p1.hand.push(card);
     expect(classifyCard(card.card).status).not.toBe('VERIFIED_WORKING');
     expect(deriveLegalHandActions(state, 'p1', card)).toEqual([]);
@@ -312,7 +312,7 @@ describe('phase 6 granular MANUAL resolution', () => {
   });
 
   it('offers manual resolution only when the engine itself reported an unresolved effect', () => {
-    const classification = classifyCard({ ...catalog[0], mainEffect: 'เมื่อโจมตี : จั่วการ์ด 1 ใบ' });
+    const classification = classifyCard({ ...catalog[0], mainEffect: 'เมื่อฝ่ายตรงข้ามอัญเชิญการ์ด : จั่วการ์ด 1 ใบ' });
     expect(classification.status).not.toBe('VERIFIED_WORKING');
 
     expect(shouldOfferManualResolution(classification, [

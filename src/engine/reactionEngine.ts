@@ -13,7 +13,7 @@ import type {
 } from './types';
 import { appendGameEvents } from './gameEvents';
 
-const REACT_MAGIC_TIMING_TEXT = /โดยถือว่าเป็นการใช้\s*React Magic|ถือว่าเป็นการใช้\s*React Magic/;
+const REACT_MAGIC_TIMING_TEXT = /โดยถือว่าเป็นการใช้\s*React Magic|ถือว่าเป็นการใช้\s*React Magic|โดยถือว่าเป็นการใช้\s*\{react\}/;
 const OPPONENT_TURN_TEXT = /เทิร์นฝ่ายตรงข้าม|เทิร์นอีกฝ่าย/;
 const OWN_BATTLE_TEXT = /Battle Phase เรา|Battle Phase ของเรา/;
 
@@ -37,7 +37,7 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
       ? 'ATTACK_DECLARED'
       : /เป็นเป้าโจมตี|เป็นเป้าหมายการโจมตี/.test(normalized)
         ? 'AVATAR_TARGETED'
-        : /ใช้\s*Magic Card|ใช้การ์ด\s*Magic/.test(normalized)
+        : /ใช้\s*Magic Card|ใช้การ์ด\s*Magic|ใช้\s*\{react\}/.test(normalized)
           ? 'MAGIC_PLAYED'
           : /ใช้ความสามารถ/.test(normalized)
             ? 'ABILITY_USED'
@@ -98,20 +98,21 @@ export function isReactionEffectExecutable(card: Card): boolean {
   const effect = card.mainEffect ?? '';
   const parsed = parseCardAbility(card);
   if (getUnsupportedEffectReason(card)) return false;
-  const cancelsMagic = /ยกเลิกการใช้\s*Magic Card/.test(effect) || !!magicCancellationType(effect);
+  const cancelsMagic = /ยกเลิกการใช้\s*Magic Card/.test(effect) || /ยกเลิกผลของการ์ดใบนั้น/.test(effect) || !!magicCancellationType(effect);
   const cancelsAbility = /ยกเลิก.*(?:ความสามารถ|Ability)/i.test(effect);
   const hasSupportedEffect = cancelsMagic || cancelsAbility || parsed.drawCount > 0 || parsed.powerMod !== 0 ||
     parsed.resetsPower || parsed.destroysTarget || parsed.destroysAllOpponentAvatars ||
-    parsed.bouncesTarget || parsed.summonsFromHell || parsed.recoversFromHell > 0;
+    parsed.bouncesTarget || parsed.summonsFromHell || parsed.recoversFromHell > 0 || parsed.destroysMagicOrLandCard;
   if (!hasSupportedEffect) return false;
-  if (/ยกเลิก(?!การใช้\s*(?:Magic Card|(?:Normal|Modification|React|Land)\s*Magic)|.*(?:ความสามารถ|Ability))|ป้องกัน|สอดแนม|ค้นหา|สุ่ม|เปลี่ยนสภาพ|สับ Deck|เตะไข่/.test(effect)) return false;
-  if (/ทิ้ง\s*Avatar|ส่ง Avatar.*ลงนรก|เซ่นไหว้|นอน Avatar/.test(effect)) return false;
-  if (/(?:หาก|ถ้า)/.test(effect) && !/(?:หาก|ถ้า)บน Avatar Zone ฝ่ายเรามี\s*["“][^"”]+["”]/.test(effect)) return false;
+  if (/ยกเลิก(?!การใช้\s*(?:Magic Card|(?:Normal|Modification|React|Land)\s*Magic)|.*(?:ความสามารถ|Ability)|ผลของการ์ดใบนั้น)|ป้องกัน|สอดแนม|ค้นหา|สุ่ม|เปลี่ยนสภาพ|สับ Deck|เตะไข่/.test(effect)) return false;
+  if (/ทิ้ง\s*Avatar|เซ่นไหว้|นอน Avatar/.test(effect)) return false;
+  if (/(?:หาก|ถ้า)/.test(effect) && !/(?:หาก|ถ้า)บน Avatar Zone ฝ่ายเรามี\s*[\"“][^\"”]+[\"”]/.test(effect)) return false;
   return true;
 }
 
 export function effectiveMagicSubtype(card: Card): NonNullable<Card['subtype']> {
-  const override = (card.mainEffect ?? '').match(/โดยถือว่าเป็นการใช้\s*(Normal|Modification|React|Land)\s*Magic/i)?.[1];
+  const overrideMatch = (card.mainEffect ?? '').match(/โดยถือว่าเป็นการใช้\s*(?:(Normal|Modification|React|Land)\s*Magic|\{react\})/i);
+  const override = overrideMatch?.[1] as NonNullable<Card['subtype']> | undefined ?? (overrideMatch ? 'React' as const : undefined);
   const implicitReact = REACT_MAGIC_TIMING_TEXT.test(card.mainEffect ?? '') ? 'React' : undefined;
   return (override ?? implicitReact ?? card.subtype ?? 'Normal') as NonNullable<Card['subtype']>;
 }
@@ -124,6 +125,8 @@ export function magicCancellationType(text: string): NonNullable<Card['subtype']
 export function canCancelMagicCard(cancellationText: string, targetCard: Card): boolean {
   const type = magicCancellationType(cancellationText);
   if (targetCard.type !== 'Magic') return false;
+  // "อย่าให้มีครั้งที่ 2" (BT05-058): cancels the effect of the reacted card itself.
+  if (/ยกเลิกผลของการ์ดใบนั้น/.test(cancellationText)) return true;
   return type ? effectiveMagicSubtype(targetCard) === type : /ยกเลิกการใช้\s*Magic Card/i.test(cancellationText);
 }
 
@@ -190,10 +193,19 @@ export function getReactionEligibility(
   }
   const player = state.players[playerId];
   const ownTurnUse = window.turnOwnerId === playerId;
+  // "อย่าให้มีครั้งที่ 2" (BT05-058): usable even when React Magic was already used
+  // this turn; its own once-per-turn limit is tracked through triggerUsage instead.
+  const reactQuotaExempt = card.printId === 'BT05-058';
+  if (reactQuotaExempt) {
+    const usageKey = `${state.turnNumber}:${playerId}:react-exempt:${card.printId}`;
+    if (state.triggerUsage?.includes(usageKey)) {
+      return { eligible: false, reason: 'This card has already been used this turn.', treatedAsReact: false };
+    }
+  }
   if (
     window.pendingReaction ||
     !player ||
-    !canUseMagicTypeThisTurn(player, 'React')
+    (!reactQuotaExempt && !canUseMagicTypeThisTurn(player, 'React'))
   ) {
     return { eligible: false, reason: 'React Magic is unavailable at this time.', treatedAsReact: false };
   }
@@ -323,6 +335,7 @@ export function queueReactionCard(
   }
 
   const ownTurnUse = window.turnOwnerId === playerId;
+  const exemptUsageKey = `${state.turnNumber}:${playerId}:react-exempt:${sourceCard.card.printId}`;
   const updatedPlayer = {
     ...player,
     hand: player.hand.filter(card => card.instanceId !== cardInstanceId),
@@ -349,6 +362,9 @@ export function queueReactionCard(
     state: {
       ...state,
       players: { ...state.players, [playerId]: updatedPlayer },
+      triggerUsage: sourceCard.card.printId === 'BT05-058' && !state.triggerUsage?.includes(exemptUsageKey)
+        ? [...(state.triggerUsage ?? []), exemptUsageKey]
+        : state.triggerUsage,
       reactionWindow: {
         ...window,
         trigger: {
@@ -570,6 +586,7 @@ export function beginReactionCard(
   if (!eligibility.eligible) return { ok: false, state, reason: eligibility.reason ?? 'This card is not eligible.' };
 
   const isOwnTurnUse = window.turnOwnerId === playerId;
+  const exemptUsageKey = `${state.turnNumber}:${playerId}:react-exempt:${sourceCard.card.printId}`;
   const reactMagicBudget = {
     ...player.reactMagicBudget,
     ownTurnRemaining: Math.max(0, player.reactMagicBudget.ownTurnRemaining - Number(isOwnTurnUse)),
@@ -589,6 +606,9 @@ export function beginReactionCard(
     state: {
       ...state,
       players: { ...state.players, [playerId]: updatedPlayer },
+      triggerUsage: sourceCard.card.printId === 'BT05-058' && !state.triggerUsage?.includes(exemptUsageKey)
+        ? [...(state.triggerUsage ?? []), exemptUsageKey]
+        : state.triggerUsage,
       reactionWindow: {
         ...window,
         pendingReaction: { playerId, sourceCard, treatedAsReact: eligibility.treatedAsReact }

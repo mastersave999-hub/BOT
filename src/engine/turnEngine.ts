@@ -82,6 +82,32 @@ export function executeDrawPhase(inputState: GameState): GameState {
       };
     }
 
+    // "พี่หน่วง" (BT06-024): Avatars relocated into the Magic Zone are summoned to
+    // their controller's Avatar Zone at the start of that player's next Main Phase.
+    const dueDelayedSummons = (nextState.pendingDelayedSummons ?? []).filter(entry =>
+      entry.playerId === currentTurnPlayerId && entry.registeredTurnNumber < nextState.turnNumber);
+    let delayedState = nextState;
+    for (const entry of dueDelayedSummons) {
+      const card = delayedState.players[currentTurnPlayerId]?.magicZone.find(item => item.instanceId === entry.instanceId);
+      if (!card || card.card.type !== 'Avatar') continue;
+      const moved = moveCardBetweenZones(delayedState, {
+        instanceId: entry.instanceId, actorId: currentTurnPlayerId, destination: 'avatarZone',
+        destinationPlayerId: currentTurnPlayerId, effectMove: true
+      });
+      if (!moved.ok) continue;
+      const movedPlayer = moved.state.players[currentTurnPlayerId];
+      delayedState = {
+        ...moved.state,
+        players: { ...moved.state.players, [currentTurnPlayerId]: {
+          ...movedPlayer,
+          avatarZone: movedPlayer.avatarZone.map(item => item.instanceId === entry.instanceId
+            ? { ...item, isFaceUp: true, isRested: false, layerModifiers: [] } : item),
+          magicZone: movedPlayer.magicZone.filter(item => item.instanceId !== entry.instanceId)
+        } },
+        pendingDelayedSummons: (moved.state.pendingDelayedSummons ?? []).filter(item => item.instanceId !== entry.instanceId)
+      };
+    }
+    nextState = delayedState;
     const updatedPlayer = nextState.players[currentTurnPlayerId];
     const deckOutEvents = player.deck.filter(card => card.card.type !== 'Life').length < drawCount ? [{
       timestamp: Date.now(),
@@ -94,7 +120,9 @@ export function executeDrawPhase(inputState: GameState): GameState {
       currentPhase: 'MAIN',
       players: { ...nextState.players, [currentTurnPlayerId]: {
         ...updatedPlayer,
-        avatarZone: updatedPlayer.avatarZone.map(avatar => ({ ...avatar, isRested: false })),
+        avatarZone: updatedPlayer.avatarZone.map(avatar =>
+          // "น้ำซุปชาบู" (CC01-048): a suppressed Avatar does not wake "ทุกกรณี".
+          avatar.readySuppressTurn === nextState.turnNumber ? avatar : { ...avatar, isRested: false }),
         pendingLifeEffects: []
       } },
       eventLog: [
@@ -187,11 +215,60 @@ export function finishEndPhaseTurn(state: GameState): GameState {
       const player = nextState.players[playerId];
       if (!player) continue;
       nextState = { ...nextState, players: { ...nextState.players, [playerId]: {
-        ...player, avatarZone: player.avatarZone.map(avatar => avatar.controllerId === activePlayerId &&
-          avatar.attachedInstances.some(attached => attached.card.type === 'Magic' && attached.card.subtype === 'Modification' &&
-            attached.card.mainEffect.trim() === 'Avatar ที่สวมใส่การ์ดใบนี้จะกลับมาเป็นสภาพตื่น ตอน End Phase')
-          ? { ...avatar, isRested: false } : avatar)
+        ...player, avatarZone: player.avatarZone.map(avatar => {
+          const wakeModifier = avatar.controllerId === activePlayerId &&
+            avatar.attachedInstances.some(attached => attached.card.type === 'Magic' && attached.card.subtype === 'Modification' &&
+              attached.card.mainEffect.trim() === 'Avatar ที่สวมใส่การ์ดใบนี้จะกลับมาเป็นสภาพตื่น ตอน End Phase');
+          // "น้ำซุปชาบู" (CC01-048): the post-attack suppression blocks every wake,
+          // including the End Phase wake modifier, until the suppression expires.
+          const suppressed = avatar.readySuppressTurn === state.turnNumber;
+          const expiredSuppress = avatar.readySuppressTurn !== undefined && avatar.readySuppressTurn < state.turnNumber;
+          if (wakeModifier && !suppressed) return { ...avatar, isRested: false };
+          return expiredSuppress ? { ...avatar, readySuppressTurn: undefined } : avatar;
+        })
       } } };
+    }
+    // Expire one-shot keyword grants whose printed duration ("จนจบเทิร์นถัดไป
+    // ของฝ่ายตรงข้าม") ended with this turn.
+    nextState = {
+      ...nextState,
+      players: Object.fromEntries(Object.entries(nextState.players).map(([pid, player]) => [pid, {
+        ...player,
+        avatarZone: player.avatarZone.map(avatar => avatar.keywordGrants?.some(grant => grant.expiresAtTurnNumber !== undefined && grant.expiresAtTurnNumber <= state.turnNumber)
+          ? { ...avatar, keywordGrants: avatar.keywordGrants.filter(grant => grant.expiresAtTurnNumber === undefined || grant.expiresAtTurnNumber > state.turnNumber) }
+          : avatar)
+      }]))
+    };
+    // "ยานรายการ เถียงทันหน่วง" (BT07-072) continuous End Phase draw: while the
+    // controller has "พี่หน่วง" on their Avatar Zone and an opponent Avatar in
+    // their Magic Zone, they draw 1 card during their own End Phase.
+    const talkShow = nextState.players[activePlayerId]?.constructZone.find(card => card.card.printId === 'BT07-072');
+    const talkShowPlayer = nextState.players[activePlayerId];
+    const talkShowConditionMet = !!talkShow && !!talkShowPlayer &&
+      talkShowPlayer.avatarZone.some(avatar => avatar.card.name.includes('พี่หน่วง')) &&
+      talkShowPlayer.magicZone.some(card => card.card.type === 'Avatar' && card.controllerId !== activePlayerId);
+    if (talkShowConditionMet && talkShowPlayer.deck.some(card => card.card.type !== 'Life')) {
+      const drawCard = talkShowPlayer.deck.find(card => card.card.type !== 'Life')!;
+      const moved = moveCardBetweenZones(nextState, {
+        instanceId: drawCard.instanceId, actorId: activePlayerId, destination: 'hand',
+        destinationPlayerId: activePlayerId, effectMove: true
+      });
+      if (moved.ok) {
+        const drawnPlayer = moved.state.players[activePlayerId];
+        nextState = {
+          ...moved.state,
+          players: { ...moved.state.players, [activePlayerId]: {
+            ...drawnPlayer,
+            hand: drawnPlayer.hand.map(card => card.instanceId === drawCard.instanceId ? { ...card, isFaceUp: true } : card)
+          } },
+          eventLog: [...nextState.eventLog, {
+            timestamp: Date.now(),
+            type: 'CARD_DRAWN',
+            description: '"ยานรายการ เถียงทันหน่วง": จั่วการ์ด 1 ใบในช่วง End Phase',
+            actorId: activePlayerId
+          }]
+        };
+      }
     }
     const nextPlayer = nextState.players[nextPlayerId];
     // A round completes when the turn rotation returns to the player who opened

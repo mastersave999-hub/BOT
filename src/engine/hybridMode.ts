@@ -17,7 +17,7 @@ import {
   insertAvatarAtSlot,
   type PlayerZone,
 } from './gameRules';
-import { getRuntimeExecutionBlockers, parseCardAbility } from './abilityEngine';
+import { getRuntimeExecutionBlockers, hasCompleteCardTextExecution, parseCardAbility } from './abilityEngine';
 import { appendGameEvents, type GameEvent } from './gameEvents';
 import { millCards, scoutCards, searchDeck, shuffleDeck } from './deckOperations';
 import { beginHellChoice } from './hellChoice';
@@ -31,8 +31,10 @@ export interface CardClassification {
 
 /**
  * Phase 5 classification. A card is VERIFIED_WORKING only when the Rule Book 3.2 adapter parses it
- * completely and every clause is fully executable without timing/event or keyword interpretation,
- * matching the Phase 4 verification blockers. Everything else falls back to manual resolution.
+ * completely and every clause maps to a runtime execution path the engine implements — printed
+ * effects (typed plan), combat keywords, continuous auras, trigger/activated timing, or a
+ * registered inherent hook — and the runtime pipeline would not refuse the execution.
+ * Everything else falls back to manual resolution.
  */
 export function classifyCard(card: Card): CardClassification {
   const text = card.mainEffect ?? '';
@@ -45,30 +47,17 @@ export function classifyCard(card: Card): CardClassification {
   }
   const parsed = parseCardText(card);
   if (parsed.status !== 'PARSED_READY') return { status: parsed.status, reason: parsed.reason };
-  const blockers: string[] = [];
-  if (parsed.clauses.some(clause => clause.effects.length === 0 && !clause.equipRestriction && !clause.attachedEndPhaseReady &&
-    !(parsed.continuousEffects.length > 0 && parsed.clauses.length === 1))) {
-    blockers.push('no executable effect in one or more clauses');
+  if (!hasCompleteCardTextExecution(parsed)) {
+    return { status: 'UNSUPPORTED', reason: 'printed effect has no complete runtime execution path' };
   }
-  if (parsed.clauses.some(clause => clause.unresolved.length > 0)) blockers.push('unresolved AST clause');
-  if (parsed.clauses.some(clause => clause.timing.mode || clause.timing.event || clause.timing.frequency)) {
-    blockers.push('timing/event context not verified');
+  // A card is AUTO only when its actual runtime execution mutates the game state
+  // as written; anything the runtime would refuse falls back to MANUAL so the
+  // player is never cheated out of an effect.
+  const runtimeBlockers = getRuntimeExecutionBlockers(card);
+  if (runtimeBlockers.length > 0) {
+    return { status: 'UNSUPPORTED', reason: `runtime execution not verified: ${runtimeBlockers.join('; ')}` };
   }
-  if (parsed.clauses.some(clause => clause.keywordSpecs.length > 0)) blockers.push('keyword behavior not verified');
-  if (parsed.clauses.some(clause => /เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source))) {
-    blockers.push('timing/event context not verified');
-  }
-  if (blockers.length === 0) {
-    // A card is AUTO only when its actual runtime execution mutates the game state
-    // as written; anything the runtime would refuse falls back to MANUAL so the
-    // player is never cheated out of an effect.
-    const runtimeBlockers = getRuntimeExecutionBlockers(card);
-    if (runtimeBlockers.length > 0) {
-      return { status: 'UNSUPPORTED', reason: `runtime execution not verified: ${runtimeBlockers.join('; ')}` };
-    }
-    return { status: 'VERIFIED_WORKING' };
-  }
-  return { status: 'UNSUPPORTED', reason: blockers.join('; ') };
+  return { status: 'VERIFIED_WORKING' };
 }
 
 export function isCardFullyVerified(card: Card): boolean {

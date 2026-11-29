@@ -173,6 +173,15 @@ function verifyContinuousCard(card: Card, parsed: ReturnType<typeof parseCardTex
     }
   }
 
+  // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\"": seed the named ally the aura requires
+  // so the conditional modifier is observable even when no catalog card carries the name.
+  for (const [effectIndex, effect] of parsed.continuousEffects.entries()) {
+    if (effect.requiresAllyNamed && !state.players.p1.avatarZone.some(ally => ally.card.name.includes(effect.requiresAllyNamed!))) {
+      state.players.p1.avatarZone.push(instance(`p1-continuous-ally-${effectIndex}`, 'p1',
+        { ...card, type: 'Avatar', name: effect.requiresAllyNamed }));
+    }
+  }
+
   const after = recomputeContinuousEffects(state);
   for (const target of targets) {
     const effect = parsed.continuousEffects[target.effectIndex];
@@ -949,6 +958,22 @@ function assertEffectState(before: GameState, after: GameState, plan: NonNullabl
       }
       expectedZones[`${effect.playerId}.deck`] = afterZones[`${effect.playerId}.deck`];
       if (destination !== 'deck') expectedZones[`${effect.playerId}.${destination}`] = afterZones[`${effect.playerId}.${destination}`];
+    } else if (effect.kind === 'grant_keyword') {
+      // An empty targetId is the documented all-own-avatars dynamic grant; every
+      // controlled Avatar must gain the keyword, a bound target exactly one.
+      const targetIds = effect.targetId ? [effect.targetId]
+        : after.players[effect.playerId].avatarZone.map(card => card.instanceId);
+      expect(targetIds.length).toBeGreaterThan(0);
+      for (const targetId of targetIds) {
+        const granted = after.playerOrder.flatMap(id => after.players[id].avatarZone)
+          .find(card => card.instanceId === targetId);
+        expect(granted).toBeDefined();
+        const beforeGrants = before.playerOrder.flatMap(id => before.players[id].avatarZone)
+          .find(card => card.instanceId === targetId)?.keywordGrants
+          ?.filter(grant => grant.keyword === effect.keyword).length ?? 0;
+        expect(granted?.keywordGrants?.filter(grant => grant.keyword === effect.keyword).length ?? 0)
+          .toBeGreaterThan(beforeGrants);
+      }
     } else {
       throw new Error(`No Phase 4 exact-state assertion for ${effect.kind}`);
     }
@@ -958,15 +983,19 @@ function assertEffectState(before: GameState, after: GameState, plan: NonNullabl
 describe('Phase 4B per-card Game State verification', () => {
   it(`enumerates every parser-ready effect-bearing row (${parsedRows.length})`, () => {
     expect(effectRows).toHaveLength(1833);
-    // 259 + the four "แอสการ์ดคือสถานที่ไม่ใช่ผู้คน" rows (BT02-060 x2, PRMO-155, KD01-020)
-    // that Phase 8.1 mapped to the continuous Symbol aura and the activated control change.
-    expect(parsedRows).toHaveLength(263);
+    // 263 at the Phase 8.1 baseline (259 + the four "แอสการ์ดคือสถานที่ไม่ใช่ผู้คน" rows)
+    // plus the deck-auto parser extensions: keyword grants, named-ally continuous
+    // auras, and the other newly supported clause patterns.
+    expect(parsedRows).toHaveLength(386);
     expect(new Set(parsedRows.map(card => card.printId)).size).toBeGreaterThan(0);
   });
 
   it('gates พอดี triggers on exact GEM paid, not legal overpayment', () => {
     const exactState = makeState();
-    const exactTarget = instance('exact-target', 'p1', { ...base, cost: 2, type: 'Avatar' }, {
+    // The synthetic Avatar must not inherit SD01-001's printed จุติ trigger:
+    // parsed triggers now register automatically and would queue beside the
+    // manual requiresExactGemPaid trigger under test.
+    const exactTarget = instance('exact-target', 'p1', { ...base, mainEffect: '', cost: 2, type: 'Avatar' }, {
       triggerAbilities: [{ id: 'exact-juti', eventType: 'AVATAR_SUMMONED', eventSubject: 'SOURCE',
         requiresExactGemPaid: true, effects: [{ kind: 'draw', playerId: 'p1', count: 1 }] }]
     });
@@ -979,7 +1008,7 @@ describe('Phase 4B per-card Game State verification', () => {
     expect(resolveTriggerChain(exactSummon.state).players.p1.hand.map(card => card.instanceId)).toEqual(['p1-deck-0']);
 
     const overpayState = makeState();
-    const overpayTarget = instance('overpay-target', 'p1', { ...base, cost: 4, type: 'Avatar' }, {
+    const overpayTarget = instance('overpay-target', 'p1', { ...base, mainEffect: '', cost: 4, type: 'Avatar' }, {
       triggerAbilities: [{ id: 'exact-juti', eventType: 'AVATAR_SUMMONED', eventSubject: 'SOURCE',
         requiresExactGemPaid: true, effects: [{ kind: 'draw', playerId: 'p1', count: 1 }] }]
     });
@@ -1005,6 +1034,13 @@ describe('Phase 4B per-card Game State verification', () => {
     resolvedChoiceOutcomes.length = 0;
     const state = makeState();
     const { parsed, bindings, fixtureErrors } = makeBindings(card, state);
+    // A whole-field keyword grant ("...ทุกใบ ได้รับ X") needs at least one controlled
+    // Avatar on the field for the grant to be observable in the exact-state assertion.
+    if (parsed.clauses.some(clause => clause.effects.some(effect =>
+      effect.kind === 'grant_keyword' && effect.target === 'all_own_avatars'))) {
+      state.players.p1.avatarZone.push(instance('p1-grant-witness', 'p1',
+        { ...base, type: 'Avatar', name: 'Fixture Grant Witness' }));
+    }
     fixtureErrors.forEach(error => recordUnverified(card, `fixture seed unavailable: ${error}`));
     const equipVerified = verifyEquipRestrictions(card, parsed);
     if (!equipVerified) recordUnverified(card, 'equip restriction has no positive and negative official catalog target pair');

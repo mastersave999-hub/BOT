@@ -1,6 +1,6 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
 import { calculateEffectiveSymbol } from './layers';
-import { parseCardText } from './cardTextAdapter';
+import { hasControlChangeImmunityText, parseCardText, parseProtectionShields, toTriggerAbility } from './cardTextAdapter';
 import { appendGameEvents, type GameEvent } from './gameEvents';
 import { checkModificationEquip } from './equipLegality';
 
@@ -22,16 +22,64 @@ function activeFieldCards(state: GameState): CardInstance[] {
   ];
 }
 
-function isEffectTarget(source: CardInstance, effect: ContinuousPowerEffect, target: CardInstance): boolean {
+function isEffectTarget(state: GameState, source: CardInstance, effect: ContinuousPowerEffect, target: CardInstance): boolean {
   if (effect.targetCardType && target.card.type !== effect.targetCardType) return false;
   if (effect.targetSelf && target.instanceId !== source.instanceId) return false;
   const relation = effect.targetController ?? 'SOURCE_CONTROLLER';
   if (relation === 'SOURCE_CONTROLLER' && target.controllerId !== source.controllerId) return false;
   if (relation === 'OPPONENT' && target.controllerId === source.controllerId) return false;
   const targetSymbols = effect.targetSymbols ?? (effect.targetSymbol ? [effect.targetSymbol] : []);
-  if (targetSymbols.length > 0 && !targetSymbols.some(symbol => calculateEffectiveSymbol(target)?.includes(symbol))) return false;
+  // For symbol-add and per-symbol-count auras the {symbol X} token names the
+  // granted/counted Symbol, not a target filter (BT03-032 counts its own new
+  // Symbol); filtering on it would make the aura self-defeating.
+  if (!effect.symbolAdd && !effect.perSymbolCountPower &&
+    targetSymbols.length > 0 && !targetSymbols.some(symbol => calculateEffectiveSymbol(target)?.includes(symbol))) return false;
   if (effect.targetNameIncludes && !target.card.name.includes(effect.targetNameIncludes)) return false;
+  // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี "X"": the aura lives only while that named
+  // ally is on the source controller's Avatar Zone (คุณเก่งพลังช้าง / ทนายกิ๊บ / ทนายเตะปาก).
+  if (effect.requiresAllyNamed) {
+    const allyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
+      state.players[playerId]?.avatarZone.some(ally => ally.card.name.includes(effect.requiresAllyNamed!)));
+    if (!allyPresent) return false;
+  }
   return true;
+}
+
+/**
+ * Effective Symbol of a target including the symbol-add auras that the same
+ * recompute pass is about to write into its layer modifiers. Reading only the
+ * stale modifiers would make a "นับเป็น Avatar {symbol X} ด้วย" source miss
+ * itself on the first recompute (BT03-032 counts its own granted Symbol).
+ */
+function effectiveSymbolWithActiveAdds(
+  state: GameState, sources: CardInstance[], target: CardInstance
+): string | null {
+  const base = calculateEffectiveSymbol(target);
+  const adds = [...new Set(sources.flatMap(source => [
+    ...(source.continuousEffects ?? []),
+    ...(source.cardTextContinuousEffects ?? [])
+  ].filter(effect => effect.symbolAdd && isEffectTarget(state, source, effect, target))
+    .map(effect => effect.symbolAdd!)))];
+  if (adds.length === 0) return base;
+  return [...new Set([...(base ? base.split(' ') : []), ...adds])].join(' ');
+}
+
+/** Dynamic POWER contribution of a continuous effect, evaluated against the live state. */
+function dynamicPowerMod(
+  state: GameState, sources: CardInstance[], source: CardInstance, effect: ContinuousPowerEffect
+): number {
+  if (effect.perFaceUpLifePower !== undefined) {
+    const controller = state.players[source.controllerId];
+    const faceUpLife = controller?.lifeDeck.filter(card => card.isFaceUp).length ?? 0;
+    return effect.perFaceUpLifePower * faceUpLife;
+  }
+  if (effect.perSymbolCountPower !== undefined) {
+    const count = state.playerOrder.reduce((total, playerId) => total +
+      (state.players[playerId]?.avatarZone.filter(avatar =>
+        effectiveSymbolWithActiveAdds(state, sources, avatar)?.includes(effect.perSymbolCountPower!.symbol)).length ?? 0), 0);
+    return effect.perSymbolCountPower.amount * count;
+  }
+  return effect.powerMod;
 }
 
 function cardPowerMod(card: CardInstance): number {
@@ -91,20 +139,32 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       !modifier.sourceCardId.startsWith('continuous:') && !modifier.sourceCardId.startsWith('card-text-continuous:') && !modifier.sourceCardId.startsWith('aura-')
     );
     const typed = sources.flatMap(source => [
-      ...(source.continuousEffects ?? []).flatMap((effect, index) => isEffectTarget(source, effect, target) ? [{
-        layer: effect.layer, powerMod: effect.powerMod, ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
+      ...(source.continuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
+        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
+        ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
+        ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `continuous:${source.instanceId}:${index}`
       }] : []),
-      ...(source.cardTextContinuousEffects ?? []).flatMap((effect, index) => isEffectTarget(source, effect, target) ? [{
-        layer: effect.layer, powerMod: effect.powerMod, ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
+      ...(source.cardTextContinuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
+        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
+        ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
+        ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `card-text-continuous:${source.instanceId}:${index}`
       }] : [])
     ]);
+    // Continuous keyword grants ("ได้รับ สามัคคี / เตะไข่ / ลูกฮึด") are recomputed
+    // alongside the stat auras so combat keyword checks see them immediately.
+    const grantedKeywords = [...new Set(sources.flatMap(source => [
+      ...(source.continuousEffects ?? []),
+      ...(source.cardTextContinuousEffects ?? [])
+    ].flatMap(effect => effect.grantKeyword && isEffectTarget(state, source, effect, target)
+      ? [effect.grantKeyword] : [])))];
     const derived = [...legacyAuras(state, sources, target), ...typed]
       .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
     return {
       ...target,
       layerModifiers: [...retained, ...derived],
+      grantedKeywords: grantedKeywords.length ? grantedKeywords : undefined,
       attachedInstances: target.attachedInstances.map(recalculate)
     };
   };
@@ -172,13 +232,34 @@ export function recomputeContinuousEffects(state: GameState): GameState {
     const active = activeSourceIds.has(card.instanceId) &&
       (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
     const parsed = active ? parseCardText(card.card) : undefined;
+    // Printed continuous protections ("สว นาโนแมชชีน") register typed DESTRUCTION
+    // shields scoped to their printed condition while the source stays on the field.
+    const printedShields = active && parsed?.status === 'PARSED_READY' ? parseProtectionShields(card.card) : [];
+    const shieldInstances: PreventionShield[] = printedShields.map((condition, index) => ({
+      id: `printed-protection:${card.instanceId}:${index}`,
+      kind: 'DESTRUCTION' as const,
+      ...(Object.keys(condition).length ? { condition } : {})
+    }));
+    const controlImmune = active && parsed?.status === 'PARSED_READY' ? hasControlChangeImmunityText(card.card) : false;
+    const filteredShields = card.preventionShields?.filter(shield => !shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId));
     return {
       ...base,
-      preventionShields: card.preventionShields?.filter(shield => !shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId)),
+      ...(shieldInstances.length || filteredShields ? { preventionShields: [...(filteredShields ?? []), ...shieldInstances] } : {}),
+      ...(controlImmune ? { controlChangeImmune: true } : {}),
       ...(parsed?.status === 'PARSED_READY' ? {
         registeredActivatedAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED'),
         registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),
-        cardTextContinuousEffects: parsed.continuousEffects
+        cardTextContinuousEffects: parsed.continuousEffects,
+        // Event clauses ("จุติ : …", "คำสั่งเสีย : …") register as typed triggers
+        // so dispatchTriggersForEvent can queue them into the Reaction Window.
+        // Explicitly-registered triggerAbilities on the instance are preserved:
+        // the parsed registration only fills instances that carry none.
+        ...(card.triggerAbilities ? {} : {
+          triggerAbilities: parsed.clauses
+            .map((clause, index) => toTriggerAbility(clause, `${card.instanceId}:trigger:${index}`, card.controllerId,
+              { state: legallyEquippedState, sourceInstanceId: card.instanceId }))
+            .filter((ability): ability is NonNullable<typeof ability> => ability !== null)
+        })
       } : {}),
       attachedInstances: card.attachedInstances.map(cleanShields)
     };
@@ -199,8 +280,13 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   const cleanedLand = legallyEquippedState.landMagicZone ? cleanShields(legallyEquippedState.landMagicZone) : null;
   const cleanedState = { ...legallyEquippedState, players: cleanedPlayers, landMagicZone: cleanedLand };
   const cleanedSources = activeFieldCards(cleanedState).filter(card => card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
-  const players = Object.fromEntries(Object.entries(cleanedState.players).map(([id, player]) => [id, recalculatePlayer(cleanedState, player, cleanedSources)]));
-  return { ...cleanedState, players };
+  const firstPass = Object.fromEntries(Object.entries(cleanedState.players).map(([id, player]) => [id, recalculatePlayer(cleanedState, player, cleanedSources)]));
+  // A second pass lets count-driven auras (e.g. BT03-032 "+1 per Insect Avatar")
+  // see the Symbol additions applied in the same recompute.
+  const onceState = { ...cleanedState, players: firstPass };
+  const onceSources = activeFieldCards(onceState).filter(card => card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
+  const players = Object.fromEntries(Object.entries(onceState.players).map(([id, player]) => [id, recalculatePlayer(onceState, player, onceSources)]));
+  return { ...onceState, players };
 }
 
 export function expirePreventionShieldsAt(state: GameState, timing: PreventionShield['expiresAt'], playerId?: string): GameState {

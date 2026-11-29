@@ -9,6 +9,14 @@ import { recomputeContinuousEffects } from './continuousEffects';
 
 export type AttackTarget = { type: 'AVATAR'; playerId: string; instanceId: string } | { type: 'CONSTRUCT'; playerId: string; instanceId: string } | { type: 'LIFE'; playerId: string };
 
+/** "น้ำซุปชาบู" (CC01-048): after attacking, the wearer stays rested until the end of our next End Phase. */
+function applyAttackReadySuppress(avatar: CardInstance, turnNumber: number): Partial<CardInstance> {
+  const suppressed = avatar.attachedInstances.some(attached =>
+    attached.card.type === 'Magic' && attached.card.subtype === 'Modification' &&
+    /จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี/.test(attached.card.mainEffect ?? ''));
+  return suppressed ? { readySuppressTurn: turnNumber } : {};
+}
+
 function findAvatar(state: GameState, id: string): { playerId: string; avatar: CardInstance } | undefined {
   for (const playerId of state.playerOrder) {
     const avatar = state.players[playerId]?.avatarZone.find(card => card.instanceId === id);
@@ -31,7 +39,10 @@ export function declareCombatAttack(state: GameState, attackerId: string, target
   if (state.battleContext || !canDeclareAttack(state, attackerId, target)) return null;
   const found = findAvatar(state, attackerId)!;
   const player = state.players[found.playerId];
-  const avatarZone = player.avatarZone.map(avatar => avatar.instanceId === attackerId ? { ...avatar, isRested: true } : avatar);
+  const avatarZone = player.avatarZone.map(avatar => avatar.instanceId === attackerId
+    // The suppression must block our NEXT wake (our next turn's Draw Phase),
+    // so it is stamped with that turn number, not the attack turn.
+    ? { ...avatar, isRested: true, ...applyAttackReadySuppress(avatar, state.turnNumber + state.playerOrder.length) } : avatar);
   const targetType = target.type;
   const targetId = target.type === 'LIFE' ? `${target.playerId}:LIFE` : target.instanceId;
   const next: GameState = {
@@ -253,7 +264,9 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
         destination: 'hell',
         destinationPlayerId: getOriginalOwnerId(avatar),
         effectMove: true,
-        cause: 'COMBAT'
+        cause: 'COMBAT',
+        // "สว นาโนแมชชีน": printed shields match on the attacking Avatar's POWER.
+        preventionContext: { attackerPower: attackPower }
       });
       if (!moved.ok) return { ok: false, state, events: [], reason: moved.reason };
       next = moved.state;

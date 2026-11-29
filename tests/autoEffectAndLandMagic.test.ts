@@ -5,6 +5,7 @@ import {
   executeCardAbility,
   getRuntimeExecutionBlockers,
 } from '../src/engine/abilityEngine';
+import { parseCardText } from '../src/engine/cardTextAdapter';
 import { beginManualOverrideQueue, classifyCard, getLandMagicActivationPlan, shouldOfferManualResolution } from '../src/engine/hybridMode';
 import { getColorlessGemInstanceIds, getEffectiveCost } from '../src/engine/gameRules';
 import { canPayCost, validateGemPayment } from '../src/engine/gemPayment';
@@ -95,8 +96,26 @@ function makeGenerousCastState(): { state: GameState; opponentAvatarId: string }
     instance('hell-avatar-1', 'p1', vanillaAvatarCard('Hell Avatar 1')),
     instance('hell-avatar-2', 'p1', vanillaAvatarCard('Hell Avatar 2'))
   );
+  // A face-up LIFE card so random flip-down effects (ไอ นีด เมดิก) have an eligible target.
+  state.players.p1.lifeDeck.push(instance('p1-life-up', 'p1',
+    { ...vanillaAvatarCard('Fixture LIFE Up'), type: 'Life' }, { isFaceUp: true }));
   const opponentAvatar = instance('opponent-avatar-1', 'p2', vanillaAvatarCard('Opponent Avatar'));
   state.players.p2.avatarZone = [opponentAvatar];
+  // Context for the deterministic option-priority and cancellation handlers:
+  // an opponent Magic Zone card (also the pending Magic resolution a cancel
+  // effect responds to) and a Land Magic Zone card.
+  const seedMagicCard: Card = { ...vanillaAvatarCard('Seed Magic'), type: 'Magic', subtype: 'Normal' };
+  const pendingMagic = instance('opponent-magic-1', 'p2', seedMagicCard);
+  state.players.p2.magicZone = [pendingMagic];
+  state.landMagicZone = instance('land-magic-1', 'p2',
+    { ...seedMagicCard, printId: 'seed-land', subtype: 'Land' });
+  state.reactionWindow = {
+    id: 'generous-cast:window',
+    trigger: { type: 'MAGIC_PLAYED', actorId: 'p2', sourceInstanceId: pendingMagic.instanceId },
+    turnOwnerId: 'p1', priorityPlayerId: 'p2', passedPlayerIds: [], priorityOrder: ['p2', 'p1'],
+    chain: [], revision: 0,
+    pendingAction: { type: 'RESOLVE_MAGIC', actorId: 'p2', sourceCard: pendingMagic }
+  };
   return { state, opponentAvatarId: opponentAvatar.instanceId };
 }
 
@@ -240,6 +259,12 @@ describe('hotfix: strict AUTO classification audit', () => {
       seen.add(card.printId);
       if (card.type !== 'Magic' || (card.subtype !== 'Normal' && card.subtype !== 'React')) continue;
       if (classifyCard(card).status !== 'VERIFIED_WORKING') continue;
+      // Activated-only abilities (เทิร์นละครั้ง สั่งใช้ …) execute through the
+      // ability-activation flow with their own bindings, and trigger-timed React
+      // cards execute inside a reaction window — neither is a plain cast.
+      const parsed = parseCardText(card);
+      if (!parsed.clauses.some(clause => !clause.timing.mode && !clause.timing.event &&
+        (clause.effects.length > 0 || clause.cost))) continue;
       const { state, opponentAvatarId } = makeGenerousCastState();
       const cardInstance = instance(`audit-${card.printId}`, 'p1', card);
       state.players.p1.hand = [cardInstance];
@@ -253,13 +278,17 @@ describe('hotfix: strict AUTO classification audit', () => {
   });
 
   it('demotes false-positive AUTO cards whose runtime handlers are missing', () => {
-    const demotedPrintIds = ['SD01-018', 'BT08-048', 'ODY1-088', 'BT02-045', 'ODY1-086', 'KD01-014', 'BT08-050'];
+    // Discard-cost Magic stays manual because the cast pipeline supplies no cost
+    // bindings, and BT08-050 needs two player-chosen targets where the cast
+    // pipeline supplies one. The ความกล้าหาญ printings (BT02-045/ODY1-086/KD01-014)
+    // previously demoted here now resolve through the typed card-text plan.
+    const demotedPrintIds = ['SD01-018', 'BT08-048', 'ODY1-088', 'BT08-050'];
     for (const printId of demotedPrintIds) {
       const card = catalog.find(entry => entry.printId === printId);
       expect(card, printId).toBeDefined();
       const classification = classifyCard(card!);
       expect(classification.status, `${printId}: ${classification.reason}`).toBe('UNSUPPORTED');
-      expect(classification.reason).toContain('runtime execution not verified');
+      expect(classification.reason).toContain('runtime execution');
     }
   });
 });

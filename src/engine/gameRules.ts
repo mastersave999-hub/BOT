@@ -36,11 +36,24 @@ export function isBankCouncilDiscountedAvatar(card: Card): boolean {
   return card.type === 'Avatar' && card.name.includes('แบงค์');
 }
 
+/** "ยานรายการ เถียงทันหน่วง" (BT07-072): Cost becomes 0 while "พี่หน่วง" is on our Avatar Zone. */
+export function isTalkShowCostZero(state: Pick<GameState, 'players' | 'playerOrder'>, playerId: string, card: CardInstance): boolean {
+  return card.card.printId === 'BT07-072' &&
+    !!state.players[playerId]?.avatarZone.some(avatar => avatar.card.name.includes('พี่หน่วง'));
+}
+
 /** Effective summon Cost of a hand card, applying active continuous Land Magic auras. */
-export function getEffectiveCost(state: Pick<GameState, 'landMagicZone'>, playerId: string, card: CardInstance): number {
+export function getEffectiveCost(
+  state: Pick<GameState, 'landMagicZone' | 'players' | 'playerOrder'>,
+  playerId: string,
+  card: CardInstance
+): number {
   const baseCost = card.card.cost ?? 0;
   if (isBankCouncilActive(state, playerId) && isBankCouncilDiscountedAvatar(card.card)) {
     return Math.max(0, baseCost - 1);
+  }
+  if (isTalkShowCostZero(state, playerId, card)) {
+    return 0;
   }
   return baseCost;
 }
@@ -370,6 +383,8 @@ export interface ZoneMoveRequest {
   skipExitPrevention?: boolean;
   /** Exact payment metadata for the summon trigger (Rule Book 3.2 p.7). */
   exactGemPaid?: boolean;
+  /** Destruction context matched against printed shield conditions (attacker POWER, source type). */
+  preventionContext?: import('./prevention').DestructionContext;
 }
 
 export interface ZoneMoveResult { ok: boolean; state: GameState; reason?: string }
@@ -447,7 +462,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   const exitCause = request.cause ?? (request.effectMove ? 'EFFECT' : undefined);
   // Rule Book 3.2 p.10: an effect-mandated player choice bypasses every exit shield.
   if (!request.playerMandated && (exitCause === 'EFFECT' || exitCause === 'COMBAT')) {
-    const prevention = preventDestruction(state, request.actorId, card.instanceId, exitCause);
+    const prevention = preventDestruction(state, request.actorId, card.instanceId, exitCause, request.preventionContext ?? {});
     if (prevention.prevented) return { ok: true, state: prevention.state, reason: 'Destruction was prevented automatically' };
     if (!request.skipExitPrevention && (sourceZone === 'avatarZone' || sourceZone === 'constructZone') &&
       (card.card.type === 'Avatar' || card.card.type === 'Construct')) {
@@ -675,6 +690,32 @@ export function payGemAndPlayFromHand(
     exactGemPaid: payment.exactGemPaid
   });
   if (!result.ok) return { ok: false, state, reason: result.reason };
+  // "ภาคีสะพานเหล็ก" (BT12-005): when this card is paid as Cost to summon an
+  // Avatar, the summoned Avatar gains the combat keyword printed for its Symbol.
+  const bridgeCard = paidCards.find(card => card.card.printId === 'BT12-005');
+  const bridgeGrant = bridgeCard
+    ? [...(bridgeCard.card.mainEffect ?? '').matchAll(/เป็น\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*ได้รับ\s*(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)/g)]
+      .map(match => ({ symbol: match[1].trim(), keyword: match[2] }))
+    : [];
+  const summonedAvatar = target.card.type === 'Avatar'
+    ? result.state.players[actorId]?.avatarZone.find(card => card.instanceId === targetInstanceId)
+    : undefined;
+  const grantedKeyword = summonedAvatar
+    ? bridgeGrant.find(grant => summonedAvatar.card.symbol?.includes(grant.symbol))?.keyword
+    : undefined;
+  if (summonedAvatar && grantedKeyword && bridgeCard) {
+    const player = result.state.players[actorId];
+    const grantedState = {
+      ...result.state,
+      players: { ...result.state.players, [actorId]: {
+        ...player,
+        avatarZone: player.avatarZone.map(avatar => avatar.instanceId === summonedAvatar.instanceId
+          ? { ...avatar, keywordGrants: [...(avatar.keywordGrants ?? []), { keyword: grantedKeyword, sourceCardId: `summon-cost:BT12-005:${bridgeCard.instanceId}` }] }
+          : avatar)
+      } }
+    };
+    return { ...result, state: grantedState, exactGemPaid: payment.exactGemPaid };
+  }
   return { ...result, exactGemPaid: payment.exactGemPaid };
 }
 

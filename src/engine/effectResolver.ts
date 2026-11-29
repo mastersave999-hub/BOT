@@ -6,13 +6,14 @@ import { appendGameEvents } from './gameEvents';
 import { recomputeContinuousEffects } from './continuousEffects';
 import { resolveDeckChoice, scoutCards } from './deckOperations';
 import { beginHellChoice, resolveHellChoice } from './hellChoice';
-import { calculateEffectiveSymbol } from './layers';
+import { calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower } from './layers';
 
 export type EffectCondition =
   | { kind: 'player_has_avatar'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_has_avatar_symbol'; playerId: string; symbol: string }
   | { kind: 'player_hell_count'; playerId: string; minimum: number; cardType?: string; nameIncludes?: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_zone_count'; playerId: string; zone: 'avatarZone' | 'hand' | 'lifeDeck'; comparison: 'at_least' | 'at_most'; value: number }
+  | { kind: 'player_has_construct'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_is_critical'; playerId: string }
   | { kind: 'target_exists'; targetId: string };
 
@@ -26,8 +27,9 @@ export type EffectDefinition =
   | { kind: 'schedule_avatar_destruction'; targetId: string; playerId: string }
   | { kind: 'set_power'; targetId: string; value: number; layer: 1 | 2 | 4; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE' }
   | { kind: 'change_symbol'; targetId: string; symbol: string; layer: 1 | 2; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE' }
-  | { kind: 'flip_life'; playerId: string; face: 'up' | 'down'; count: number; allowWhileCritical?: boolean }
+  | { kind: 'flip_life'; playerId: string; face: 'up' | 'down'; count: number; allowWhileCritical?: boolean; random?: boolean }
   | { kind: 'search_to_hand'; playerId: string; instanceIds: string[]; name: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'; cardType: string; shuffle: boolean }
+  | { kind: 'search_deck_or_hell_to_hand'; playerId: string; name: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'; cardType: string; count: number }
   | { kind: 'reset_power'; targetId: string }
   | { kind: 'destroy_avatar'; targetId: string }
   | { kind: 'bounce_avatar'; targetId: string }
@@ -38,12 +40,19 @@ export type EffectDefinition =
   | { kind: 'scout_cards'; playerId: string; count: number; destination?: 'hand' | 'hell' | 'deck'; deckPosition?: 'top' | 'bottom'; selectionMin?: number; selectionMax?: number; unselectedDeckPosition?: 'top' | 'bottom' | 'shuffle' }
   | { kind: 'mill'; playerId: string; count: number }
   | { kind: 'destroy_opponent_avatars'; actorId: string }
-  | { kind: 'recover_from_hell'; playerId: string; count: number; instanceIds: string[]; destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish'; cardType?: 'Avatar' | 'Construct' | 'Magic'; names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }> }
+  | { kind: 'recover_from_hell'; playerId: string; count: number; instanceIds: string[]; destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish'; cardType?: 'Avatar' | 'Construct' | 'Magic'; magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land'; names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }> }
   | { kind: 'summon_from_hell'; playerId: string; instanceId: string; rested?: boolean; cardType?: 'Avatar'; names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>; symbol?: string; powerAtMost?: number }
   | { kind: 'change_avatar_control'; targetId: string; controllerId: string }
   | { kind: 'change_avatar_control_temporary'; targetId: string; controllerId: string }
   | { kind: 'cancel_chain_entry'; targetId: string }
-  | { kind: 'cancel_pending_magic' };
+  | { kind: 'cancel_pending_magic' }
+  | { kind: 'grant_keyword'; targetId: string; playerId: string; keyword: string; expiresAtTurnNumberOffset?: number }
+  | { kind: 'relocate_avatar_to_magic_zone'; targetId: string; controllerId: string }
+  | { kind: 'schedule_delayed_summon'; targetId: string; playerId: string }
+  | { kind: 'swap_cost_and_power'; targetId: string; expiresAt: 'END_OF_BATTLE' }
+  | { kind: 'destroy_magic_or_land_card'; actorId: string }
+  | { kind: 'bounce_avatar_from_magic_zone'; targetId: string; actorId: string }
+  | { kind: 'suppress_ready_after_attack'; targetId: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -52,6 +61,8 @@ export interface EffectPlan {
   conditions?: EffectCondition[];
   costs?: EffectCost[];
   effects: EffectDefinition[];
+  /** Card type of the ability's source, matched against printed DESTRUCTION shield conditions. */
+  sourceCardType?: string;
   /** When present, resolves clause costs and effects in source order within one atomic transaction. */
   sequence?: EffectPlanStep[];
 }
@@ -76,6 +87,12 @@ const fail = (state: GameState, reason: string): EffectResolution => ({ ok: fals
 function findAvatar(state: GameState, instanceId: string): { playerId: string; avatar: CardInstance } | undefined {
   for (const playerId of state.playerOrder) {
     const avatar = state.players[playerId]?.avatarZone.find(item => item.instanceId === instanceId);
+    if (avatar) return { playerId, avatar };
+  }
+  // Avatars relocated into a Magic Zone ("พี่หน่วง") remain Avatars: destruction
+  // and POWER effects must still reach them there (คุณเก่งพลังช้าง BT07-024).
+  for (const playerId of state.playerOrder) {
+    const avatar = state.players[playerId]?.magicZone.find(item => item.instanceId === instanceId && item.card.type === 'Avatar');
     if (avatar) return { playerId, avatar };
   }
   return undefined;
@@ -213,7 +230,18 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!player || (effect.face === 'down' && player.isCritical && !effect.allowWhileCritical)) return null;
     const eligible = player.lifeDeck.filter(card => card.isFaceUp !== (effect.face === 'up'));
     if (eligible.length < effect.count) return null;
-    const selected = eligible.slice(0, effect.count);
+    // "สุ่มคว่ำ" (ไอ นีด เมดิก): the flipped card is chosen randomly (deterministic seed).
+    const selected = effect.random
+      ? (() => {
+          const pool = [...eligible];
+          const random = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:random-flip:${effect.playerId}`);
+          for (let index = pool.length - 1; index > 0; index -= 1) {
+            const swapIndex = Math.floor(random() * (index + 1));
+            [pool[index], pool[swapIndex]] = [pool[swapIndex], pool[index]];
+          }
+          return pool.slice(0, effect.count);
+        })()
+      : eligible.slice(0, effect.count);
     const selectedIds = new Set(selected.map(card => card.instanceId));
     const next = { ...state, players: { ...state.players, [effect.playerId]: {
       ...player, lifeDeck: player.lifeDeck.map(card => selectedIds.has(card.instanceId)
@@ -268,13 +296,19 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   },
   destroy_avatar: ({ state, plan, effect }) => {
     if (effect.kind !== 'destroy_avatar') return null;
-    const found = findAvatar(state, effect.targetId);
+    // BT07-024's จุติ destroys an Avatar sitting in our Magic Zone, not only
+    // Avatars on the Avatar Zones.
+    const found = findAvatar(state, effect.targetId) ??
+      state.playerOrder.flatMap(playerId => (state.players[playerId]?.magicZone ?? [])
+        .filter(item => item.instanceId === effect.targetId)
+        .map(item => ({ playerId, avatar: item })))[0];
     if (!found) return null;
     const targeting = preventTargeting(state, plan.actorId, effect.targetId);
     if (targeting.prevented) return targeting.state;
     const movement = moveCardBetweenZones(state, {
       instanceId: effect.targetId, actorId: plan.actorId, destination: 'hell',
-      destinationPlayerId: getOriginalOwnerId(found.avatar), effectMove: true, cause: 'EFFECT'
+      destinationPlayerId: getOriginalOwnerId(found.avatar), effectMove: true, cause: 'EFFECT',
+      ...(plan.sourceCardType ? { preventionContext: { sourceCardType: plan.sourceCardType } } : {})
     });
     if (!movement.ok) return null;
     return movement.state;
@@ -438,6 +472,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!player) return null;
     const cards = effect.instanceIds.map(id => player.hell.find(card => card.instanceId === id));
     if (cards.some(card => !card || card.card.type === 'Life')) return null;
+    if (effect.magicSubtype && cards.some(card => card!.card.subtype !== effect.magicSubtype)) return null;
     let next = state;
     for (const card of cards as CardInstance[]) {
       const toDeck = effect.destination === 'deck_top' || effect.destination === 'deck_bottom';
@@ -542,6 +577,194 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         ? { ...item, isFaceUp: true, isRested: effect.rested ?? false, layerModifiers: [] }
         : item)
     } } };
+  },
+  grant_keyword: ({ state, plan, effect }) => {
+    if (effect.kind !== 'grant_keyword') return null;
+    const applyGrant = (avatar: CardInstance): CardInstance => ({
+      ...avatar,
+      keywordGrants: [...(avatar.keywordGrants ?? []), {
+        keyword: effect.keyword,
+        sourceCardId: `grant:${effect.targetId || effect.playerId}:${state.eventLog.length}`,
+        ...(effect.expiresAtTurnNumberOffset ? { expiresAtTurnNumber: state.turnNumber + effect.expiresAtTurnNumberOffset } : {})
+      }]
+    });
+    if (effect.targetId) {
+      const found = findAvatar(state, effect.targetId);
+      if (!found) return null;
+      const targeting = preventTargeting(state, plan.actorId, effect.targetId);
+      if (targeting.prevented) return targeting.state;
+      const player = state.players[found.playerId];
+      return { ...state, players: { ...state.players, [found.playerId]: {
+        ...player, avatarZone: player.avatarZone.map(avatar => avatar.instanceId === effect.targetId ? applyGrant(avatar) : avatar)
+      } } };
+    }
+    // "all_own_avatars": every Avatar controlled by the granting player.
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    return { ...state, players: { ...state.players, [effect.playerId]: {
+      ...player, avatarZone: player.avatarZone.map(applyGrant)
+    } } };
+  },
+  relocate_avatar_to_magic_zone: ({ state, plan, effect }) => {
+    if (effect.kind !== 'relocate_avatar_to_magic_zone') return null;
+    const found = findAvatar(state, effect.targetId);
+    if (!found) return null;
+    const targeting = preventTargeting(state, plan.actorId, effect.targetId);
+    if (targeting.prevented) return targeting.state;
+    const controller = state.players[effect.controllerId];
+    if (!controller) return null;
+    // Relocation is not destruction: move the Avatar between zones directly so
+    // DESTRUCTION shields are not consumed (Rule Book 3.2 Magic Zone relocation).
+    const withoutAvatar = {
+      ...state,
+      players: { ...state.players, [found.playerId]: {
+        ...state.players[found.playerId],
+        avatarZone: state.players[found.playerId].avatarZone.filter(avatar => avatar.instanceId !== effect.targetId)
+      } }
+    };
+    const targetPlayer = withoutAvatar.players[effect.controllerId];
+    return { ...withoutAvatar, players: { ...withoutAvatar.players, [effect.controllerId]: {
+      ...targetPlayer, magicZone: [...targetPlayer.magicZone, found.avatar]
+    } } };
+  },
+  schedule_delayed_summon: ({ state, effect }) => {
+    if (effect.kind !== 'schedule_delayed_summon' || !effect.targetId) return null;
+    const inMagicZone = state.playerOrder.some(playerId =>
+      state.players[playerId]?.magicZone.some(card => card.instanceId === effect.targetId));
+    if (!inMagicZone) return null;
+    return { ...state, pendingDelayedSummons: [
+      ...(state.pendingDelayedSummons ?? []).filter(entry => entry.instanceId !== effect.targetId),
+      { instanceId: effect.targetId, playerId: effect.playerId, registeredTurnNumber: state.turnNumber }
+    ] };
+  },
+  swap_cost_and_power: ({ state, plan, effect }) => {
+    if (effect.kind !== 'swap_cost_and_power') return null;
+    const found = findAvatar(state, effect.targetId);
+    if (!found) return null;
+    const targeting = preventTargeting(state, plan.actorId, effect.targetId);
+    if (targeting.prevented) return targeting.state;
+    const currentPower = calculateNetPower(found.avatar);
+    const currentCost = calculateEffectiveCost(found.avatar);
+    const player = state.players[found.playerId];
+    const avatarZone = player.avatarZone.map(avatar => avatar.instanceId !== effect.targetId ? avatar : {
+      ...avatar,
+      layerModifiers: [...avatar.layerModifiers, {
+        layer: 4 as const, powerMod: 0, powerSet: currentCost, costSet: currentPower,
+        sourceCardId: `effect-swap-${effect.targetId}-${state.eventLog.length}`,
+        expiresAt: effect.expiresAt
+      }]
+    });
+    return { ...state, players: { ...state.players, [found.playerId]: { ...player, avatarZone } } };
+  },
+  destroy_magic_or_land_card: ({ state, effect }) => {
+    if (effect.kind !== 'destroy_magic_or_land_card') return null;
+    // Deterministic AUTO mode priority ("เลือกปฏิบัติ"): destroy a card in an
+    // opponent's Magic Zone first; only when no opponent Magic Zone card exists
+    // does mode 2 destroy the Land Magic Zone card. All-or-nothing otherwise.
+    for (const playerId of state.playerOrder) {
+      if (playerId === effect.actorId) continue;
+      const card = state.players[playerId]?.magicZone[0];
+      if (!card) continue;
+      const targeting = preventTargeting(state, effect.actorId, card.instanceId);
+      if (targeting.prevented) return targeting.state;
+      const moved = moveCardBetweenZones(state, {
+        instanceId: card.instanceId, actorId: effect.actorId, destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(card), effectMove: true, cause: 'EFFECT'
+      });
+      return moved.ok ? moved.state : null;
+    }
+    const land = state.landMagicZone;
+    if (!land) return null;
+    const targeting = preventTargeting(state, effect.actorId, land.instanceId);
+    if (targeting.prevented) return targeting.state;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: land.instanceId, actorId: effect.actorId, destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(land), effectMove: true, cause: 'EFFECT'
+    });
+    return moved.ok ? moved.state : null;
+  },
+  bounce_avatar_from_magic_zone: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bounce_avatar_from_magic_zone') return null;
+    let target: CardInstance | undefined;
+    if (effect.targetId) {
+      target = state.playerOrder.flatMap(playerId => state.players[playerId].magicZone)
+        .find(card => card.instanceId === effect.targetId && card.card.type === 'Avatar');
+    }
+    if (!target) {
+      // Deterministic AUTO ("คำสั่งเสีย"): the opponent returns the most recently
+      // relocated Avatar from the actor's Magic Zone to its owner's hand.
+      const candidates = state.players[effect.actorId]?.magicZone.filter(card => card.card.type === 'Avatar') ?? [];
+      target = candidates[candidates.length - 1];
+    }
+    if (!target) return null;
+    const targeting = preventTargeting(state, plan.actorId, target.instanceId);
+    if (targeting.prevented) return targeting.state;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: target.instanceId, actorId: plan.actorId, destination: 'hand',
+      destinationPlayerId: getOriginalOwnerId(target), effectMove: true
+    });
+    if (!moved.ok) return null;
+    const ownerId = getOriginalOwnerId(target);
+    const owner = moved.state.players[ownerId];
+    if (!owner) return null;
+    return { ...moved.state, players: { ...moved.state.players, [ownerId]: {
+      ...owner,
+      hand: owner.hand.map(item => item.instanceId === target!.instanceId
+        ? { ...item, isRested: false, layerModifiers: [], attachedInstances: [] }
+        : item)
+    } } };
+  },
+  suppress_ready_after_attack: ({ state, effect }) => {
+    if (effect.kind !== 'suppress_ready_after_attack' || !effect.targetId) return null;
+    for (const playerId of state.playerOrder) {
+      const player = state.players[playerId];
+      if (!player) continue;
+      const avatarZone = player.avatarZone.map(avatar => {
+        if (!avatar.attachedInstances.some(attached => attached.instanceId === effect.targetId)) return avatar;
+        return { ...avatar, readySuppressTurn: state.turnNumber };
+      });
+      if (avatarZone.some((avatar, index) => avatar !== player.avatarZone[index])) {
+        return { ...state, players: { ...state.players, [playerId]: { ...player, avatarZone } } };
+      }
+    }
+    return null;
+  },
+  search_deck_or_hell_to_hand: ({ state, effect }) => {
+    if (effect.kind !== 'search_deck_or_hell_to_hand') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const matches = (card: CardInstance) => card.card.type === effect.cardType &&
+      matchesExpectedName(card.card.name, effect.name, effect.matching);
+    // Deterministic AUTO Deck-or-Hell search: the Deck is searched first; the
+    // first matching card is taken and the Deck is shuffled (Rule Book 3.2
+    // mandatory post-search shuffle). Only when the Deck has no match is Hell
+    // searched; if neither zone has the card the whole effect fails.
+    const deckCandidate = player.deck.find(matches);
+    if (deckCandidate) {
+      const moved = moveCardBetweenZones(state, {
+        instanceId: deckCandidate.instanceId, actorId: effect.playerId, destination: 'hand',
+        destinationPlayerId: getOriginalOwnerId(deckCandidate), effectMove: true
+      });
+      if (!moved.ok) return null;
+      const owner = moved.state.players[getOriginalOwnerId(deckCandidate)];
+      if (!owner) return null;
+      const deck = [...owner.deck];
+      const random = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:deck-or-hell:${deckCandidate.instanceId}`);
+      for (let index = deck.length - 1; index > 0; index -= 1) {
+        const swapIndex = Math.floor(random() * (index + 1));
+        [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
+      }
+      const shuffled = { ...moved.state, players: { ...moved.state.players, [owner.id]: { ...owner, deck } } };
+      return appendGameEvents(shuffled, [{ type: 'DECK_SHUFFLED', playerId: owner.id, cardCount: deck.length,
+        eventId: `${state.id}:${state.gameEvents?.length ?? 0}:deck-or-hell-shuffle:${deckCandidate.instanceId}` }]);
+    }
+    const hellCandidate = player.hell.find(matches);
+    if (!hellCandidate) return null;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: hellCandidate.instanceId, actorId: effect.playerId, destination: 'hand',
+      destinationPlayerId: getOriginalOwnerId(hellCandidate), effectMove: true
+    });
+    return moved.ok ? moved.state : null;
   }
 };
 
@@ -576,6 +799,10 @@ function resolveEffectPlanInTransaction(
             ? !!player && (condition.comparison === 'at_least'
               ? player[condition.zone].length >= condition.value
               : player[condition.zone].length <= condition.value)
+            : condition.kind === 'player_has_construct'
+              ? !!player && player.constructZone.some(construct => condition.matching === 'EXACT_CARD_NAME'
+                ? construct.card.name.trim() === condition.nameIncludes
+                : matchesExpectedName(construct.card.name, condition.nameIncludes, condition.matching ?? 'DELIMITED_WORD_SEQUENCE'))
             : condition.kind === 'player_is_critical'
               ? !!player?.isCritical
               : condition.kind === 'target_exists' && !!findAvatar(state, condition.targetId);
@@ -585,7 +812,11 @@ function resolveEffectPlanInTransaction(
     if (!effect || !Object.hasOwn(defaultHandlers, effect.kind)) return fail(state, 'unsupported effect');
     if ('count' in effect && (!Number.isInteger(effect.count) || effect.count < 0)) return fail(state, 'invalid effect count');
     if ('amount' in effect && !Number.isFinite(effect.amount)) return fail(state, 'invalid effect value');
-    if (('targetId' in effect) && effect.kind !== 'cancel_chain_entry' &&
+    // Dynamic-target kinds resolve their target inside the handler (empty targetId
+    // is the documented deterministic-AUTO selection, not a missing binding).
+    const dynamicTarget = ('targetId' in effect) && !effect.targetId &&
+      (effect.kind === 'bounce_avatar_from_magic_zone' || effect.kind === 'grant_keyword');
+    if (('targetId' in effect) && effect.kind !== 'cancel_chain_entry' && !dynamicTarget && effect.targetId !== '' &&
       !state.playerOrder.some(playerId => Object.values(state.players[playerId]).some(zone => Array.isArray(zone) && zone.some(card => card && typeof card === 'object' && 'instanceId' in card && card.instanceId === effect.targetId)))) return fail(state, 'invalid effect target');
   }
   for (const cost of plannedCosts) {
