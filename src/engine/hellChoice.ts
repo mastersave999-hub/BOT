@@ -32,6 +32,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
   }
   const candidates = player.hell.filter(card => card.card.type === request.cardType &&
     (!request.names?.length || request.names.some(reference => matchesName(card.card.name, reference))) &&
+    (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
     (!request.symbol || card.card.symbol?.includes(request.symbol)) &&
     (request.powerAtMost === undefined || card.card.power <= request.powerAtMost)
   ).map(card => card.instanceId);
@@ -47,6 +48,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     maxSelect: request.count,
     cardType: request.cardType,
     ...(request.names?.length ? { names: request.names } : {}),
+    ...(request.magicSubtype ? { magicSubtype: request.magicSubtype } : {}),
     destination: request.destination,
     ...(request.rested !== undefined ? { rested: request.rested } : {}),
     expectedRevision,
@@ -88,7 +90,9 @@ export function resolveHellChoice(
     const moveOrder = pending.destination === 'deck_top' ? [...selectedInstanceIds].reverse() : selectedInstanceIds;
     for (const instanceId of moveOrder) {
       const card = next.players[pending.playerId].hell.find(item => item.instanceId === instanceId);
-      if (!card || card.card.type !== pending.cardType || (pending.names?.length && !pending.names.some(name => matchesName(card.card.name, name)))) return null;
+      if (!card || card.card.type !== pending.cardType ||
+        (pending.magicSubtype && card.card.subtype !== pending.magicSubtype) ||
+        (pending.names?.length && !pending.names.some(name => matchesName(card.card.name, name)))) return null;
       const toDeck = pending.destination === 'deck_top' || pending.destination === 'deck_bottom';
       const moved = moveCardBetweenZones(next, {
         instanceId,

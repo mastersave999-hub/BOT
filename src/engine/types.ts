@@ -48,6 +48,16 @@ export interface ContinuousPowerEffect {
   targetSymbols?: string[];
   targetNameIncludes?: string;
   targetSelf?: boolean;
+  /** ต่อเนื่อง "ได้รับ <keyword>": grants a combat keyword while the source stays active. */
+  grantKeyword?: string;
+  /** ต่อเนื่อง "นับเป็น Avatar {symbol X} ด้วย": adds an additional effective Symbol. */
+  symbolAdd?: string;
+  /** ต่อเนื่อง "เพิ่ม POWER ตามจำนวน LIFE Card ฝ่ายเรา ที่ถูกหงายอยู่ ใบละ N". */
+  perFaceUpLifePower?: number;
+  /** ต่อเนื่อง "เพิ่ม POWER ตามจำนวน Avatar {symbol X} บน Avatar Zone ใบละ N". */
+  perSymbolCountPower?: { symbol: string; amount: number };
+  /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\"": aura only while that ally is present. */
+  requiresAllyNamed?: string;
 }
 
 export interface PreventionShield {
@@ -63,6 +73,12 @@ export interface PreventionShield {
   expiresAt?: EffectDuration;
   /** Player-directed movement bypasses destruction protection unless explicitly allowed. */
   includePlayerActions?: boolean;
+  /**
+   * Printed condition the destruction must satisfy (e.g. "สว นาโนแมชชีน":
+   * not destroyed in battle by an Avatar with POWER less than 10, and not
+   * destroyed by Magic-card abilities).
+   */
+  condition?: { attackerPowerLessThan?: number; sourceCardType?: 'Magic' };
 }
 
 export interface CardInstance {
@@ -86,16 +102,26 @@ export interface CardInstance {
   registeredActivatedAbilities?: import('./cardTextAdapter').ParsedCardTextClause[];
   registeredContinuousAbilities?: import('./cardTextAdapter').ParsedCardTextClause[];
   cardTextContinuousEffects?: ContinuousPowerEffect[];
+  /** Combat keywords granted by continuous auras (e.g. เสาธง grants ลูกฮึด); recomputed, never printed. */
+  grantedKeywords?: string[];
+  /** Keyword grants from one-shot effects with an optional turn-number expiry. */
+  keywordGrants?: Array<{ keyword: string; sourceCardId: string; expiresAtTurnNumber?: number }>;
+  /** Turn whose End Phase clears the post-attack "จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี" suppression. */
+  readySuppressTurn?: number;
   destroyAtEndPhase?: { playerId: string; turnNumber: number };
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
     powerSet?: number;
     symbolMod?: string;
+    /** "นับเป็น Avatar {symbol X} ด้วย": additional Symbol appended after overrides. */
+    symbolAdd?: string;
     sourceCardId: string;
     /** Layer 4 combat status moves to this layer when the attack/combat ends (Rule Book 3.2 p.16). */
     transferToLayer?: 1 | 2;
     expiresAt?: EffectDuration;
+    /** "กลับหลังหัน !!!": Cost/POWER swap writes the swapped Cost here until expiry. */
+    costSet?: number;
   }[];
 }
 
@@ -343,6 +369,8 @@ export interface PendingHellChoice {
   maxSelect: number;
   cardType: 'Avatar' | 'Construct' | 'Magic';
   names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>;
+  /** Optional Magic subtype filter ("นำ Normal Magic … จากนรก"). */
+  magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
   symbol?: string;
   powerAtMost?: number;
   destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone';
@@ -413,6 +441,12 @@ export interface GameState {
    * restored to the previous controller when the recorded turn ends.
    */
   temporaryControlChanges?: TemporaryControlChange[];
+  /**
+   * "พี่หน่วง" (BT06-024): Avatars relocated into a Magic Zone that must be
+   * summoned to their controller's Avatar Zone at the start of that player's
+   * next Main Phase.
+   */
+  pendingDelayedSummons?: Array<{ instanceId: string; playerId: string; registeredTurnNumber: number }>;
   /**
    * Rule Book 3.2 Game Setup step 3 (p.19): the opening-hand Mulligan gate.
    * Set to the player who may still replace cards; cleared once every player

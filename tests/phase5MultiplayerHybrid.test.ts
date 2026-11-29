@@ -95,10 +95,12 @@ describe('phase 5 card classification', () => {
   });
 
   it('requires manual resolution for timing/event text the engine cannot verify', () => {
-    const timed: Card = { ...catalog[0], mainEffect: 'เมื่อโจมตี : จั่วการ์ด 1 ใบ' };
+    // Registered trigger timings (เมื่อโจมตี, จุติ, …) now resolve through the
+    // trigger engine; an event header the parser cannot map stays manual.
+    const timed: Card = { ...catalog[0], mainEffect: 'เมื่อฝ่ายตรงข้ามอัญเชิญการ์ด : จั่วการ์ด 1 ใบ' };
     const classification = classifyCard(timed);
     expect(classification.status).not.toBe('VERIFIED_WORKING');
-    expect(classification.reason).toContain('timing/event context not verified');
+    expect(classification.reason).toContain('no complete runtime execution path');
   });
 
   it('finds fully verified cards with printed effects in the official catalog', () => {
@@ -109,7 +111,7 @@ describe('phase 5 card classification', () => {
   it('flags decks containing unmodeled cards for Auto-Strict rooms', () => {
     const vanilla: Card = { ...catalog[0], mainEffect: '' };
     expect(deckViolatesAutoStrict([vanilla, vanilla, vanilla])).toBeNull();
-    const timed: Card = { ...catalog[0], mainEffect: 'เมื่อโจมตี : จั่วการ์ด 1 ใบ' };
+    const timed: Card = { ...catalog[0], mainEffect: 'เมื่อฝ่ายตรงข้ามอัญเชิญการ์ด : จั่วการ์ด 1 ใบ' };
     expect(deckViolatesAutoStrict([vanilla, timed])?.printId).toBe(timed.printId);
   });
 });

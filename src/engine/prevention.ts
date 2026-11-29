@@ -98,16 +98,35 @@ export function preventTargeting(state: GameState, actorId: string, targetId: st
   };
 }
 
+/** Context of the destruction attempt, matched against printed shield conditions. */
+export interface DestructionContext {
+  /** Battle destruction: the POWER of the attacking Avatar ("POWER น้อยกว่า 10"). */
+  attackerPower?: number;
+  /** Effect destruction: the card type of the source ability ("ความสามารถของ Magic Card"). */
+  sourceCardType?: string;
+}
+
+function matchesCondition(shield: PreventionShield, context: DestructionContext): boolean {
+  const condition = shield.condition;
+  if (!condition) return true;
+  if (condition.attackerPowerLessThan !== undefined &&
+    (context.attackerPower === undefined || context.attackerPower >= condition.attackerPowerLessThan)) return false;
+  if (condition.sourceCardType !== undefined && context.sourceCardType !== condition.sourceCardType) return false;
+  return true;
+}
+
 export function preventDestruction(
   state: GameState,
   actorId: string,
   targetId: string,
-  cause: 'EFFECT' | 'COMBAT' | 'PLAYER_ACTION' = 'EFFECT'
+  cause: 'EFFECT' | 'COMBAT' | 'PLAYER_ACTION' = 'EFFECT',
+  context: DestructionContext = {}
 ): PreventionResult {
   const found = findTarget(state, targetId);
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
   const shields = [...(found.card.preventionShields ?? [])]
-    .filter(item => item.kind === 'DESTRUCTION' && (item.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && item.usesRemaining !== 0 && matchesCause(item, cause))
+    .filter(item => item.kind === 'DESTRUCTION' && (item.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && item.usesRemaining !== 0 &&
+      matchesCause(item, cause) && matchesCondition(item, context))
     .sort((left, right) => left.id.localeCompare(right.id));
   if (shields.length === 0) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
   let next = state;

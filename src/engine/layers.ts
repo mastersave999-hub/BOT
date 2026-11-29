@@ -11,7 +11,22 @@ export function calculateEffectiveSymbol(avatar: CardInstance): string | null {
   const modifiers = [...avatar.layerModifiers]
     .filter(modifier => modifier.symbolMod !== undefined)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  return modifiers.reduce((symbol, modifier) => modifier.symbolMod ?? symbol, avatar.card.symbol ?? null);
+  const overridden = modifiers.reduce((symbol, modifier) => modifier.symbolMod ?? symbol, avatar.card.symbol ?? null);
+  // "ตั๊กแตนพันธ์ุ X" (BT03-032): "จะนับเป็น Avatar {symbol แมลง} ด้วย" adds an
+  // additional Symbol instead of replacing the printed one.
+  const additions = avatar.layerModifiers
+    .map(modifier => modifier.symbolAdd)
+    .filter((symbol): symbol is string => !!symbol?.trim());
+  if (additions.length === 0) return overridden;
+  return [overridden, ...additions].filter(Boolean).join(' ');
+}
+
+/** Effective Cost of a card instance, applying Cost/POWER swap modifiers ("กลับหลังหัน !!!"). */
+export function calculateEffectiveCost(card: CardInstance): number {
+  const modifiers = [...card.layerModifiers]
+    .filter(modifier => modifier.costSet !== undefined)
+    .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
+  return modifiers.reduce((cost, modifier) => modifier.costSet ?? cost, card.card.cost ?? 0);
 }
 
 export function calculateNetPower(avatar: CardInstance): number {

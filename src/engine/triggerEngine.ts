@@ -1,5 +1,6 @@
 import type { EffectCondition, EffectCost, EffectDefinition } from './effectResolver';
 import { resolveEffectPlan } from './effectResolver';
+import { parseCardText, toTriggerAbility } from './cardTextAdapter';
 import type { GameEvent } from './gameEvents';
 import type { CardInstance, GameState, ReactionTrigger } from './types';
 
@@ -13,6 +14,8 @@ export interface TriggerAbility {
   sourceInstanceId?: string;
   actorRelation?: 'SELF' | 'OPPONENT';
   eventSubject?: 'SOURCE';
+  /** Effects with an empty targetId bind to the event's subject (e.g. the attacking Avatar). */
+  targetFromEvent?: 'EVENT_SUBJECT';
   requiresExactGemPaid?: boolean;
   phase?: import('./types').Phase;
   conditions?: EffectCondition[];
@@ -63,6 +66,22 @@ function eventSubjectId(event: GameEvent): string | undefined {
   return undefined;
 }
 
+/**
+ * Trigger abilities of a field card. Instances may carry explicitly-registered
+ * abilities; otherwise the printed card text is parsed on the fly so freshly
+ * fielded cards trigger without a separate registration step.
+ */
+function triggerAbilitiesOf(source: CardInstance): TriggerAbility[] {
+  if (source.triggerAbilities) return source.triggerAbilities;
+  const parsed = parseCardText(source.card);
+  if (parsed.status !== 'PARSED_READY') return [];
+  return parsed.clauses.flatMap((clause, index) => {
+    const ability = toTriggerAbility(clause, `card-text:${source.instanceId}:${index}`, source.controllerId,
+      { sourceInstanceId: source.instanceId });
+    return ability ? [ability] : [];
+  });
+}
+
 /** Discovers explicitly-declared structured triggers from the immutable event snapshot. */
 export function collectTriggers(state: GameState, event: GameEvent): TriggerMatch[] {
   const actorId = eventActorId(event);
@@ -74,7 +93,7 @@ export function collectTriggers(state: GameState, event: GameEvent): TriggerMatc
       if (destroyed && !sources.some(card => card.instanceId === destroyed.instanceId)) sources.push(destroyed);
     }
   }
-  return sources.flatMap(source => (source.triggerAbilities ?? [])
+  return sources.flatMap(source => triggerAbilitiesOf(source)
     .filter(ability => ability.eventType === event.type && (!ability.sourceInstanceId || ability.sourceInstanceId === source.instanceId))
     .filter(ability => !ability.actorRelation || (actorId !== undefined && (ability.actorRelation === 'SELF'
       ? actorId === source.controllerId : actorId !== source.controllerId)))
@@ -119,12 +138,17 @@ export function dispatchTriggersForEvent(state: GameState, event: GameEvent): Ga
     return !state.triggerUsage?.includes(key) && (state.triggerLoopCounts?.[key] ?? 0) < 64;
   });
   if (!fresh.length) return { ...state, processedTriggerEventIds: [...(state.processedTriggerEventIds ?? []), event.eventId] };
+  const subjectId = eventSubjectId(event);
+  const bindEventSubject = (ability: TriggerAbility): TriggerAbility['effects'] =>
+    ability.targetFromEvent === 'EVENT_SUBJECT' && subjectId
+      ? ability.effects.map(effect => 'targetId' in effect && !effect.targetId ? { ...effect, targetId: subjectId } : effect)
+      : ability.effects;
   const additions = [...fresh].reverse().map(({ match }) => ({
     entryType: 'TRIGGER_ABILITY' as const,
     sourceCardId: match.source.instanceId,
     controllerId: match.controllerId,
     triggerId: `${match.source.instanceId}:${match.ability.id}`,
-    effects: match.ability.effects,
+    effects: bindEventSubject(match.ability),
     ...(match.ability.costs?.length ? { costs: match.ability.costs } : {}),
     ...(match.ability.conditions?.length ? { conditions: match.ability.conditions } : {}),
     cancelled: false,
@@ -199,9 +223,15 @@ export function resolveTriggeredEvent(
     if (!current.players[controllerId] || ability.effects.length === 0) {
       return { ok: false, state, resolved: [], pending: matches, reason: 'Trigger has no valid controller or effects' };
     }
+    const boundEffects = ability.targetFromEvent === 'EVENT_SUBJECT'
+      ? ability.effects.map(effect => {
+          const subject = eventSubjectId(event);
+          return 'targetId' in effect && !effect.targetId && subject ? { ...effect, targetId: subject } : effect;
+        })
+      : ability.effects;
     const result = resolveEffectPlan(current, {
       actorId: controllerId, ...(ability.conditions?.length ? { conditions: ability.conditions } : {}),
-      ...(ability.costs?.length ? { costs: ability.costs } : {}), effects: ability.effects
+      ...(ability.costs?.length ? { costs: ability.costs } : {}), effects: boundEffects
     });
     if (!result.ok) return { ok: false, state, resolved: [], pending: matches, reason: result.reason ?? 'Trigger resolution failed' };
     current = result.state;

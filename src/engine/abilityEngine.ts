@@ -4,6 +4,7 @@ import { resolveEffectPlan, type EffectDefinition } from './effectResolver';
 import { recomputeContinuousEffects, expirePreventionShieldsAt } from './continuousEffects';
 import { calculateEffectiveSymbol } from './layers';
 import { dispatchTriggersForEvent } from './triggerEngine';
+import { parseCardText, toCardTextEffectPlan, parseContinuousPowerEffects, isRegisteredTriggerEvent } from './cardTextAdapter';
 
 type LayerMod = CardInstance['layerModifiers'][number];
 
@@ -44,6 +45,10 @@ export interface AbilityParseResult {
   grantsKeyword?: string;
   summonsFromHell: boolean;
   recoversFromHell: number;
+  recoversFromHellType?: 'Avatar' | 'Construct' | 'Magic';
+  recoversFromHellSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
+  flipLifeDown: number;
+  destroysMagicOrLandCard: boolean;
   discardsCostCount: number;
 }
 
@@ -86,12 +91,15 @@ export function parseCardAbility(card: Card): AbilityParseResult {
     eff.includes('ทำลาย Avatar ทุกใบบนสนามฝ่ายตรงข้าม') ||
     eff.includes('ทำลาย Avatar ฝ่ายตรงข้ามทุกใบ');
 
+  // "ส่ง Avatar ที่ประกาศโจมตีลงนรก" (เจ้ากล้าดียังไง): sending the attacker to
+  // Hell is a destruction; the resolver's destroy_avatar handler performs it.
   const destroysTarget =
     !destroysAllOpponentAvatars &&
-    (eff.includes('ทำลาย Avatar') || eff.includes('ทำลายตัวนั้น'));
+    (eff.includes('ทำลาย Avatar') || eff.includes('ทำลายตัวนั้น') || /ส่ง\s*Avatar[^:]*ลงนรก/.test(eff));
 
   // Parse bounce to hand
-  const bouncesTarget = eff.includes('กลับขึ้นมือ') || eff.includes('นำขึ้นมือ');
+  const bouncesTarget = eff.includes('กลับขึ้นมือ') || eff.includes('นำขึ้นมือ') ||
+    /นำการ์ดใบนั้นขึ้นมือ/.test(eff);
 
   // Parse granted keyword (e.g. Modification Magic granting เตะไข่ or ลูกฮึด)
   let grantsKeyword: string | undefined;
@@ -105,10 +113,31 @@ export function parseCardAbility(card: Card): AbilityParseResult {
   // Hell interactions
   const summonsFromHell = eff.includes('นรก') && eff.includes('อัญเชิญ');
   let recoversFromHell = 0;
-  if (eff.includes('นรก') && (eff.includes('กลับเข้า Deck') || eff.includes('นำขึ้นมือ'))) {
-    const recMatch = eff.match(/(\d+)\s*ใบ\s*จากนรก/);
-    recoversFromHell = recMatch ? parseInt(recMatch[1], 10) : 1;
+  let recoversFromHellType: 'Avatar' | 'Construct' | 'Magic' | undefined;
+  let recoversFromHellSubtype: 'Normal' | 'Modification' | 'React' | 'Land' | undefined;
+  if (eff.includes('นรก') && (eff.includes('กลับเข้า Deck') || eff.includes('นำขึ้นมือ') || /ขึ้นมือ/.test(eff))) {
+    // "นำ Normal Magic 1 ใบ จาก นรกฝ่ายเราขึ้นมือ": the card type (and optional
+    // Magic subtype) precedes the count; "จาก นรก" may contain a space.
+    const recMatch = eff.match(/นำ\s*(?:(Normal|Modification|React|Land)\s+)?(Avatar|Construct|Magic)[^0-9]{0,30}?(\d+)\s*ใบ\s*จาก\s*นรก/);
+    if (recMatch) {
+      recoversFromHell = parseInt(recMatch[3], 10);
+      recoversFromHellType = recMatch[2] as 'Avatar' | 'Construct' | 'Magic';
+      recoversFromHellSubtype = recMatch[1] as 'Normal' | 'Modification' | 'React' | 'Land' | undefined;
+    } else if (/(\d+)\s*ใบ\s*จาก\s*นรก/.test(eff)) {
+      recoversFromHell = parseInt(eff.match(/(\d+)\s*ใบ\s*จาก\s*นรก/)![1], 10);
+    } else if (eff.includes('นำขึ้นมือ') || eff.includes('กลับเข้า Deck')) {
+      recoversFromHell = 1;
+    }
   }
+
+  // "สุ่มคว่ำ LIFE Card ของฝ่ายเราได้ 1 ใบ" (ไอ นีด เมดิก): random face-down flip.
+  let flipLifeDown = 0;
+  const flipDownMatch = eff.match(/คว่ำ\s*LIFE Card[^0-9]{0,20}?(\d+)\s*ใบ/);
+  if (flipDownMatch) flipLifeDown = parseInt(flipDownMatch[1], 10);
+
+  // "ไต้ฝุ่น" (BT09-057): destroy a card in an opponent's Magic Zone or the
+  // Land Magic Zone (deterministic mode priority in the resolver).
+  const destroysMagicOrLandCard = /ทำลาย\s*การ์ด\s*\d+\s*ใบ\s*(?:ที่อยู่บน Magic Zone|บน Land Magic Zone)/.test(eff);
 
   // Discard cost requirement inside effect (e.g., "ทิ้ง Avatar ... 1 ใบ")
   let discardsCostCount = 0;
@@ -155,6 +184,10 @@ export function parseCardAbility(card: Card): AbilityParseResult {
     grantsKeyword,
     summonsFromHell,
     recoversFromHell,
+    ...(recoversFromHellType ? { recoversFromHellType } : {}),
+    ...(recoversFromHellSubtype ? { recoversFromHellSubtype } : {}),
+    flipLifeDown,
+    destroysMagicOrLandCard,
     discardsCostCount
   };
 }
@@ -167,6 +200,10 @@ export function avatarHasKeyword(avatar: CardInstance, keyword: string): boolean
   if (avatar.attachedInstances?.some(att => (att.card.mainEffect || '').includes(keyword))) {
     return true;
   }
+  // Keywords granted by continuous auras (เสาธง's ลูกฮึด, ผู้เจริญ นาย's สามัคคี)
+  // or one-shot grants (ยานรายการ's โล่มนุษย์, ภาคีสะพานเหล็ก's summon-cost grant).
+  if (avatar.grantedKeywords?.includes(keyword)) return true;
+  if (avatar.keywordGrants?.some(grant => grant.keyword === keyword)) return true;
   return false;
 }
 
@@ -273,6 +310,36 @@ export function recomputeContinuousAuras(state: GameState): GameState {
   });
 }
 
+/** Thai resolution log for a typed card-text effect definition. */
+function describeCardTextEffect(source: Card, effect: EffectDefinition): string {
+  switch (effect.kind) {
+    case 'draw': return `${source.name}: จั่วการ์ด ${effect.count} ใบ`;
+    case 'modify_power': return `${source.name}: ปรับ POWER ${effect.amount >= 0 ? '+' : ''}${effect.amount}`;
+    case 'set_power': return `${source.name}: กำหนด POWER เป็น ${effect.value}`;
+    case 'destroy_avatar': return `${source.name}: ทำลาย Avatar เป้าหมายลงนรก`;
+    case 'bounce_avatar': return `${source.name}: นำ Avatar เป้าหมายกลับขึ้นมือ`;
+    case 'banish_avatar': return `${source.name}: เนรเทศ Avatar เป้าหมาย`;
+    case 'destroy_opponent_avatars': return `${source.name}: ทำลาย Avatar ฝ่ายตรงข้ามทั้งหมด`;
+    case 'recover_from_hell': return `${source.name}: นำการ์ดจากนรกกลับ${effect.destination === 'hand' ? 'ขึ้นมือ' : 'เข้า Deck'}`;
+    case 'summon_from_hell': return `${source.name}: อัญเชิญ Avatar จากนรก`;
+    case 'flip_life': return `${source.name}: ${effect.face === 'up' ? 'หงาย' : 'คว่ำ'} LIFE Card ${effect.count} ใบ`;
+    case 'grant_keyword': return `${source.name}: ให้ ${effect.keyword} แก่ Avatar เป้าหมาย`;
+    case 'relocate_avatar_to_magic_zone': return `${source.name}: นำ Avatar เข้าสู่ Magic Zone`;
+    case 'schedule_delayed_summon': return `${source.name}: กำหนดอัญเชิญใน Main Phase ถัดไป`;
+    case 'swap_cost_and_power': return `${source.name}: สลับ Cost และ POWER จนจบการต่อสู้`;
+    case 'destroy_magic_or_land_card': return `${source.name}: ทำลายการ์ดบน Magic Zone หรือ Land Magic Zone`;
+    case 'bounce_avatar_from_magic_zone': return `${source.name}: นำ Avatar ใน Magic Zone กลับขึ้นมือเจ้าของ`;
+    case 'suppress_ready_after_attack': return `${source.name}: หลังโจมตีจะไม่เปลี่ยนเป็นสภาพตื่นจนจบ End Phase ถัดไป`;
+    case 'search_deck_or_hell_to_hand': return `${source.name}: ค้นหาการ์ดจาก Deck หรือนรกขึ้นมือ`;
+    case 'search_to_hand': return `${source.name}: ค้นหาการ์ดจาก Deck ขึ้นมือ`;
+    case 'schedule_avatar_destruction': return `${source.name}: กำหนดทำลายในตอน End Phase`;
+    case 'change_symbol': return `${source.name}: เปลี่ยน Symbol ของ Avatar เป้าหมาย`;
+    case 'change_avatar_control_temporary': return `${source.name}: เปลี่ยนการควบคุม Avatar จนจบเทิร์น`;
+    case 'cancel_pending_magic': return `${source.name}: ยกเลิกผลของ Magic Card`;
+    default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
+  }
+}
+
 /**
  * Executes a card's triggered ability (e.g. จุติ, Magic Normal/React, คำสั่งเสีย, Life flip)
  * against the game state and an optional target Avatar instanceId.
@@ -323,6 +390,26 @@ export function executeCardAbility(
   // explicit choices/payment state for these mechanics, refuse the whole effect
   // instead of applying only the regex-recognized fragment.
   const unsupportedReason = getUnsupportedEffectReason(sourceCard.card);
+  // Fully-parsed card text resolves through the typed card-text plan first
+  // (all-or-nothing, exact costs/conditions); the legacy flag path below stays
+  // as the fallback for cards whose text the adapter does not fully parse.
+  const textParsed = parseCardText(sourceCard.card);
+  // The legacy ON_ATTACK path applies the self-buff as a Layer 4 combat modifier;
+  // keep it whenever the printed text is the plain attack POWER buff.
+  const legacyOnAttackBuff = triggerType === 'ON_ATTACK' && parsed.powerMod !== 0;
+  if (textParsed.status === 'PARSED_READY' && !legacyOnAttackBuff) {
+    const textPlan = toCardTextEffectPlan(textParsed, actorId,
+      targetAvatarId ? [{ targetInstanceIds: [targetAvatarId] }] : [], state, sourceCard.instanceId);
+    if (textPlan) {
+      const textResolved = resolveEffectPlan(state, textPlan);
+      if (textResolved.ok) {
+        const recomputed = recomputeContinuousAuras(textResolved.state);
+        const lastEvent = recomputed.gameEvents?.at(-1)?.event;
+        const resolvedState = lastEvent ? dispatchTriggersForEvent(recomputed, lastEvent) : recomputed;
+        return { state: resolvedState, logs: textPlan.effects.map(effect => describeCardTextEffect(sourceCard.card, effect)) };
+      }
+    }
+  }
   if (unsupportedReason) {
     logs.push(`${sourceCard.card.name}: ยังไม่รองรับ${unsupportedReason} จึงไม่ทำผลใด ๆ`);
     return { state, logs };
@@ -330,7 +417,8 @@ export function executeCardAbility(
 
   const hasResolvedOperation = parsed.drawCount > 0 || parsed.powerMod !== 0 || parsed.resetsPower ||
     parsed.destroysTarget || parsed.destroysAllOpponentAvatars || parsed.bouncesTarget ||
-    parsed.summonsFromHell || parsed.recoversFromHell > 0 ||
+    parsed.summonsFromHell || parsed.recoversFromHell > 0 || parsed.flipLifeDown > 0 ||
+    parsed.destroysMagicOrLandCard ||
     (triggerType === 'MAGIC_CAST' && /ยกเลิกการใช้\s*Magic Card/.test(sourceCard.card.mainEffect || ''));
   if (!hasResolvedOperation) {
     logs.push(`${sourceCard.card.name}: ยังไม่มีตัวจัดการผลของความสามารถนี้ จึงไม่ทำผลใด ๆ`);
@@ -367,7 +455,15 @@ export function executeCardAbility(
   else if (targetAvatarId && parsed.powerMod !== 0) addEffect('POWER', { kind: 'modify_power', targetId: targetAvatarId, amount: parsed.powerMod });
   if (parsed.recoversFromHell > 0) {
     const destination = /นรก.{0,80}นำขึ้นมือ|นำขึ้นมือ.{0,80}นรก/.test(effectText) ? 'hand' : 'deck_bottom';
-    addEffect('นรก', { kind: 'recover_from_hell', playerId: actorId, count: parsed.recoversFromHell, instanceIds: [], destination });
+    addEffect('นรก', { kind: 'recover_from_hell', playerId: actorId, count: parsed.recoversFromHell, instanceIds: [], destination,
+      ...(parsed.recoversFromHellType ? { cardType: parsed.recoversFromHellType } : {}),
+      ...(parsed.recoversFromHellSubtype ? { magicSubtype: parsed.recoversFromHellSubtype } : {}) });
+  }
+  if (parsed.flipLifeDown > 0) {
+    addEffect('คว่ำ', { kind: 'flip_life', playerId: actorId, face: 'down', count: parsed.flipLifeDown, random: true });
+  }
+  if (parsed.destroysMagicOrLandCard) {
+    addEffect('ทำลาย', { kind: 'destroy_magic_or_land_card', actorId });
   }
   if (parsed.summonsFromHell) {
     const candidates = actor.hell.filter(card => card.card.type === 'Avatar');
@@ -466,6 +562,58 @@ export function clearEndOfTurnModifiers(state: GameState): GameState {
  * printed effect. A card may only be classified VERIFIED_WORKING (AUTO) when this
  * returns no blockers — otherwise players would be cheated out of the effect.
  */
+/**
+ * Clause coverage shared by the hybrid classification and the runtime blocker
+ * audit: every parsed clause must map to a runtime execution path — printed
+ * effects (typed plan), combat keywords (combat engine), continuous auras
+ * (recomputeContinuousAuras), timed clauses (trigger engine or the activated
+ * ability pipeline), or a whitelisted inherent rule with a registered hook.
+ */
+function textParsedHasCompleteExecution(card: Card): boolean {
+  const parsed = parseCardText(card);
+  return parsed.status === 'PARSED_READY' && hasCompleteCardTextExecution(parsed);
+}
+
+export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCardText>): boolean {
+  // The cast/trigger pipeline supplies at most one player-chosen Avatar target
+  // and no cost bindings; activated abilities receive their own cost and target
+  // bindings through the ability-activation flow instead.
+  const bindableTargets = parsed.clauses
+    .filter(clause => clause.timing.mode !== 'ACTIVATED')
+    .flatMap(clause => clause.effects)
+    .filter(effect => effect.kind === 'bounce_from_magic_zone' ||
+      (effect.kind !== 'schedule_avatar_destruction' && 'target' in effect && effect.target === 'selected_avatar')).length;
+  return bindableTargets <= 1 && parsed.clauses.every(clause => {
+    if (clause.unresolved.length > 0) return false;
+    if (clause.cost && clause.timing.mode !== 'ACTIVATED') return false;
+    // A plain Deck search needs a player deck choice the cast/trigger pipeline
+    // does not supply (unlike the deterministic Deck-or-Hell search and the
+    // Scout/Hell choice flows, which pause for an authorized choice).
+    if (clause.timing.mode !== 'ACTIVATED' && clause.effects.some(effect =>
+      effect.kind === 'search_deck_to_hand')) return false;
+    if (clause.effects.length > 0) return true;
+    if (clause.recognizedInherentRule || clause.equipRestriction || clause.attachedEndPhaseReady ||
+      clause.attachedPowerModifier !== undefined) return true;
+    if (parseContinuousPowerEffects(clause.source).length > 0) return true;
+    if (clause.keywordSpecs.length > 0 && clause.keywordSpecs.every(spec => spec.kind === 'COMBAT_KEYWORD')) return true;
+    return false;
+  }) && parsed.clauses.every(clause => {
+    // Timed clauses must map to a dispatch path the engine implements: a known
+    // trigger event, an activated/automatic ability with printed effects, or a
+    // registered inherent hook. TRIGGER keyword specs without an event fire only
+    // through the legacy จุติ/คำสั่งเสีย/พอดี dispatch in executeCardAbility.
+    if (clause.timing.event && !isRegisteredTriggerEvent(clause.timing.event)) return false;
+    if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
+      clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
+    if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule) ||
+      (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
+    if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
+      !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&
+      !clause.keywordSpecs.some(spec => ['TRIGGER', 'CONTINUOUS', 'ONCE_PER_TURN', 'ACTIVATED'].includes(spec.kind))) return false;
+    return true;
+  });
+}
+
 export function getRuntimeExecutionBlockers(card: Card): string[] {
   const text = card.mainEffect ?? '';
   if (!text.trim()) return [];
@@ -474,8 +622,15 @@ export function getRuntimeExecutionBlockers(card: Card): string[] {
     if (getRegisteredLandMagicHook(card)) return [];
     // Continuous POWER auras from Land Magic are applied by recomputeContinuousAuras.
     if (parseCardAbility(card).powerMod !== 0) return [];
+    if (textParsedHasCompleteExecution(card)) return [];
     return ['Land Magic continuous aura has no registered runtime hook'];
   }
+
+  // Fully-parsed card text resolves through the typed card-text pipeline
+  // (executeCardAbility adapter-first plan, trigger engine, continuous auras,
+  // and the activated-ability registration); incomplete parses keep the
+  // legacy per-subtype audits below.
+  if (textParsedHasCompleteExecution(card)) return [];
 
   if (card.type === 'Magic' && (card.subtype === 'Normal' || card.subtype === 'React')) {
     const blockers: string[] = [];
@@ -515,7 +670,8 @@ export function getRuntimeExecutionBlockers(card: Card): string[] {
     return ['Modification equip has no runtime handler for its printed effect'];
   }
 
-  // Non-Magic cards resolve automatically only when they are vanilla (textless);
-  // any printed effect needs a verified trigger path the engine does not model here.
+  // Cards whose text the adapter cannot fully parse resolve automatically only
+  // through the legacy handlers audited above; anything else stays manual so the
+  // player is never cheated out of a printed effect.
   return ['printed effect has no verified runtime execution path'];
 }
