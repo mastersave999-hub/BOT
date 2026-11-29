@@ -34,32 +34,120 @@ export function canDeclareAttack(state: GameState, attackerId: string, target: A
   return defenders.length === 0 || avatarHasKeyword(found.avatar, 'เตะไข่');
 }
 
-/** Rest the attacker, snapshot its Layer 0–2 POWER, and emit the typed declaration event. */
-export function declareCombatAttack(state: GameState, attackerId: string, target: AttackTarget): GameState | null {
-  if (state.battleContext || !canDeclareAttack(state, attackerId, target)) return null;
-  const found = findAvatar(state, attackerId)!;
+/**
+ * Pure target-legality check for an already-declared (PENDING) attack. Returns a
+ * Thai player-facing reason when the target is illegal, or null when the engine
+ * accepts it. The UI renders/uses only this verdict — never its own flags.
+ * Deliberately does NOT restrict โล่มนุษย์ targeting: the Human Shield is a
+ * resolution-time redirect (applyHumanShieldRedirect inside resolveDeclaredBattle),
+ * so any enemy Avatar is a legal target and the shield then takes the hit.
+ */
+export function validateAttackTarget(state: GameState, attackerId: string, target: AttackTarget): string | null {
+  const found = findAvatar(state, attackerId);
+  if (!found) return 'Avatar ผู้โจมตีไม่อยู่บนสนาม';
+  if (found.playerId !== state.playerOrder[state.currentTurnPlayerIndex]) return 'ไม่ใช่เทิร์นของคุณ';
+  if (!state.players[target.playerId]) return 'เป้าหมายไม่อยู่ในเกม';
+  if (target.playerId === found.playerId) return 'ห้ามโจมตี Avatar ฝ่ายเรา';
+  if (target.type === 'AVATAR') {
+    return state.players[target.playerId]?.avatarZone.some(card => card.instanceId === target.instanceId)
+      ? null
+      : 'เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง';
+  }
+  if (target.type === 'CONSTRUCT') {
+    return state.players[target.playerId]?.constructZone.some(card => card.instanceId === target.instanceId)
+      ? null
+      : 'เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง';
+  }
+  const defenders = state.players[target.playerId]?.avatarZone ?? [];
+  return defenders.length === 0 || avatarHasKeyword(found.avatar, 'เตะไข่')
+    ? null
+    : 'ไม่สามารถโจมตี LIFE ได้โดยตรงหากฝ่ายตรงข้ามยังมี Avatar (เว้นแต่มี "เตะไข่")';
+}
+
+/**
+ * UX mirror of the resolution-time โล่มนุษย์ (Human Shield) redirect: returns the
+ * warning to show when the chosen Avatar target would be redirected to a ready
+ * shield, or null when no redirect would occur. Purely informational — the engine
+ * itself enforces the redirect inside resolveDeclaredBattle.
+ */
+export function describeShieldRedirect(state: GameState, attackerId: string, target: AttackTarget): string | null {
+  if (target.type !== 'AVATAR') return null;
+  const found = findAvatar(state, attackerId);
+  const defender = state.players[target.playerId]?.avatarZone.find(card => card.instanceId === target.instanceId);
+  if (!found || !defender) return null;
+  const readyShields = (state.players[target.playerId]?.avatarZone ?? [])
+    .filter(avatar => !avatar.isRested && avatar.instanceId !== target.instanceId && avatarHasKeyword(avatar, 'โล่มนุษย์'));
+  const canBypassShield = avatarHasKeyword(found.avatar, 'แทงหลัง') || avatarHasKeyword(found.avatar, 'เตะไข่');
+  if (readyShields.length > 0 && !avatarHasKeyword(defender, 'โล่มนุษย์') && !canBypassShield) {
+    return `⚠️ ฝ่ายตรงข้ามมี "${readyShields[0].card.name}" (โล่มนุษย์) ต้องโจมตีตัวโล่มนุษย์ก่อน!`;
+  }
+  return null;
+}
+
+/**
+ * Rule Book 3.2 p.22 ขั้นที่ 1–2: rest the attacker, snapshot its Layer 0–2 POWER,
+ * and emit the typed declaration event. Without a target the declaration stays
+ * 'PENDING' and the target is confirmed separately through `confirmAttackTarget`,
+ * so the UI can keep card selection, attack declaration and target selection
+ * strictly apart. Passing a target composes declaration + confirmation in one
+ * atomic action (the legacy `declareCombatAttack` behavior).
+ */
+export function declareAttack(state: GameState, attackerId: string, target?: AttackTarget): GameState | null {
+  if (state.battleContext) return null;
+  const found = findAvatar(state, attackerId);
+  if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex]) return null;
+  if (target && validateAttackTarget(state, attackerId, target)) return null;
   const player = state.players[found.playerId];
   const avatarZone = player.avatarZone.map(avatar => avatar.instanceId === attackerId
     // The suppression must block our NEXT wake (our next turn's Draw Phase),
     // so it is stamped with that turn number, not the attack turn.
     ? { ...avatar, isRested: true, ...applyAttackReadySuppress(avatar, state.turnNumber + state.playerOrder.length) } : avatar);
-  const targetType = target.type;
-  const targetId = target.type === 'LIFE' ? `${target.playerId}:LIFE` : target.instanceId;
+  const targetId = target
+    ? target.type === 'LIFE' ? `${target.playerId}:LIFE` : target.instanceId
+    : `${attackerId}:PENDING`;
   const next: GameState = {
     ...state,
     players: { ...state.players, [player.id]: { ...player, avatarZone } },
     battleContext: {
       attackerInstanceId: attackerId,
-      targetType,
-      targetPlayerId: target.playerId,
-      ...(target.type !== 'LIFE' ? { targetInstanceId: target.instanceId } : {}),
+      ...(target
+        ? {
+            targetType: target.type,
+            targetPlayerId: target.playerId,
+            ...(target.type !== 'LIFE' ? { targetInstanceId: target.instanceId } : {}),
+            isDirectEggKick: target.type === 'LIFE' && (state.players[target.playerId].avatarZone.length > 0)
+          }
+        : { targetType: 'PENDING' as const, isDirectEggKick: false }),
       step: 1,
       snapshotPower: calculateSnapshotPower(found.avatar),
-      unityHelpers: [],
-      isDirectEggKick: target.type === 'LIFE' && (state.players[target.playerId].avatarZone.length > 0)
+      unityHelpers: []
     }
   };
   return appendGameEvents(next, [{ type: 'ATTACK_DECLARED', attackerId, targetId, playerId: found.playerId, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:ATTACK_DECLARED:${attackerId}:${targetId}` }]);
+}
+
+/** Fills the confirmed target into a PENDING declaration after `validateAttackTarget` passes. */
+export function confirmAttackTarget(state: GameState, target: AttackTarget): { ok: true; state: GameState } | { ok: false; reason: string } {
+  const context = state.battleContext;
+  if (!context || context.targetType !== 'PENDING') return { ok: false, reason: 'ยังไม่มีการประกาศโจมตีที่รอเป้าหมาย' };
+  const reason = validateAttackTarget(state, context.attackerInstanceId, target);
+  if (reason) return { ok: false, reason };
+  const next: GameState = {
+    ...state,
+    battleContext: {
+      ...context,
+      targetType: target.type,
+      targetPlayerId: target.playerId,
+      ...(target.type !== 'LIFE' ? { targetInstanceId: target.instanceId } : { targetInstanceId: undefined }),
+      isDirectEggKick: target.type === 'LIFE' && (state.players[target.playerId].avatarZone.length > 0)
+    }
+  };
+  return { ok: true, state: next };
+}
+
+/** Rest the attacker, snapshot its Layer 0–2 POWER, and emit the typed declaration event. */
+export function declareCombatAttack(state: GameState, attackerId: string, target: AttackTarget): GameState | null {
+  return declareAttack(state, attackerId, target);
 }
 
 /** Human Shield redirects a declared attack only when the shield Avatar is ready. */
@@ -195,11 +283,19 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   if (!context || state.reactionWindow) return { ok: false, state, events: [], reason: 'A declared battle without an open Reaction Window is required' };
   const attackerMatch = findAvatar(state, context.attackerInstanceId);
   const attacker = attackerMatch?.avatar;
-  if (!attacker || attacker.card.type !== 'Avatar') return { ok: false, state, events: [], reason: 'The attacking Avatar is no longer on the field' };
+  if (!attacker || attacker.card.type !== 'Avatar') {
+    // The attacker left the field during its own declaration window (e.g. a React
+    // Magic destroyed it): the declared battle ends immediately and its cleanup
+    // still runs, so no battleContext or END_OF_BATTLE modifier dangles.
+    const closed = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(state)), 'END_OF_BATTLE');
+    const { battleContext: _battleContext, ...closedState } = closed;
+    return { ok: true, state: closedState, events: ['The attacking Avatar left the field; the declared attack ended.'] };
+  }
+  if (context.targetType === 'PENDING') return { ok: false, state, events: [], reason: 'The declared attack still needs a confirmed target' };
   const attackerPlayerId = attacker.controllerId;
   const target: AttackTarget = context.targetType === 'LIFE'
-    ? { type: 'LIFE', playerId: context.targetPlayerId }
-    : { type: context.targetType, playerId: context.targetPlayerId, instanceId: context.targetInstanceId ?? '' };
+    ? { type: 'LIFE', playerId: context.targetPlayerId! }
+    : { type: context.targetType, playerId: context.targetPlayerId!, instanceId: context.targetInstanceId ?? '' };
   const redirected = applyHumanShieldRedirect(state, target);
   const targetPlayerId = redirected.target.playerId;
   let next: GameState = {

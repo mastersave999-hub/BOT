@@ -423,8 +423,9 @@ export interface GameState {
   openingRolls?: Record<string, number>;
   battleContext?: {
     attackerInstanceId: string;
-    targetType: 'AVATAR' | 'CONSTRUCT' | 'LIFE';
-    targetPlayerId: string;
+    /** 'PENDING' = declared (rested + snapshot taken) but the target is not confirmed yet. */
+    targetType: 'AVATAR' | 'CONSTRUCT' | 'LIFE' | 'PENDING';
+    targetPlayerId?: string;
     targetInstanceId?: string;
     step: 1 | 2 | 3 | 4 | 5;
     snapshotPower: number;
