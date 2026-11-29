@@ -2452,16 +2452,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
           {/* Center Col: Magic Zone (top) + Avatar Zone (bottom, facing center) (8 cols) */}
           <div className="col-span-8 flex flex-col gap-1.5">
-            {/* Opponent Magic Zone — tap to inspect the face-up Magic cards */}
-            <button
-              type="button"
-              onClick={() => setShowMagicModalPlayerId(boardPlayerId)}
-              aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
-              className="bot-zone flex min-h-[26px] cursor-pointer items-center justify-between rounded-lg px-2 py-1 text-[10px] transition hover:border-violet-400"
-            >
-              <span className="font-black tracking-wider text-violet-300">MAGIC</span>
-              <span className="font-mono text-[10px] text-slate-200">{boardPlayer.magicZone.length}</span>
-            </button>
+            {/* Opponent Magic Zone — face-up Magic is public info (Rule Book 3.2), so the chips render inline;
+                tap the header to inspect the full zone modal */}
+            <div className="bot-zone flex min-h-[26px] flex-col justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] transition hover:border-violet-400">
+              <button
+                type="button"
+                onClick={() => setShowMagicModalPlayerId(boardPlayerId)}
+                aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
+                className="flex cursor-pointer items-center justify-between"
+              >
+                <span className="font-black tracking-wider text-violet-300">MAGIC</span>
+                <span className="font-mono text-[10px] text-slate-200">{boardPlayer.magicZone.length}</span>
+              </button>
+              {boardPlayer.magicZone.length > 0 && (
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {boardPlayer.magicZone.map(m => (
+                    <MagicChip key={m.instanceId} card={m.card} small onClick={() => setInspectedCard(m)} />
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Opponent Construct Zone — tap to inspect (max 3, no duplicate names) */}
             <button
