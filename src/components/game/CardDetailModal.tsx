@@ -3,6 +3,7 @@
 import React from 'react';
 import { CardInstance } from '../../engine/types';
 import { ClassificationBadge, OrnamentDivider, getCardClassification } from './botTheme';
+import { peekRuntimeCompileStatus } from '../../engine/ai/runtimeFallback';
 import { X, Sparkles } from 'lucide-react';
 
 interface CardDetailModalProps {
@@ -24,6 +25,8 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ cardInstance, 
   const { card } = cardInstance;
   const classification = getCardClassification(card);
   const isAuto = classification.status === 'VERIFIED_WORKING';
+  // Phase 9.5: synchronous peek at the versioned hybrid cache (never fetches).
+  const aiCompile = peekRuntimeCompileStatus(card);
 
   return (
     <div
@@ -139,6 +142,14 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ cardInstance, 
                 ? 'การ์ดนี้ถูกแก้ผลครบถ้วนโดยอัตโนมัติ 100% ตาม Rule Book 3.2'
                 : `ต้องใช้ช่องทางจัดการด้วยมือ (Manual Fallback) เมื่อเล่น: ${classification.reason ?? 'ยังไม่รองรับ'}`}
             </p>
+            {!isAuto && aiCompile.status !== 'NOT_COMPILED' && (
+              <p className="mt-1 text-[10px] text-sky-300">
+                AI Compile: <b>{aiCompile.status}</b>
+                {aiCompile.status === 'NEEDS_MANUAL' && aiCompile.failureReasons?.length
+                  ? ` — ${aiCompile.failureReasons.join(', ')}`
+                  : ''}
+              </p>
+            )}
             {onManualOverride && (
               <button
                 type="button"
