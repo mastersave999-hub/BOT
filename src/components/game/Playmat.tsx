@@ -332,12 +332,16 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
   );
 };
 
-/** Magic card lying in a zone: art thumbnail + name, so played Magic is recognisable at a glance. */
-const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; small?: boolean }> = ({ card, onClick, small = false }) => (
+/** Magic or Construct card lying in a zone: art thumbnail + name, so played cards are recognisable at a glance. */
+const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; small?: boolean; tone?: 'magic' | 'construct' }> = ({ card, onClick, small = false, tone = 'magic' }) => (
   <button
     type="button"
     onClick={onClick}
-    className={`flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-950/80 pl-0.5 pr-2 transition hover:border-indigo-300 ${small ? 'py-0.5' : 'py-0.5'}`}
+    className={`flex shrink-0 items-center gap-1.5 rounded-lg border pl-0.5 pr-2 transition ${small ? 'py-0.5' : 'py-0.5'} ${
+      tone === 'construct'
+        ? 'border-emerald-500/40 bg-emerald-950/80 hover:border-emerald-300'
+        : 'border-indigo-500/40 bg-indigo-950/80 hover:border-indigo-300'
+    }`}
   >
     <img
       src={card.imageUrl}
@@ -349,8 +353,8 @@ const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; sma
       onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
     />
     <span className="flex min-w-0 flex-col items-start leading-tight">
-      <span className={`max-w-[7rem] truncate font-semibold text-indigo-100 ${small ? 'text-[9px]' : 'text-[10px]'}`}>{card.name}</span>
-      <span className="text-[8px] font-medium text-indigo-300/80">{card.subtype}</span>
+      <span className={`max-w-[7rem] truncate font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${tone === 'construct' ? 'text-emerald-100' : 'text-indigo-100'}`}>{card.name}</span>
+      <span className={`text-[8px] font-medium ${tone === 'construct' ? 'text-emerald-300/80' : 'text-indigo-300/80'}`}>{card.subtype}</span>
     </span>
   </button>
 );
@@ -435,7 +439,9 @@ const OpponentSummaryPod: React.FC<{
   onToggle: () => void;
   onInspectHell: () => void;
   onInspectVoid: () => void;
-}> = ({ pod, onToggle, onInspectHell, onInspectVoid }) => {
+  onInspectMagic: () => void;
+  onInspectConstruct: () => void;
+}> = ({ pod, onToggle, onInspectHell, onInspectVoid, onInspectMagic, onInspectConstruct }) => {
   const subtitle = pod.isEliminated
     ? pod.eliminationReason ?? 'ออกจากการประลอง'
     : pod.isTargetable
@@ -496,7 +502,23 @@ const OpponentSummaryPod: React.FC<{
           {formatEliminatedBadge(pod.eliminationRound)}
         </span>
       ) : (
-        <span className="flex shrink-0 flex-col gap-0.5">
+        <span className="grid shrink-0 grid-cols-2 gap-0.5">
+          <button
+            type="button"
+            onClick={onInspectMagic}
+            aria-label={`ดูการ์ดใน Magic Zone ของ ${pod.name}`}
+            className="rounded border border-violet-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-violet-300 transition hover:border-violet-400"
+          >
+            MAGIC {pod.magicCount}
+          </button>
+          <button
+            type="button"
+            onClick={onInspectConstruct}
+            aria-label={`ดูการ์ดใน Construct Zone ของ ${pod.name}`}
+            className="rounded border border-emerald-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-emerald-300 transition hover:border-emerald-400"
+          >
+            CONS {pod.constructCount}/3
+          </button>
           <button
             type="button"
             onClick={onInspectHell}
@@ -539,6 +561,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // pod opens that specific player's card-face grid (ordered top-to-bottom).
   const [showHellModalPlayerId, setShowHellModalPlayerId] = useState<string | null>(null);
   const [showVoidModalPlayerId, setShowVoidModalPlayerId] = useState<string | null>(null);
+  const [showMagicModalPlayerId, setShowMagicModalPlayerId] = useState<string | null>(null);
+  const [showConstructModalPlayerId, setShowConstructModalPlayerId] = useState<string | null>(null);
   const [winnerName, setWinnerName] = useState<string | null>(null);
   const [opponentLeft, setOpponentLeft] = useState<boolean>(false);
   // PR3: every peer that dropped out of a 3-4 player room, so the banner can name each one.
@@ -2285,6 +2309,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               {boardPlayer.magicZone.map(m => (
                 <MagicChip key={m.instanceId} card={m.card} small onClick={() => setInspectedCard(m)} />
               ))}
+              {boardPlayer.constructZone.map(c => (
+                <MagicChip key={c.instanceId} card={c.card} small tone="construct" onClick={() => setInspectedCard(c)} />
+              ))}
             </div>
             {/* LIFE horizontal fan */}
             <div
@@ -2384,11 +2411,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
           {/* Center Col: Magic Zone (top) + Avatar Zone (bottom, facing center) (8 cols) */}
           <div className="col-span-8 flex flex-col gap-1.5">
-            {/* Opponent Magic Zone */}
-            <div className="bot-zone flex min-h-[26px] items-center justify-between rounded-lg px-2 py-1 text-[10px]">
-              <span className="font-black tracking-wider text-amber-300">MAGIC</span>
+            {/* Opponent Magic Zone — tap to inspect the face-up Magic cards */}
+            <button
+              type="button"
+              onClick={() => setShowMagicModalPlayerId(boardPlayerId)}
+              aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
+              className="bot-zone flex min-h-[26px] cursor-pointer items-center justify-between rounded-lg px-2 py-1 text-[10px] transition hover:border-violet-400"
+            >
+              <span className="font-black tracking-wider text-violet-300">MAGIC</span>
               <span className="font-mono text-[10px] text-slate-200">{boardPlayer.magicZone.length}</span>
-            </div>
+            </button>
+
+            {/* Opponent Construct Zone — tap to inspect (max 3, no duplicate names) */}
+            <button
+              type="button"
+              onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
+              aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
+              className="bot-zone flex min-h-[26px] cursor-pointer items-center justify-between rounded-lg px-2 py-1 text-[10px] transition hover:border-emerald-400"
+            >
+              <span className="font-black tracking-wider text-emerald-300">CONSTRUCT</span>
+              <span className="font-mono text-[10px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
+            </button>
 
             {/* Opponent Avatar Zone (Avatar max 4, total with Tokens max 6 — Rule Book 3.2 Board Area 1) */}
             <div className={`bot-zone relative flex items-center justify-center gap-2 rounded-xl p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}>
@@ -2648,9 +2691,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <div key={pod.playerId} role="listitem" className="space-y-1">
                   <OpponentSummaryPod
                     pod={pod}
-                    onToggle={() => handleOpponentPodTap(pod)}
-                    onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
-                    onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
+        onToggle={() => handleOpponentPodTap(pod)}
+        onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
+        onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
+        onInspectMagic={() => setShowMagicModalPlayerId(pod.playerId)}
+        onInspectConstruct={() => setShowConstructModalPlayerId(pod.playerId)}
                   />
                   {pod.isFocused && renderOpponentBoard(pod.playerId, true)}
                 </div>
@@ -2680,6 +2725,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                         onToggle={() => handleOpponentPodTap(pod)}
                         onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
                         onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
+                        onInspectMagic={() => setShowMagicModalPlayerId(pod.playerId)}
+                        onInspectConstruct={() => setShowConstructModalPlayerId(pod.playerId)}
                       />
                     </div>
                   ))}
@@ -3507,6 +3554,109 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               ))}
               {voidPlayer.darkDimension.length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มีการ์ดถูกเนรเทศไปมิติมืด</div>
+              )}
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Magic Zone Inspection Modal — opens for whichever player's MAGIC counter was tapped.
+          Magic in the zone is face-up public information (Rule Book 3.2). */}
+      {(() => {
+        const magicPlayerId = resolveZoneModalPlayerId(showMagicModalPlayerId, gameState);
+        if (!magicPlayerId) return null;
+        const magicPlayer = gameState.players[magicPlayerId];
+        return (
+        <div onClick={() => setShowMagicModalPlayerId(null)} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div onClick={e => e.stopPropagation()} className="rounded-2xl border border-amber-500/40 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[80vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
+              <h3 className="font-bold text-sm text-violet-400">
+                Magic Zone — {magicPlayer.name}
+              </h3>
+              <button onClick={() => setShowMagicModalPlayerId(null)} aria-label="ปิดดูการ์ดใน Magic Zone" className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-500">Magic ที่ร่ายแล้วรอการแก้ผล (เปิดหน้าการ์ดสาธารณะ) — เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด) — แตะการ์ดเพื่อดูรายละเอียด</p>
+            <div className="grid grid-cols-3 gap-2">
+              {pileTopToBottom(magicPlayer.magicZone).map((c, idx) => (
+                <button
+                  key={`${c.instanceId}-${idx}`}
+                  type="button"
+                  onClick={() => setInspectedCard(c)}
+                  aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
+                  className="relative overflow-hidden rounded-lg border-2 border-slate-800 text-left transition hover:border-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <img
+                    src={c.card.imageUrl}
+                    alt={c.card.name}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-24 w-full object-cover"
+                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                  />
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                    {c.card.name}
+                  </span>
+                  {idx === 0 && (
+                    <span className="absolute left-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">ใบล่าสุด</span>
+                  )}
+                </button>
+              ))}
+              {magicPlayer.magicZone.length === 0 && (
+                <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มี Magic อยู่ในโซน</div>
+              )}
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Construct Zone Inspection Modal — opens for whichever player's CONSTRUCT counter was tapped.
+          Constructs stay face-up on the board (max 3, no duplicate names per player). */}
+      {(() => {
+        const constructPlayerId = resolveZoneModalPlayerId(showConstructModalPlayerId, gameState);
+        if (!constructPlayerId) return null;
+        const constructPlayer = gameState.players[constructPlayerId];
+        return (
+        <div onClick={() => setShowConstructModalPlayerId(null)} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div onClick={e => e.stopPropagation()} className="rounded-2xl border border-amber-500/40 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[80vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
+              <h3 className="font-bold text-sm text-emerald-400">
+                Construct Zone — {constructPlayer.name}
+              </h3>
+              <button onClick={() => setShowConstructModalPlayerId(null)} aria-label="ปิดดูการ์ดใน Construct Zone" className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-500">Construct บนสนาม (สูงสุด 3 ใบ ห้ามชื่อซ้ำ) — แตะการ์ดเพื่อดูรายละเอียด</p>
+            <div className="grid grid-cols-3 gap-2">
+              {constructPlayer.constructZone.map(c => (
+                <button
+                  key={c.instanceId}
+                  type="button"
+                  onClick={() => setInspectedCard(c)}
+                  aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
+                  className="relative overflow-hidden rounded-lg border-2 border-slate-800 text-left transition hover:border-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <img
+                    src={c.card.imageUrl}
+                    alt={c.card.name}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-24 w-full object-cover"
+                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                  />
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                    {c.card.name}
+                  </span>
+                </button>
+              ))}
+              {constructPlayer.constructZone.length === 0 && (
+                <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มี Construct บนสนาม</div>
               )}
             </div>
           </div>
