@@ -120,11 +120,38 @@ describe('PR3: summary pods activate for 3-4 player matches on compact phones', 
     expect(p3.deckCount).toBe(2);
     expect(p3.hellCount).toBe(1);
     expect(p3.voidCount).toBe(1);
+    expect(p3.magicCount).toBe(0);
+    expect(p3.constructCount).toBe(0);
     expect(p3.isCritical).toBe(false);
     expect(p3.isTargetable).toBe(false);
 
     const p2 = pods.find(pod => pod.playerId === 'p2')!;
     expect(p2.isActiveTurn).toBe(false);
+  });
+
+  it('exposes MAGIC and CONSTRUCT zone counts for the per-player inspection buttons', () => {
+    const state = makeAdMuaState({
+      players: {
+        p1: makePlayer('p1', 'Player 1', 0),
+        p2: makePlayer('p2', 'Player 2', 1),
+        p3: makePlayer('p3', 'Player 3', 2, 5),
+        p4: makePlayer('p4', 'Player 4', 3)
+      }
+    });
+    state.players.p3.magicZone = [
+      makeInstance('p3-m1', 'p3', makeCard('p3-m1', { type: 'Magic' })),
+      makeInstance('p3-m2', 'p3', makeCard('p3-m2', { type: 'Magic' }))
+    ];
+    state.players.p3.constructZone = [makeInstance('p3-c1', 'p3', makeCard('p3-c1', { type: 'Construct' }))];
+
+    const pods = buildOpponentPods(state, 'p1', {
+      activePlayerId: null,
+      focusedOpponentId: null,
+      selectedAttackerId: null
+    });
+    const p3 = pods.find(pod => pod.playerId === 'p3')!;
+    expect(p3.magicCount).toBe(2);
+    expect(p3.constructCount).toBe(1);
   });
 
   it('flags the สาหัส warning once LIFE drops to 2 or below', () => {

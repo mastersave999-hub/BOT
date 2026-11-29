@@ -27,6 +27,8 @@ export interface OpponentPodModel {
   deckCount: number;
   hellCount: number;
   voidCount: number;
+  magicCount: number;
+  constructCount: number;
 }
 
 export interface OpponentPodOptions {
@@ -80,7 +82,9 @@ export function buildOpponentPods(state: GameState, meId: string, options: Oppon
       handCount: player?.hand.length ?? 0,
       deckCount: player?.deck.length ?? 0,
       hellCount: player?.hell.length ?? 0,
-      voidCount: player?.darkDimension.length ?? 0
+      voidCount: player?.darkDimension.length ?? 0,
+      magicCount: player?.magicZone.length ?? 0,
+      constructCount: player?.constructZone.length ?? 0
     };
   }).sort((a, b) => {
     // Surviving opponents first, in clockwise turn order; eliminated players trail.
