@@ -153,6 +153,21 @@ export function declareCombatAttack(state: GameState, attackerId: string, target
   return declareAttack(state, attackerId, target);
 }
 
+/**
+ * Closes a declared-but-unconfirmed (PENDING) attack, e.g. when the AI finds no
+ * legal target after its "เมื่อโจมตี" triggers resolved. The attacker stays
+ * rested (the declaration already happened) and any END_OF_BATTLE modifiers
+ * granted during the declaration window are cleaned up exactly the way
+ * `resolveDeclaredBattle` closes a battle, so nothing dangles into the next turn.
+ */
+export function cancelPendingAttack(state: GameState): GameState {
+  const context = state.battleContext;
+  if (!context || context.targetType !== 'PENDING') return state;
+  const cleaned = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(state)), 'END_OF_BATTLE');
+  const { battleContext: _battleContext, ...closed } = cleaned;
+  return closed;
+}
+
 /** Human Shield redirects a declared attack only when the shield Avatar is ready. */
 export function applyHumanShieldRedirect(state: GameState, target: AttackTarget): { state: GameState; target: AttackTarget; redirected: boolean } {
   const player = state.players[target.playerId];
