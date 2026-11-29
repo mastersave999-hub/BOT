@@ -5,16 +5,25 @@ import useSWR from 'swr';
 import { useClerk, useUser } from '@clerk/nextjs';
 import { Playmat } from '../components/game/Playmat';
 import { DeckBuilder } from '../components/deck/DeckBuilder';
+import { CardLibraryView } from '../components/deck/CardLibraryView';
 import { MatchmakingLobby } from '../components/lobby/MatchmakingLobby';
+import { RulebookModal } from '../components/game/RulebookModal';
 import { AuthModal } from '../components/auth/AuthModal';
 import { ProfileMenu } from '../components/auth/ProfileMenu';
 import { GameState, Card, PlayerState } from '../engine/types';
 import {
+  parseRoomCodeFromSearch,
   playerIdForSeat,
   type MatchSession, type PlayerSetup, type RoomMode
 } from '../engine/multiplayer';
 import { createCardInstance, createLocalMatchState, shuffled, type LocalMatchSide } from '../engine/localMatch';
 import { clearLocalMatch, loadLocalMatch, saveLocalMatchSides, type StoredLocalMatch } from '../engine/localMatchPersistence';
+import {
+  loadActiveGuestDeckId,
+  loadGuestDecks,
+  saveActiveGuestDeckId,
+  saveGuestDecks,
+} from '../engine/localDeckPersistence';
 import {
   getCurrentUser, saveDeckForUser, deleteDeckForUser,
   type SavedDeck, type UserAccount
@@ -23,7 +32,7 @@ import { rollOpeningOrder } from '../engine/opening';
 import sampleCardsData from '../engine/sampleCards.json';
 import starterDeckData from '../engine/starterDeck.json';
 import packageJson from '../../package.json';
-import { Swords, Users, Library, Globe, User, Plus, Flame, Play } from 'lucide-react';
+import { Swords, Users, Library, Globe, User, Plus, Flame, Play, BookOpen, BookMarked } from 'lucide-react';
 import { PwaInstallButton } from '../components/PwaInstallButton';
 import { CARD_BACK_SRC, OrnamentDivider } from '../components/game/botTheme';
 
@@ -111,10 +120,12 @@ function ClerkHomeShell() {
 }
 
 function HomeShell({ clerk }: { clerk: ClerkAuth }) {
-  const [currentView, setCurrentView] = useState<'HOME' | 'DECK_BUILDER' | 'LOBBY' | 'GAME'>('HOME');
+  const [currentView, setCurrentView] = useState<'HOME' | 'DECK_BUILDER' | 'LIBRARY' | 'LOBBY' | 'GAME'>('HOME');
   const [gameMode, setGameMode] = useState<'DUEL' | 'AD_MUA'>('DUEL');
   const [initialGameState, setInitialGameState] = useState<GameState | null>(null);
   const [onlineSession, setOnlineSession] = useState<MatchSession | null>(null);
+  const [inviteRoomCode, setInviteRoomCode] = useState<string>('');
+  const [isRulebookOpen, setIsRulebookOpen] = useState<boolean>(false);
   // Bumped on resume/restart so Playmat remounts with the replacement state.
   const [matchKey, setMatchKey] = useState(0);
   const [resumableMatch, setResumableMatch] = useState<StoredLocalMatch | null>(null);
@@ -148,9 +159,28 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     }
   }, [user]);
 
-  // Reconnect: an unfinished local match survives a page reload via localStorage.
+  // Load persisted guest decks + check ?room=BOT-XXXX invite deep-link on mount.
   useEffect(() => {
     setResumableMatch(loadLocalMatch());
+
+    const storedGuestDecks = loadGuestDecks();
+    if (storedGuestDecks.length > 0) {
+      setGuestDecks(storedGuestDecks);
+      const preferredId = loadActiveGuestDeckId();
+      const matched = (preferredId && storedGuestDecks.find((d) => d.id === preferredId)) || storedGuestDecks[0];
+      if (matched) {
+        setActiveDeckId(matched.id);
+        setActiveDeckName(matched.name);
+        setCustomMainDeck(matched.mainDeck);
+        setCustomLifeDeck(matched.lifeDeck);
+      }
+    }
+
+    const deepLinkedCode = parseRoomCodeFromSearch(window.location.search);
+    if (deepLinkedCode) {
+      setInviteRoomCode(deepLinkedCode);
+      setCurrentView('LOBBY');
+    }
   }, []);
 
   const handleLogout = async () => {
@@ -187,10 +217,13 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
         mainDeck: main,
         lifeDeck: life,
       };
-      setGuestDecks((decks) => existingDeck
-        ? decks.map((deck) => deck.id === existingDeck.id ? savedDeck : deck)
-        : [savedDeck, ...decks]);
+      const nextDecks = existingDeck
+        ? guestDecks.map((deck) => deck.id === existingDeck.id ? savedDeck : deck)
+        : [savedDeck, ...guestDecks];
+      setGuestDecks(nextDecks);
+      saveGuestDecks(nextDecks);
       setActiveDeckId(savedDeck.id);
+      saveActiveGuestDeckId(savedDeck.id);
     }
 
     setCustomMainDeck(main);
@@ -201,6 +234,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
 
   const handleLoadSavedDeck = (deck: SavedDeck) => {
     setActiveDeckId(deck.id);
+    if (!user) saveActiveGuestDeckId(deck.id);
     setActiveDeckName(deck.name);
     setCustomMainDeck(deck.mainDeck);
     setCustomLifeDeck(deck.lifeDeck);
@@ -216,7 +250,20 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
   };
 
   const handleDeleteSavedDeck = async (deckId: string) => {
-    if (!user) return;
+    if (!user) {
+      const nextDecks = guestDecks.filter((deck) => deck.id !== deckId);
+      setGuestDecks(nextDecks);
+      saveGuestDecks(nextDecks);
+      if (activeDeckId === deckId) {
+        const fallback = nextDecks[0] ?? null;
+        setActiveDeckId(fallback?.id ?? null);
+        saveActiveGuestDeckId(fallback?.id ?? null);
+        setActiveDeckName(fallback?.name ?? 'เด็คเริ่มต้นทางการ');
+        setCustomMainDeck(fallback?.mainDeck ?? (starterDeckData.mainDeck as Card[]));
+        setCustomLifeDeck(fallback?.lifeDeck ?? (starterDeckData.lifeDeck as Card[]));
+      }
+      return;
+    }
     try {
       const updated = await deleteDeckForUser(deckId);
       if (updated) await mutateUser(updated, { revalidate: false });
@@ -323,15 +370,38 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     );
   }
 
+  if (currentView === 'LIBRARY') {
+    return (
+      <>
+        <CardLibraryView
+          onBack={() => setCurrentView('HOME')}
+          onOpenRulebook={() => setIsRulebookOpen(true)}
+        />
+        <RulebookModal
+          isOpen={isRulebookOpen}
+          onClose={() => setIsRulebookOpen(false)}
+        />
+      </>
+    );
+  }
+
   if (currentView === 'LOBBY') {
     const { main, life } = resolveDecks(customMainDeck, customLifeDeck);
     return (
       <MatchmakingLobby
-        onBack={() => setCurrentView('HOME')}
+        onBack={() => {
+          setInviteRoomCode('');
+          setCurrentView('HOME');
+        }}
         defaultPlayerName={user ? user.username : `ผู้เล่น-${Math.floor(100 + Math.random() * 900)}`}
         localDeck={{ mainDeck: main, lifeDeck: life }}
+        activeDeckName={activeDeckName}
+        deckOptions={deckSlots}
+        onSelectDeck={handleLoadSavedDeck}
+        initialRoomCode={inviteRoomCode}
         buildState={buildOnlineState}
         onMatchReady={(session) => {
+          setInviteRoomCode('');
           setOnlineSession(session);
           setGameMode(session.initialState.mode);
           setInitialGameState(session.initialState);
@@ -349,6 +419,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
         currentUserId={onlineSession ? onlineSession.myPlayerId : 'player-1'}
         isHost={!onlineSession || onlineSession.role === 'host'}
         link={onlineSession?.link}
+        roomCode={onlineSession?.code}
         onExitToMenu={onlineSession ? undefined : handleExitToMenu}
         onRestartMatch={onlineSession ? undefined : handleRestartLocalMatch}
       />
@@ -516,6 +587,20 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
               <Users className="h-3.5 w-3.5 text-purple-400" aria-hidden="true" />
               อัดมั่ว 4 คน (ฉัน + 3 AI)
             </button>
+            <button
+              onClick={() => setCurrentView('LIBRARY')}
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-emerald-200 shadow transition hover:border-emerald-400/60 hover:bg-slate-900"
+            >
+              <BookMarked className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              คลังการ์ด (2,014 ใบ)
+            </button>
+            <button
+              onClick={() => setIsRulebookOpen(true)}
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-sky-200 shadow transition hover:border-sky-400/60 hover:bg-slate-900"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              คู่มือกติกา v3.2
+            </button>
           </div>
         </div>
       </main>
@@ -533,6 +618,12 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
           onClose={() => setIsAuthOpen(false)}
         />
       )}
+
+      {/* In-App Rulebook v3.2 Modal */}
+      <RulebookModal
+        isOpen={isRulebookOpen}
+        onClose={() => setIsRulebookOpen(false)}
+      />
     </div>
   );
 }

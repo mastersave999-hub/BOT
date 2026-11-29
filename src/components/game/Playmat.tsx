@@ -31,7 +31,7 @@ import { CardView } from './CardView';
 import { CardDetailModal } from './CardDetailModal';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
 import { executeDrawPhase, eliminatePlayer, finishEndPhaseTurn, mainPhaseAdvanceLabel, nextPhaseAfterMain, transitionGamePhase } from '../../engine/turnEngine';
-import { confirmAttackTarget, declareAttack, declareCombatAttack, describeShieldRedirect, payCombatKeyword, resolveDeclaredBattle, validateAttackTarget } from '../../engine/combatKeywords';
+import { confirmAttackTarget, declareAttack, describeShieldRedirect, payCombatKeyword, resolveDeclaredBattle, validateAttackTarget } from '../../engine/combatKeywords';
 import { resolveAvatarCombat } from '../../engine/combatEngine';
 import {
   parseCardAbility,
@@ -92,9 +92,15 @@ import {
 } from './opponentPods';
 import {
   Swords, Shield, Flame, Play, RefreshCw,
-  CheckCircle2, Check, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause
+  CheckCircle2, Check, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause,
+  Volume2, VolumeX, MessageSquare, Send, RotateCcw
 } from 'lucide-react';
 import { clearLocalMatch, saveLocalMatch } from '../../engine/localMatchPersistence';
+import { createCardInstance, shuffled } from '../../engine/localMatch';
+import { rollOpeningOrder } from '../../engine/opening';
+import { getSoundPreferences, playGameSfx, setSoundPreferences } from '../../engine/soundEngine';
+import { CombatVfxLayer, FRIEND_EMOTE_PRESETS, type CombatVfxEvent, type FriendEmoteBubble } from './CombatVfxLayer';
+import { RulebookModal } from './RulebookModal';
 
 interface PlaymatProps {
   initialState: GameState;
@@ -102,6 +108,8 @@ interface PlaymatProps {
   isHost?: boolean;
   /** When provided the match is played against a remote player instead of the built-in AI. */
   link?: RoomLink;
+  /** Online room code shown in the header for friend lobbies. */
+  roomCode?: string;
   /** Local matches only: return to the main menu, discarding the saved match. */
   onExitToMenu?: () => void;
   /** Local matches only: rebuild the same match with fresh shuffles. */
@@ -542,7 +550,7 @@ const OpponentSummaryPod: React.FC<{
   );
 };
 
-export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, isHost = true, link, onExitToMenu, onRestartMatch }) => {
+export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, isHost = true, link, roomCode, onExitToMenu, onRestartMatch }) => {
   const [gameState, setGameState] = useState<GameState>(() => recomputeContinuousAuras(initialState));
   const isCompactViewport = useCompactViewport();
   const [selectedAttackerId, setSelectedAttackerId] = useState<string | null>(null);
@@ -557,6 +565,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [pendingEndPhaseDiscards, setPendingEndPhaseDiscards] = useState<string[] | null>(null);
   const [submittedDiscardRevision, setSubmittedDiscardRevision] = useState<number | null>(null);
   const [showKeywordsModal, setShowKeywordsModal] = useState<boolean>(false);
+  const [showRulebookModal, setShowRulebookModal] = useState<boolean>(false);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => getSoundPreferences().muted);
+  const [vfxQueue, setVfxQueue] = useState<CombatVfxEvent[]>([]);
+  const [emoteBubbles, setEmoteBubbles] = useState<FriendEmoteBubble[]>([]);
+  const [emoteMenuOpen, setEmoteMenuOpen] = useState<boolean>(false);
+  const [customEmoteText, setCustomEmoteText] = useState<string>('');
+  const [rematchVotes, setRematchVotes] = useState<string[]>([]);
+  const prevEventLogCountRef = useRef<number>(initialState.eventLog.length);
+  const prevTurnKeyRef = useRef<string>(`${initialState.turnNumber}-${initialState.currentTurnPlayerIndex}`);
+  const prevReactionWindowIdRef = useRef<string | null>(initialState.reactionWindow?.id ?? null);
+  const prevWinnerRef = useRef<string | null>(null);
   const [showEventLog, setShowEventLog] = useState<boolean>(false);
   // PR3: HELL/VOID inspection is per player — tapping the counter on any opponent
   // pod opens that specific player's card-face grid (ordered top-to-bottom).
@@ -782,6 +801,61 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         setGameState(result.state);
         return;
       }
+      if (msg.type === 'EMOTE') {
+        const authenticatedId = isHost && senderPlayerId ? senderPlayerId : msg.senderId;
+        const authenticatedName = gameState.players[authenticatedId]?.name ?? msg.senderName;
+        if (authenticatedId !== meId) {
+          pushEmoteBubble(authenticatedName, msg.text, false);
+          playGameSfx('emote');
+        }
+        if (isHost && senderPlayerId) {
+          link.send({
+            type: 'EMOTE',
+            senderId: authenticatedId,
+            senderName: authenticatedName,
+            emoteId: msg.emoteId,
+            text: msg.text,
+            sentAt: msg.sentAt,
+          });
+        }
+        return;
+      }
+      if (msg.type === 'REMATCH_REQUEST') {
+        const requesterId = isHost && senderPlayerId ? senderPlayerId : msg.playerId;
+        setRematchVotes(prev => (prev.includes(requesterId) ? prev : [...prev, requesterId]));
+        if (isHost && senderPlayerId) {
+          link.send({
+            type: 'REMATCH_REQUEST',
+            playerId: requesterId,
+            playerName: gameState.players[requesterId]?.name ?? msg.playerName,
+          });
+        }
+        return;
+      }
+      if (msg.type === 'REMATCH_START') {
+        if (isHost) return;
+        const ownSavedLife = initialGameStateRef.current.players[meId]?.lifeDeck.map(c => c.card) ?? [];
+        const shuffledOwnLife = shuffled(ownSavedLife);
+        const restoredState: GameState = {
+          ...msg.state,
+          players: {
+            ...msg.state.players,
+            ...(msg.state.players[meId]
+              ? {
+                  [meId]: {
+                    ...msg.state.players[meId],
+                    lifeDeck: msg.state.players[meId].lifeDeck.map((slot, idx) => ({
+                      ...slot,
+                      card: shuffledOwnLife[idx] ?? slot.card,
+                    })),
+                  },
+                }
+              : {}),
+          },
+        };
+        applyLocalRematchReset(restoredState);
+        return;
+      }
       if (msg.type !== 'SYNC') return;
       if (isHost && gameState.reactionWindow) return;
       if (!isGameStateValidForSync(msg.state) || (isHost && (!senderPlayerId || !isLegalGameStateSync(gameState, msg.state, senderPlayerId)))) return;
@@ -921,6 +995,199 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     };
   }, [gameState, isOnline, isPaused, winnerName, aiControlledIds]);
 
+  const pushVfxEvent = (event: Omit<CombatVfxEvent, 'id'>) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setVfxQueue(prev => [...prev.slice(-3), { ...event, id }]);
+    setTimeout(() => {
+      setVfxQueue(prev => prev.filter(item => item.id !== id));
+    }, 1150);
+  };
+
+  const pushEmoteBubble = (senderName: string, text: string, isMe: boolean) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setEmoteBubbles(prev => [...prev.slice(-3), { id, senderName, text, isMe }]);
+    setTimeout(() => {
+      setEmoteBubbles(prev => prev.filter(item => item.id !== id));
+    }, 2500);
+  };
+
+  const toggleSoundMute = () => {
+    const next = setSoundPreferences({ muted: !soundMuted });
+    setSoundMuted(next.muted);
+    if (!next.muted) playGameSfx('tap');
+  };
+
+  const sendFriendEmote = (emoteId: string, text: string) => {
+    const trimmed = text.trim().slice(0, 80);
+    if (!trimmed || !link || !me) return;
+    pushEmoteBubble(me.name, trimmed, true);
+    playGameSfx('emote');
+    link.send({
+      type: 'EMOTE',
+      senderId: meId,
+      senderName: me.name,
+      emoteId,
+      text: trimmed,
+      sentAt: Date.now(),
+    });
+    setEmoteMenuOpen(false);
+    setCustomEmoteText('');
+  };
+
+  const applyLocalRematchReset = (nextState: GameState) => {
+    const recomputed = recomputeContinuousAuras(nextState);
+    initialGameStateRef.current = recomputed;
+    baselineStateRef.current = isHost ? null : recomputed;
+    prevEventLogCountRef.current = recomputed.eventLog.length;
+    prevTurnKeyRef.current = `${recomputed.turnNumber}-${recomputed.currentTurnPlayerIndex}`;
+    prevReactionWindowIdRef.current = recomputed.reactionWindow?.id ?? null;
+    prevWinnerRef.current = null;
+    setGameState(recomputed);
+    setWinnerName(null);
+    setRematchVotes([]);
+    setSelectedAttackerId(null);
+    setAttackCommittedId(null);
+    setPendingHelperInstanceId(null);
+    setPendingAbility(null);
+    setPendingCost(null);
+    setPendingSummonSlot(null);
+    setManualResolution(null);
+    setManualControlsOpen(false);
+    setShowOpeningRoll(!!recomputed.openingRolls);
+    playGameSfx('turn');
+  };
+
+  const handleRequestOrStartRematch = () => {
+    if (!link || !me) return;
+    if (!rematchVotes.includes(meId)) {
+      const nextVotes = [...rematchVotes, meId];
+      setRematchVotes(nextVotes);
+      link.send({ type: 'REMATCH_REQUEST', playerId: meId, playerName: me.name });
+      playGameSfx('tap');
+    }
+    if (!isHost) return;
+
+    // Host builds a freshly shuffled rematch from the original match decks.
+    const originState = initialGameStateRef.current;
+    const seatPlayers = Object.values(originState.players).sort((a, b) => a.seat - b.seat);
+    const ids = seatPlayers.map(p => p.id);
+    const opening = rollOpeningOrder(ids);
+    const rebuiltPlayers: GameState['players'] = {};
+    seatPlayers.forEach((seatPlayer) => {
+      const poolMain = shuffled([
+        ...seatPlayer.deck,
+        ...seatPlayer.hand,
+        ...seatPlayer.avatarZone,
+        ...seatPlayer.constructZone,
+        ...seatPlayer.magicZone,
+        ...seatPlayer.hell,
+        ...seatPlayer.darkDimension,
+      ].map(c => c.card));
+      const poolLife = shuffled(seatPlayer.lifeDeck.map(c => c.card));
+      const prefix = `p${seatPlayer.seat + 1}-r${Date.now().toString(36).slice(-3)}`;
+      rebuiltPlayers[seatPlayer.id] = {
+        id: seatPlayer.id,
+        name: seatPlayer.name,
+        seat: seatPlayer.seat,
+        deck: poolMain.slice(5).map((c, i) => createCardInstance(c, seatPlayer.id, `${prefix}-deck-${i}`, false)),
+        hand: poolMain.slice(0, 5).map((c, i) => createCardInstance(c, seatPlayer.id, `${prefix}-hand-${i}`, true)),
+        lifeDeck: poolLife.map((c, i) => createCardInstance(c, seatPlayer.id, `${prefix}-life-${i}`, false)),
+        avatarZone: [],
+        constructZone: [],
+        magicZone: [],
+        hell: [],
+        darkDimension: [],
+        isCritical: false,
+        reactMagicBudget: { ownTurnRemaining: 1, opponentTurnRemaining: 1 },
+        usedMagicTypesThisTurn: new Set(),
+      };
+    });
+
+    const freshState: GameState = {
+      id: `online-rematch-${Date.now()}`,
+      mode: originState.mode,
+      ruleMode: originState.ruleMode,
+      playerOrder: opening.order,
+      openingRolls: opening.rolls,
+      currentTurnPlayerIndex: 0,
+      currentPhase: 'DRAW',
+      turnNumber: 1,
+      roundNumber: 1,
+      landMagicZone: null,
+      players: rebuiltPlayers,
+      eventLog: [
+        {
+          timestamp: Date.now(),
+          type: 'GAME_STARTED',
+          description: `รีแมตช์! ${seatPlayers.map(p => p.name).join(' vs ')} — เริ่มเกมใหม่แล้ว`,
+          actorId: 'system',
+        },
+      ],
+    };
+
+    link.send({ type: 'REMATCH_START', state: freshState });
+    applyLocalRematchReset(freshState);
+  };
+
+  // Drive Sound Effects & non-blocking Combat VFX from real state transitions.
+  useEffect(() => {
+    const prevCount = prevEventLogCountRef.current;
+    if (gameState.eventLog.length > prevCount) {
+      const freshLogs = gameState.eventLog.slice(prevCount);
+      prevEventLogCountRef.current = gameState.eventLog.length;
+      const latest = freshLogs[freshLogs.length - 1];
+      if (latest) {
+        if (latest.type === 'ATTACK') {
+          playGameSfx('attack');
+          pushVfxEvent({ kind: 'ATTACK', title: 'ประกาศโจมตี!', subtitle: latest.description });
+        } else if (latest.type === 'LIFE' || latest.description.includes('LIFE')) {
+          playGameSfx('life_break');
+          pushVfxEvent({ kind: 'LIFE_BREAK', title: 'LIFE BREAK!', subtitle: latest.description });
+        } else if (latest.type === 'COMBAT') {
+          playGameSfx('damage');
+          pushVfxEvent({ kind: 'DAMAGE', title: 'ปะทะพลัง!', subtitle: latest.description });
+        } else if (latest.type === 'MAGIC' || latest.type === 'REACTION') {
+          playGameSfx('magic');
+          pushVfxEvent({ kind: 'MAGIC', title: latest.type === 'REACTION' ? 'ตอบโต้ Chain!' : 'ร่ายเวทมนตร์!', subtitle: latest.description });
+        } else if (latest.type === 'SUMMON') {
+          playGameSfx('summon');
+          pushVfxEvent({ kind: 'SUMMON', title: 'อัญเชิญลงสนาม!', subtitle: latest.description });
+        } else if (latest.type === 'DRAW') {
+          playGameSfx('draw');
+        }
+      }
+    } else {
+      prevEventLogCountRef.current = gameState.eventLog.length;
+    }
+
+    const turnKey = `${gameState.turnNumber}-${gameState.currentTurnPlayerIndex}`;
+    if (turnKey !== prevTurnKeyRef.current) {
+      prevTurnKeyRef.current = turnKey;
+      const currentActor = gameState.players[gameState.playerOrder[gameState.currentTurnPlayerIndex]];
+      if (currentActor) {
+        playGameSfx('turn');
+        pushVfxEvent({
+          kind: 'TURN',
+          title: currentActor.id === meId ? 'ถึงเทิร์นของคุณ!' : `เทิร์นของ ${currentActor.name}`,
+          subtitle: `เทิร์น ${gameState.turnNumber} · รอบ ${gameState.roundNumber}`,
+        });
+      }
+    }
+
+    const rwId = gameState.reactionWindow?.id ?? null;
+    if (rwId && rwId !== prevReactionWindowIdRef.current && gameState.reactionWindow?.priorityPlayerId === meId) {
+      playGameSfx('reaction');
+    }
+    prevReactionWindowIdRef.current = rwId;
+
+    if (winnerName && winnerName !== prevWinnerRef.current) {
+      prevWinnerRef.current = winnerName;
+      playGameSfx(winnerName === me?.name ? 'victory' : 'defeat');
+    } else if (!winnerName) {
+      prevWinnerRef.current = null;
+    }
+  }, [gameState, meId, me?.name, winnerName]);
+
   const leaveMatch = () => {
     link?.close();
     window.location.reload();
@@ -1055,9 +1322,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       declared = state;
     } else {
       // Defensive fallback for callers that never went through the declaration button.
-      const fallback = declareCombatAttack(state, attackerInstanceId, { type: 'AVATAR', playerId: targetPlayerId, instanceId: targetAvatarId });
-      if (!fallback) return { state, events: [] };
-      declared = fallback;
+      const pending = declareAttack(state, attackerInstanceId);
+      if (!pending) return { state, events: [] };
+      const confirmed = confirmAttackTarget(pending, { type: 'AVATAR', playerId: targetPlayerId, instanceId: targetAvatarId });
+      if (!confirmed.ok) return { state, events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
+      declared = confirmed.state;
     }
     const snapshotPower = declared.battleContext!.snapshotPower;
     const layerFourPower = attacker.layerModifiers
@@ -2695,19 +2964,43 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       {/* Top Header Bar */}
       <header className="shrink-0 min-h-9 sm:min-h-11 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 border-b border-amber-500/25 px-2 sm:px-3 py-0.5 sm:py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 z-30 sm:flex-nowrap shadow-[0_2px_12px_rgba(0,0,0,0.5)]">
         <div className="flex items-center space-x-2">
-          <span className="font-extrabold text-amber-500 tracking-wider flex items-center gap-1 text-xs sm:text-sm">
+          <span className="font-extrabold text-amber-500 tracking-wider flex items-center gap-1 text-xs sm:text-sm whitespace-nowrap">
             <Flame className="w-4 h-4 text-red-500 fill-red-500" />
             ศึกตลิ่งชัน ONLINE
           </span>
-          <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono">
+          {roomCode && (
+            <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded bg-slate-900 border border-amber-500/30 text-amber-300 font-mono tabular-nums">
+              ห้อง {roomCode}
+            </span>
+          )}
+          <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono tabular-nums">
             TURN {gameState.turnNumber}
           </span>
         </div>
 
-        {/* Controls moved to the action bar just above the HAND zone (thumb reach on phones). */}
+        {/* Utility controls: Audio toggle & Rulebook reference */}
         <div className="flex items-center gap-1.5">
-          <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono">
-            TURN {gameState.turnNumber}
+          <button
+            type="button"
+            onClick={toggleSoundMute}
+            aria-label={soundMuted ? 'เปิดเสียงประกอบ' : 'ปิดเสียงประกอบ'}
+            title={soundMuted ? 'เปิดเสียงประกอบ' : 'ปิดเสียงประกอบ'}
+            className="flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/90 px-2 text-[10px] font-semibold text-slate-200 transition hover:border-amber-500/50 hover:text-amber-300"
+          >
+            {soundMuted ? <VolumeX className="h-3.5 w-3.5 text-slate-400" /> : <Volume2 className="h-3.5 w-3.5 text-amber-400" />}
+            <span className="hidden sm:inline">{soundMuted ? 'ปิดเสียง' : 'เสียง'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRulebookModal(true)}
+            aria-label="เปิดคู่มือกติกา v3.2"
+            className="flex h-7 items-center gap-1 rounded-md border border-amber-500/35 bg-slate-900 px-2 text-[10px] font-semibold text-amber-300 transition hover:bg-amber-500 hover:text-slate-950"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">กติกา v3.2</span>
+          </button>
+          <span className="sm:hidden text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono tabular-nums">
+            T{gameState.turnNumber}
           </span>
         </div>
       </header>
@@ -3377,6 +3670,75 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <BookOpen className="w-3.5 h-3.5 text-amber-400" />
               <span className="hidden sm:inline">Keyword</span>
             </button>
+            {isOnline && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setEmoteMenuOpen(open => !open)}
+                  aria-expanded={emoteMenuOpen}
+                  aria-label="ส่งอีโมตหรือข้อความด่วนถึงเพื่อน"
+                  className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 border transition ${
+                    emoteMenuOpen
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden sm:inline">ทักเพื่อน</span>
+                </button>
+                {emoteMenuOpen && (
+                  <div className="bot-modal-in absolute bottom-9 right-0 z-50 w-64 rounded-xl border border-amber-500/40 bg-slate-900 p-2.5 shadow-2xl space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
+                      <span>ข้อความด่วนถึงเพื่อน</span>
+                      <button
+                        type="button"
+                        onClick={() => setEmoteMenuOpen(false)}
+                        aria-label="ปิดหน้าต่างอีโมต"
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {FRIEND_EMOTE_PRESETS.map(preset => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => sendFriendEmote(preset.id, preset.text)}
+                          className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-left text-[11px] text-slate-200 transition hover:border-amber-400/60 hover:text-amber-200"
+                        >
+                          {preset.text}
+                        </button>
+                      ))}
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        sendFriendEmote('custom', customEmoteText);
+                      }}
+                      className="flex gap-1"
+                    >
+                      <input
+                        type="text"
+                        value={customEmoteText}
+                        onChange={(e) => setCustomEmoteText(e.target.value)}
+                        maxLength={80}
+                        placeholder="พิมพ์สั้นๆ..."
+                        className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 focus:border-amber-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!customEmoteText.trim()}
+                        aria-label="ส่งข้อความ"
+                        className="rounded-lg bg-amber-500 px-2 py-1 text-slate-950 disabled:opacity-40"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
+            )}
             {!isOnline && (
               <button
                 type="button"
@@ -3995,10 +4357,39 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       {/* Game Over Victory Modal */}
       {winnerName && (
         <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-900 border-2 border-amber-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
+          <div className="bot-modal-in bg-slate-900 border-2 border-amber-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
             <Flame className="w-12 h-12 text-amber-400 mx-auto" />
             <h2 className="text-2xl font-black text-amber-400">จบการประลอง!</h2>
             <p className="text-sm text-slate-200">ผู้ชนะคือ: <b className="text-emerald-400">{winnerName}</b></p>
+            {isOnline && (
+              <div className="space-y-2">
+                {rematchVotes.length > 0 && (
+                  <p className="text-xs text-emerald-300">
+                    ผู้เล่นที่พร้อมดวลอีกรอบ: {rematchVotes.map(id => gameState.players[id]?.name ?? id).join(', ')}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={handleRequestOrStartRematch}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  {isHost
+                    ? (rematchVotes.length > 0 ? 'เริ่มแมตช์ใหม่ทันที (Rematch)' : 'ชวนเพื่อนเล่นอีกรอบ (Rematch)')
+                    : (rematchVotes.includes(meId) ? 'ส่งคำขอเล่นอีกรอบแล้ว — รอโฮสต์เริ่ม' : 'ขอเล่นอีกรอบ (Rematch)')}
+                </button>
+              </div>
+            )}
+            {!isOnline && onRestartMatch && (
+              <button
+                type="button"
+                onClick={onRestartMatch}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500"
+              >
+                <RotateCcw className="h-4 w-4" />
+                เล่นใหม่อีกครั้ง
+              </button>
+            )}
             <button
               onClick={onExitToMenu ?? leaveMatch}
               className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
@@ -4083,12 +4474,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           : undefined}
       />
 
-      {showOpeningRoll && initialState.openingRolls && (
+      {showOpeningRoll && gameState.openingRolls && (
         <OpeningDiceRoll
-          playerOrder={initialState.playerOrder}
-          rolls={initialState.openingRolls}
+          playerOrder={gameState.playerOrder}
+          rolls={gameState.openingRolls}
           names={Object.fromEntries(
-            Object.values(initialState.players)
+            Object.values(gameState.players)
               .sort((a, b) => a.seat - b.seat)
               .map(player => [player.id, player.name])
           )}
@@ -4116,6 +4507,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           <CardBack className="h-full w-full rounded shadow-lg shadow-black/50" />
         </div>
       )}
+      {/* Non-blocking Combat VFX & Friend Emote Layer */}
+      <CombatVfxLayer vfxQueue={vfxQueue} emoteBubbles={emoteBubbles} />
+
+      {/* Full In-App Rulebook v3.2 Modal */}
+      <RulebookModal
+        isOpen={showRulebookModal}
+        onClose={() => setShowRulebookModal(false)}
+      />
     </div>
   );
 };

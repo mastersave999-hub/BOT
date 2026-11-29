@@ -16,8 +16,10 @@ import { deriveLegalAvatarActions, deriveLegalHandActions, type HandActionKind }
 import {
   avatarHasKeyword,
   executeCardAbility,
+  expireModifiersAt,
   parseCardAbility,
-  recomputeContinuousAuras
+  recomputeContinuousAuras,
+  transferLayerFourModifiers
 } from '../abilityEngine';
 import {
   effectiveMagicSubtype,
@@ -29,7 +31,8 @@ import {
 } from '../reactionEngine';
 import { calculateNetPower } from '../layers';
 import { checkModificationEquip } from '../equipLegality';
-import { declareCombatAttack, resolveDeclaredBattle } from '../combatKeywords';
+import { confirmAttackTarget, declareAttack, resolveDeclaredBattle, validateAttackTarget } from '../combatKeywords';
+import { recomputeContinuousEffects } from '../continuousEffects';
 import { resolveAvatarCombat } from '../combatEngine';
 import { confirmNoSearchTarget, resolveDeckChoice } from '../deckOperations';
 import { resolveHellChoice } from '../hellChoice';
@@ -107,9 +110,19 @@ function detectCombatLoss(state: GameState, events: string[]): { state: GameStat
   let nextState = state;
   let winnerId: string | undefined;
   for (const event of events) {
-    const match = event.match(/^(.+?)\s+(?:has lost the game|took lethal damage and has lost)/);
-    if (!match) continue;
-    const loser = nextState.playerOrder.find(id => nextState.players[id]?.name === match[1]);
+    let loser = nextState.playerOrder.find(id => {
+      const name = nextState.players[id]?.name;
+      return !!name && (
+        event.includes(`${name} has lost the game`) ||
+        event.includes(`${name} took lethal damage and has lost`)
+      );
+    });
+    if (!loser) {
+      const match = event.match(/^(.+?)\s+(?:has lost the game|took lethal damage and has lost)/);
+      if (match) {
+        loser = nextState.playerOrder.find(id => nextState.players[id]?.name === match[1]);
+      }
+    }
     if (!loser) continue;
     if (nextState.mode === 'AD_MUA') {
       // Ad-Mua rule 4: a combat loss eliminates the player; the match continues
@@ -512,6 +525,13 @@ interface CombatResolution {
   events: string[];
 }
 
+function closePendingBattle(state: GameState): GameState {
+  if (!state.battleContext) return state;
+  const closed = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(state)), 'END_OF_BATTLE');
+  const { battleContext: _battleContext, ...rest } = closed;
+  return rest;
+}
+
 /** Pure mirror of the Playmat's resolveCombatAction, including destruction windows. */
 function resolveAiCombat(
   state: GameState,
@@ -521,13 +541,41 @@ function resolveAiCombat(
   targetAvatarId: string,
   checkedAvatarIds: string[] = []
 ): CombatResolution {
-  const attacker = state.players[attackerPlayerId]?.avatarZone.find(card => card.instanceId === attackerInstanceId);
-  const target = state.players[targetPlayerId]?.avatarZone.find(card => card.instanceId === targetAvatarId);
-  if (!attacker || !target) {
-    return { state, events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`] };
+  const context = state.battleContext;
+  let declared: GameState;
+  if (context && context.attackerInstanceId === attackerInstanceId && context.targetType === 'PENDING') {
+    const confirmed = confirmAttackTarget(state, { type: 'AVATAR', playerId: targetPlayerId, instanceId: targetAvatarId });
+    if (!confirmed.ok) {
+      return { state: closePendingBattle(state), events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
+    }
+    declared = confirmed.state;
+  } else if (context && context.attackerInstanceId === attackerInstanceId && context.targetType !== 'PENDING') {
+    // Re-entry after a deferred AVATAR_WOULD_BE_DESTROYED Reaction Window: target is already confirmed.
+    if (context.targetPlayerId !== targetPlayerId || context.targetInstanceId !== targetAvatarId) {
+      return { state: closePendingBattle(state), events: ['เป้าหมายของการโจมตีที่ประกาศไว้ไม่ตรงกัน'] };
+    }
+    declared = state;
+  } else {
+    // Defensive fallback when called outside the two-step declaration pipeline.
+    const pending = declareAttack(state, attackerInstanceId);
+    if (!pending) return { state, events: [] };
+    const confirmed = confirmAttackTarget(pending, { type: 'AVATAR', playerId: targetPlayerId, instanceId: targetAvatarId });
+    if (!confirmed.ok) {
+      return { state: closePendingBattle(pending), events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
+    }
+    declared = confirmed.state;
   }
-  const declared = declareCombatAttack(state, attackerInstanceId, { type: 'AVATAR', playerId: targetPlayerId, instanceId: targetAvatarId });
-  if (!declared) return { state, events: [] };
+
+  const attacker = declared.players[attackerPlayerId]?.avatarZone.find(card => card.instanceId === attackerInstanceId);
+  const target = declared.players[targetPlayerId]?.avatarZone.find(card => card.instanceId === targetAvatarId);
+  if (!attacker || !target) {
+    const closed = resolveDeclaredBattle(declared);
+    return {
+      state: closed.ok ? closed.state : closePendingBattle(declared),
+      events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`]
+    };
+  }
+
   const layerFourPower = attacker.layerModifiers
     .filter(modifier => modifier.layer === 4)
     .reduce((total, modifier) => total + modifier.powerMod, 0);
@@ -540,7 +588,7 @@ function resolveAiCombat(
     const automaticShield = leaving.preventionShields?.some(shield =>
       shield.kind === 'DESTRUCTION' && (shield.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && shield.usesRemaining !== 0);
     if (checkedAvatarIds.includes(leaving.instanceId) || automaticShield) continue;
-    const reactionState = openReactionWindow(state, {
+    const reactionState = openReactionWindow(declared, {
       type: 'AVATAR_WOULD_BE_DESTROYED',
       actorId: attackerPlayerId,
       targetInstanceId: leaving.instanceId,
@@ -554,26 +602,43 @@ function resolveAiCombat(
       targetAvatarId,
       checkedAvatarIds: [...checkedAvatarIds, leaving.instanceId]
     });
-    if (reactionState !== state) {
+    if (reactionState !== declared) {
       return { state: reactionState, events: [`${leaving.card.name} กำลังจะออกจากสนาม — เปิด Reaction Window`] };
     }
   }
   const result = resolveDeclaredBattle(declared);
-  if (!result.ok) return { state, events: [result.reason ?? 'การต่อสู้ไม่สำเร็จ'] };
+  if (!result.ok) return { state: closePendingBattle(declared), events: [result.reason ?? 'การต่อสู้ไม่สำเร็จ'] };
   return { state: appendEventLog(result.state, result.events, 'COMBAT', attackerPlayerId), events: result.events };
 }
 
-/** Direct LIFE attack mirrors the Playmat's handleAttackLifeZone engine path. */
+/** Direct LIFE attack mirrors the Playmat's handleAttackLifeZone two-step confirm + resolve path. */
 function resolveAiLifeAttack(
   state: GameState,
   attackerPlayerId: string,
   targetPlayerId: string,
   attackerInstanceId: string
 ): CombatResolution {
-  const declared = declareCombatAttack(state, attackerInstanceId, { type: 'LIFE', playerId: targetPlayerId });
-  if (!declared) return { state, events: ['การโจมตี LIFE ไม่ถูกต้อง'] };
+  const context = state.battleContext;
+  let declared: GameState;
+  if (context && context.attackerInstanceId === attackerInstanceId && context.targetType === 'PENDING') {
+    const confirmed = confirmAttackTarget(state, { type: 'LIFE', playerId: targetPlayerId });
+    if (!confirmed.ok) {
+      return { state: closePendingBattle(state), events: ['reason' in confirmed ? confirmed.reason : 'การโจมตี LIFE ไม่ถูกต้อง'] };
+    }
+    declared = confirmed.state;
+  } else if (context && context.attackerInstanceId === attackerInstanceId && context.targetType === 'LIFE' && context.targetPlayerId === targetPlayerId) {
+    declared = state;
+  } else {
+    const pending = declareAttack(state, attackerInstanceId);
+    if (!pending) return { state, events: ['การโจมตี LIFE ไม่ถูกต้อง'] };
+    const confirmed = confirmAttackTarget(pending, { type: 'LIFE', playerId: targetPlayerId });
+    if (!confirmed.ok) {
+      return { state: closePendingBattle(pending), events: ['reason' in confirmed ? confirmed.reason : 'การโจมตี LIFE ไม่ถูกต้อง'] };
+    }
+    declared = confirmed.state;
+  }
   const result = resolveDeclaredBattle(declared);
-  if (!result.ok) return { state, events: [result.reason ?? 'การโจมตี LIFE ไม่สำเร็จ'] };
+  if (!result.ok) return { state: closePendingBattle(declared), events: [result.reason ?? 'การโจมตี LIFE ไม่สำเร็จ'] };
   return { state: appendEventLog(result.state, result.events, 'ATTACK_LIFE', attackerPlayerId), events: result.events };
 }
 
@@ -614,6 +679,34 @@ export function chooseCombatTarget(state: GameState, aiPlayerId: string, attacke
     }
   }
   return best?.choice ?? null;
+}
+
+/**
+ * Fallback legal target selector used only when an attack has ALREADY been
+ * declared (`declareAttack` committed) and a Reaction Window changed the board
+ * so no favorable trade remains: chooses any legal target to finish the battle.
+ */
+function chooseFallbackAttackTarget(state: GameState, aiPlayerId: string, attacker: CardInstance): AttackTargetChoice | null {
+  const canBypassShield = avatarHasKeyword(attacker, 'แทงหลัง') || avatarHasKeyword(attacker, 'เตะไข่');
+  for (const opponentId of state.playerOrder) {
+    if (opponentId === aiPlayerId) continue;
+    const opponent = state.players[opponentId];
+    if (!opponent) continue;
+    if (!validateAttackTarget(state, attacker.instanceId, { type: 'LIFE', playerId: opponentId })) {
+      return { targetPlayerId: opponentId };
+    }
+    const readyShield = !canBypassShield
+      ? opponent.avatarZone.find(avatar => !avatar.isRested && avatarHasKeyword(avatar, 'โล่มนุษย์'))
+      : undefined;
+    if (readyShield && !validateAttackTarget(state, attacker.instanceId, { type: 'AVATAR', playerId: opponentId, instanceId: readyShield.instanceId })) {
+      return { targetPlayerId: opponentId, targetInstanceId: readyShield.instanceId };
+    }
+    const weakest = [...opponent.avatarZone].sort((a, b) => calculateNetPower(a) - calculateNetPower(b))[0];
+    if (weakest && !validateAttackTarget(state, attacker.instanceId, { type: 'AVATAR', playerId: opponentId, instanceId: weakest.instanceId })) {
+      return { targetPlayerId: opponentId, targetInstanceId: weakest.instanceId };
+    }
+  }
+  return null;
 }
 
 /** Applies a deferred reaction action owned by the AI player. */
@@ -671,7 +764,22 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
     case 'START_ATTACK': {
       const attacker = nextState.players[action.actorId]?.avatarZone
         .find(card => card.instanceId === action.sourceCard.instanceId);
-      if (!attacker) break;
+      if (!attacker) {
+        // The attacker left the field during its own ATTACK_DECLARED window (e.g. a
+        // React Magic destroyed it): close battleContext and expire Layer 4 modifiers
+        // identically to Playmat's finishDeferredReactionAction.
+        if (nextState.battleContext) {
+          const closed = resolveDeclaredBattle(nextState);
+          if (closed.ok) {
+            nextState = appendEventLog(closed.state, closed.events, 'COMBAT', aiPlayerId);
+            logs.push(...closed.events);
+          } else {
+            nextState = closePendingBattle(nextState);
+          }
+        }
+        break;
+      }
+      // ON_ATTACK fires strictly AFTER declareAttack took the Layer 3 Snapshot.
       const parsed = parseCardAbility(attacker.card);
       if (parsed.hasOnAttack) {
         const result = executeCardAbility(nextState, aiPlayerId, attacker, 'ON_ATTACK');
@@ -680,9 +788,22 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
       }
       const freshAttacker = nextState.players[aiPlayerId]?.avatarZone
         .find(card => card.instanceId === action.sourceCard.instanceId);
-      if (!freshAttacker) break;
-      const target = chooseCombatTarget(nextState, aiPlayerId, freshAttacker);
+      if (!freshAttacker) {
+        if (nextState.battleContext) {
+          const closed = resolveDeclaredBattle(nextState);
+          if (closed.ok) {
+            nextState = appendEventLog(closed.state, closed.events, 'COMBAT', aiPlayerId);
+            logs.push(...closed.events);
+          } else {
+            nextState = closePendingBattle(nextState);
+          }
+        }
+        break;
+      }
+      const target = chooseCombatTarget(nextState, aiPlayerId, freshAttacker) ??
+        (nextState.battleContext ? chooseFallbackAttackTarget(nextState, aiPlayerId, freshAttacker) : null);
       if (!target) {
+        nextState = closePendingBattle(nextState);
         logs.push(`${ai.name} ไม่พบเป้าหมายที่โจมตีได้ — งดโจมตี`);
         break;
       }
@@ -1068,15 +1189,33 @@ function runAiBattleStep(state: GameState, aiPlayerId: string): AiStepOutcome {
   const ai = state.players[aiPlayerId];
   if (!ai) return { kind: 'WAITING', state, logs: [], reason: 'AI player not found' };
   if (state.battleContext && !state.reactionWindow) {
-    // A declared battle was interrupted before resolution; finish it.
+    if (state.battleContext.targetType === 'PENDING') {
+      const pendingAttacker = ai.avatarZone.find(card => card.instanceId === state.battleContext?.attackerInstanceId);
+      if (pendingAttacker) {
+        return applyAiDeferredAction(
+          state,
+          { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: pendingAttacker },
+          aiPlayerId
+        );
+      }
+    }
+    // A declared battle was interrupted before resolution; finish or clean it up.
     const result = resolveDeclaredBattle(state);
     if (result.ok) {
+      const logged = appendEventLog(result.state, result.events, 'COMBAT', aiPlayerId);
+      const combat = detectCombatLoss(logged, result.events);
       return {
-        kind: 'APPLIED',
-        state: appendEventLog(result.state, result.events, 'COMBAT', aiPlayerId),
-        logs: result.events
+        kind: combat.winnerId ? 'DONE' : 'APPLIED',
+        state: combat.state,
+        logs: result.events,
+        winnerId: combat.winnerId
       };
     }
+    return {
+      kind: 'APPLIED',
+      state: closePendingBattle(state),
+      logs: [result.reason ?? 'จบการโจมตีที่ค้างอยู่']
+    };
   }
   let best: { attacker: CardInstance; score: number } | null = null;
   for (const avatar of ai.avatarZone) {
@@ -1091,9 +1230,10 @@ function runAiBattleStep(state: GameState, aiPlayerId: string): AiStepOutcome {
 }
 
 /**
- * Declares an attack with one specific Avatar through the same engine gates the
- * heuristic battle step uses. Used by the LLM brain (Phase 2) so a Gemini-picked
- * DECLARE_ATTACK action can never bypass deriveLegalAvatarActions.
+ * Declares an attack with one specific Avatar through the unified two-step
+ * pipeline (`declareAttack` -> `ATTACK_DECLARED` Reaction Window -> `START_ATTACK`
+ * -> `ON_ATTACK` -> `confirmAttackTarget` -> `resolveDeclaredBattle`).
+ * Used by both the heuristic battle step and the LLM brain (Phase 2).
  */
 export function applyAiAttackDeclaration(
   state: GameState,
@@ -1108,25 +1248,38 @@ export function applyAiAttackDeclaration(
   if (!deriveLegalAvatarActions(state, aiPlayerId, attacker).some(action => action.kind === 'DECLARE_ATTACK')) {
     return { kind: 'WAITING', state, logs: [], reason: 'Attack declaration is not legal' };
   }
+  // Step 1: Rest attacker, take Layer 3 Snapshot BEFORE ON_ATTACK, and set targetType: 'PENDING'.
+  const declared = declareAttack(state, attacker.instanceId);
+  if (!declared) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Attack declaration failed' };
+  }
+  const declaredAttacker = declared.players[aiPlayerId]?.avatarZone
+    .find(card => card.instanceId === attacker.instanceId) ?? attacker;
+
+  // Step 2: Open ATTACK_DECLARED Reaction Window with START_ATTACK deferred until resolution.
   const attackWindow = openReactionWindow(
-    state,
+    declared,
     {
       type: 'ATTACK_DECLARED',
       actorId: aiPlayerId,
-      targetInstanceId: attacker.instanceId,
-      targetCardName: attacker.card.name,
-      sourceCardName: attacker.card.name
+      targetInstanceId: declaredAttacker.instanceId,
+      targetCardName: declaredAttacker.card.name,
+      sourceCardName: declaredAttacker.card.name
     },
-    { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: attacker }
+    { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: declaredAttacker }
   );
-  if (attackWindow !== state) {
+  if (attackWindow !== declared) {
     return {
       kind: 'APPLIED',
       state: attackWindow,
-      logs: [`${ai.name} ประกาศโจมตีด้วย "${attacker.card.name}" — เปิด Reaction Window`]
+      logs: [`${ai.name} ประกาศโจมตีด้วย "${declaredAttacker.card.name}" — เปิด Reaction Window`]
     };
   }
-  return applyAiDeferredAction(state, { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: attacker }, aiPlayerId);
+  return applyAiDeferredAction(
+    declared,
+    { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: declaredAttacker },
+    aiPlayerId
+  );
 }
 
 function runAiEndStep(state: GameState, aiPlayerId: string): AiStepOutcome {

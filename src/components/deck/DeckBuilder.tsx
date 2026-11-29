@@ -9,9 +9,10 @@ import starterDeckData from '../../engine/starterDeck.json';
 import {
   Search, Plus, Minus, Trash2, CheckCircle, AlertTriangle, ArrowLeft,
   Shield, Sparkles, Filter, Save, Layers, Smartphone, Eye, LayoutGrid, List,
-  RotateCcw, X, Info, ClipboardPaste, ClipboardCopy
+  RotateCcw, X, Info, ClipboardPaste, ClipboardCopy, BarChart3
 } from 'lucide-react';
 import { DeckImportModal } from './DeckImportModal';
+import { DeckAnalyticsPanel } from './DeckAnalyticsPanel';
 import { applyParsedDeck, formatDeckToText, type DeckTextParseResult } from '../../engine/deckTextCodec';
 
 interface DeckBuilderProps {
@@ -104,6 +105,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
   // Deck view display mode: 'GRID' or 'LIST'
   const [deckDisplayMode, setDeckDisplayMode] = useState<'GRID' | 'LIST'>('LIST');
+  const [showAnalytics, setShowAnalytics] = useState<boolean>(false);
 
   // Preview card modal
   const [previewCard, setPreviewCard] = useState<Card | null>(null);
@@ -666,8 +668,23 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
               </button>
             </div>
 
-            {/* Display toggle (Grid / List) */}
+            {/* Display toggle (Grid / List / Balance Chart) */}
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAnalytics(prev => !prev)}
+                aria-pressed={showAnalytics}
+                className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition whitespace-nowrap ${
+                  showAnalytics
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                    : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600'
+                }`}
+                title="แสดง/ซ่อนกราฟความสมดุลเด็ค"
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">กราฟสมดุล</span>
+              </button>
+
               <div className="flex bg-slate-900 rounded p-0.5 border border-slate-800">
                 <button
                   onClick={() => setDeckDisplayMode('LIST')}
@@ -699,6 +716,13 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Deck Balance Analytics Panel (collapsible) */}
+          {showAnalytics && (
+            <div className="shrink-0 border-b border-slate-800 bg-slate-950 p-2.5 md:p-3 max-h-[45vh] overflow-y-auto">
+              <DeckAnalyticsPanel mainDeck={mainDeck} lifeDeck={lifeDeck} />
+            </div>
+          )}
 
           {/* Validation Errors Box */}
           {!validation.isValid && (

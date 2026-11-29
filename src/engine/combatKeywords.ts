@@ -145,7 +145,10 @@ export function confirmAttackTarget(state: GameState, target: AttackTarget): { o
   return { ok: true, state: next };
 }
 
-/** Rest the attacker, snapshot its Layer 0–2 POWER, and emit the typed declaration event. */
+/**
+ * @deprecated Use the two-step `declareAttack` + `confirmAttackTarget` pipeline.
+ * Kept only for backward compatibility with legacy callers/tests; zero duplicate snapshot/rest logic.
+ */
 export function declareCombatAttack(state: GameState, attackerId: string, target: AttackTarget): GameState | null {
   return declareAttack(state, attackerId, target);
 }
@@ -242,7 +245,7 @@ export function declareCombatAttackWithHelpers(
   helpers: Array<{ instanceId: string; keyword: 'สามัคคี' | 'แทงหลัง' }>
 ): GameState | null {
   if (helpers.some((helper, index) => helpers.findIndex(candidate => candidate.instanceId === helper.instanceId) !== index)) return null;
-  let next = declareCombatAttack(state, attackerId, target);
+  let next = declareAttack(state, attackerId, target);
   if (!next) return null;
   for (const helper of helpers) {
     const paid = payCombatKeyword(next, attackerId, helper.instanceId, helper.keyword);

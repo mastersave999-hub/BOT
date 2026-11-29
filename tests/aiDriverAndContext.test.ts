@@ -412,12 +412,20 @@ describe('AI turn integration', () => {
       players: {
         p1: makePlayer('p1', 'Human', {
           deck: [makeCard('h-d1'), makeCard('h-d2'), makeCard('h-d3')],
-          lifeDeck: [makeCard('h-life-1', { type: 'Life' }), makeCard('h-life-2', { type: 'Life' }), makeCard('h-life-3', { type: 'Life' })]
+          lifeDeck: [
+            { ...makeCard('h-life-1', { type: 'Life' }), isFaceUp: false },
+            { ...makeCard('h-life-2', { type: 'Life' }), isFaceUp: false },
+            { ...makeCard('h-life-3', { type: 'Life' }), isFaceUp: false }
+          ]
         }),
         p2: makePlayer('p2', 'Bot', {
           hand: [gemA, gemB, drawMagic],
           deck: [avatar, makeCard('ai-d2'), makeCard('ai-d3'), makeCard('ai-d4')],
-          lifeDeck: [makeCard('ai-life-1', { type: 'Life' }), makeCard('ai-life-2', { type: 'Life' }), makeCard('ai-life-3', { type: 'Life' })]
+          lifeDeck: [
+            { ...makeCard('ai-life-1', { type: 'Life' }), isFaceUp: false },
+            { ...makeCard('ai-life-2', { type: 'Life' }), isFaceUp: false },
+            { ...makeCard('ai-life-3', { type: 'Life' }), isFaceUp: false }
+          ]
         })
       }
     });

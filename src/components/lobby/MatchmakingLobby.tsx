@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes } from 'lucide-react';
+import { Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes, Link2, Library } from 'lucide-react';
 import type { GameState, RoomRuleMode } from '../../engine/types';
+import type { SavedDeck } from '../../engine/authTypes';
 import {
+  buildRoomInviteUrl,
   hostRoom,
   joinRoom,
   normalizeRoomCode,
@@ -20,6 +22,10 @@ interface MatchmakingLobbyProps {
   onBack: () => void;
   defaultPlayerName: string;
   localDeck: Pick<PlayerSetup, 'mainDeck' | 'lifeDeck'>;
+  activeDeckName?: string;
+  deckOptions?: SavedDeck[];
+  onSelectDeck?: (deck: SavedDeck) => void;
+  initialRoomCode?: string;
   buildState: (mode: RoomMode, setups: PlayerSetup[]) => GameState;
   onMatchReady: (session: MatchSession) => void;
 }
@@ -28,13 +34,17 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   onBack,
   defaultPlayerName,
   localDeck,
+  activeDeckName = 'เด็คเริ่มต้นทางการ',
+  deckOptions = [],
+  onSelectDeck,
+  initialRoomCode = '',
   buildState,
   onMatchReady
 }) => {
   const [playerName, setPlayerName] = useState<string>(defaultPlayerName);
-  const [roomCodeInput, setRoomCodeInput] = useState<string>('');
+  const [roomCodeInput, setRoomCodeInput] = useState<string>(initialRoomCode);
   const [generatedRoomCode, setGeneratedRoomCode] = useState<string | null>(null);
-  const [copied, setCopied] = useState<boolean>(false);
+  const [copied, setCopied] = useState<'CODE' | 'LINK' | null>(null);
   const [status, setStatus] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'HOST' | 'JOIN' | null>(null);
@@ -115,11 +125,19 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
     });
   };
 
-  const handleCopyLink = () => {
+  const handleCopyCode = () => {
     if (!generatedRoomCode) return;
-    navigator.clipboard.writeText(generatedRoomCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void navigator.clipboard?.writeText(generatedRoomCode);
+    setCopied('CODE');
+    setTimeout(() => setCopied(null), 2000);
+  };
+
+  const handleCopyInviteLink = () => {
+    if (!generatedRoomCode) return;
+    const inviteUrl = buildRoomInviteUrl(generatedRoomCode);
+    void navigator.clipboard?.writeText(inviteUrl);
+    setCopied('LINK');
+    setTimeout(() => setCopied(null), 2000);
   };
 
   const handleBack = () => {
@@ -143,17 +161,55 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
 
       {/* Main Form Box */}
       <div className="w-full max-w-xl bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-6 my-auto">
-        {/* Player Name Input */}
-        <div className="space-y-2">
-          <label className="text-xs font-semibold text-slate-400">ชื่อของคุณในเกม:</label>
-          <input
-            type="text"
-            value={playerName}
-            onChange={(e) => setPlayerName(e.target.value)}
-            className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-amber-500 transition"
-            placeholder="ตั้งชื่อผู้เล่น..."
-          />
+        {/* Player Name & Active Deck Summary */}
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-400">ชื่อของคุณในเกม:</label>
+            <input
+              type="text"
+              value={playerName}
+              onChange={(e) => setPlayerName(e.target.value)}
+              className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-amber-500 transition"
+              placeholder="ตั้งชื่อผู้เล่น..."
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Library className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="block truncate font-semibold text-slate-200">{activeDeckName}</span>
+                <span className="font-mono text-[10px] tabular-nums text-emerald-400">
+                  {localDeck.mainDeck.length}+{localDeck.lifeDeck.length} ใบ
+                </span>
+              </div>
+            </div>
+            {deckOptions.length > 0 && onSelectDeck && busy === null && (
+              <select
+                aria-label="สลับเด็คสำหรับลงสนาม"
+                onChange={(e) => {
+                  const found = deckOptions.find((d) => d.id === e.target.value);
+                  if (found) onSelectDeck(found);
+                }}
+                defaultValue=""
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-200 focus:border-amber-500 focus:outline-none"
+              >
+                <option value="" disabled>สลับเด็คที่บันทึกไว้…</option>
+                {deckOptions.map((deck) => (
+                  <option key={deck.id} value={deck.id}>
+                    {deck.name} ({deck.mainDeck.length}+{deck.lifeDeck.length})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
+
+        {initialRoomCode && !busy && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-200">
+            พบลิงก์เชิญเข้าห้อง <strong className="font-mono text-amber-300">{initialRoomCode}</strong> — กดปุ่ม &ldquo;เข้าร่วมห้อง&rdquo; ด้านล่างได้เลย
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="flex items-start gap-2 p-3 rounded-xl bg-red-950/50 border border-red-500/40 text-xs text-red-300">
@@ -170,18 +226,27 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                   <span className="text-xs text-slate-400 block">
                     สร้างห้อง {hostMode === 'DUEL' ? 'Duel (2 คน)' : 'อัดมั่ว (3-4 คน)'} สำเร็จแล้ว!
                   </span>
-                  <span className="text-3xl font-extrabold text-amber-400 font-mono tracking-widest block">
+                  <span className="text-3xl font-extrabold text-amber-400 font-mono tracking-widest tabular-nums block">
                     {generatedRoomCode}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-center gap-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
-                    onClick={handleCopyLink}
-                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 transition text-slate-200"
+                    type="button"
+                    onClick={handleCopyCode}
+                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 transition text-slate-200 whitespace-nowrap"
                   >
-                    {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    {copied ? 'คัดลอกรหัสแล้ว!' : 'คัดลอกรหัสห้อง'}
+                    {copied === 'CODE' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                    {copied === 'CODE' ? 'คัดลอกรหัสแล้ว!' : 'คัดลอกรหัสห้อง'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-bold flex items-center gap-1.5 transition text-slate-950 whitespace-nowrap"
+                  >
+                    {copied === 'LINK' ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
+                    {copied === 'LINK' ? 'คัดลอกลิงก์เชิญแล้ว!' : 'คัดลอกลิงก์เชิญเพื่อน'}
                   </button>
                 </div>
 

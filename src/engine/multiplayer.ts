@@ -533,6 +533,9 @@ export type NetMessage =
   | { type: 'REJECT'; reason: string }
   | { type: 'START'; state: GameState; myPlayerId: string }
   | { type: 'SYNC'; state: GameState; winner: string | null }
+  | { type: 'EMOTE'; senderId: string; senderName: string; emoteId: string; text: string; sentAt: number }
+  | { type: 'REMATCH_REQUEST'; playerId: string; playerName: string }
+  | { type: 'REMATCH_START'; state: GameState }
   | { type: 'REACTION_COMMAND'; command: ReactionCommand }
   | { type: 'END_PHASE_DISCARD'; command: EndPhaseDiscardCommand }
   | { type: 'EXIT_PREVENTION_COMMAND'; command: ExitPreventionCommand }
@@ -685,6 +688,27 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (command.actions !== undefined && (command.actions as unknown[]).some(smugglesAstPayload)) return null;
       return decoded as NetMessage;
     }
+    if (message.type === 'EMOTE') {
+      if (
+        typeof message.senderId !== 'string' || message.senderId.length === 0 || message.senderId.length > 80 ||
+        typeof message.senderName !== 'string' || message.senderName.length > 120 ||
+        typeof message.emoteId !== 'string' || message.emoteId.length > 40 ||
+        typeof message.text !== 'string' || message.text.length === 0 || message.text.length > 120 ||
+        typeof message.sentAt !== 'number' || !Number.isFinite(message.sentAt)
+      ) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'REMATCH_REQUEST') {
+      if (
+        typeof message.playerId !== 'string' || message.playerId.length === 0 || message.playerId.length > 80 ||
+        typeof message.playerName !== 'string' || message.playerName.length > 120
+      ) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'REMATCH_START') {
+      if (!message.state || typeof message.state !== 'object' || Array.isArray(message.state)) return null;
+      return decoded as NetMessage;
+    }
     const knownTypes = ['HELLO', 'ROOM', 'REJECT', 'START', 'SYNC', 'PING', 'LEAVE'];
     if (!knownTypes.includes(message.type)) return null;
     return decoded as NetMessage;
@@ -703,6 +727,24 @@ export function generateRoomCode(): string {
 
 export function normalizeRoomCode(code: string): string {
   return code.trim().toUpperCase();
+}
+
+export function parseRoomCodeFromSearch(search: string): string {
+  try {
+    const params = new URLSearchParams(search);
+    const raw = params.get('room');
+    if (!raw) return '';
+    const normalized = normalizeRoomCode(raw);
+    return /^BOT-[A-Z0-9]{4,8}$/.test(normalized) ? normalized : '';
+  } catch {
+    return '';
+  }
+}
+
+export function buildRoomInviteUrl(code: string, origin?: string): string {
+  const normalized = normalizeRoomCode(code);
+  const baseOrigin = origin ?? (typeof window !== 'undefined' ? window.location.origin : '');
+  return `${baseOrigin}/?room=${encodeURIComponent(normalized)}`;
 }
 
 function peerIdFor(code: string): string {
@@ -857,7 +899,7 @@ function createHostLink(guests: GuestEntry[]): RoomLink {
 
   return {
     send: msg => guests.forEach(guest => {
-      const viewerMessage = msg.type === 'SYNC'
+      const viewerMessage = msg.type === 'SYNC' || msg.type === 'REMATCH_START'
         ? { ...msg, state: redactLifeCardsForViewer(msg.state, guest.playerId) }
         : msg;
       guest.link.send(viewerMessage);
