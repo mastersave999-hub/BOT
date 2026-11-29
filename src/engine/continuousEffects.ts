@@ -252,10 +252,14 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         cardTextContinuousEffects: parsed.continuousEffects,
         // Event clauses ("จุติ : …", "คำสั่งเสีย : …") register as typed triggers
         // so dispatchTriggersForEvent can queue them into the Reaction Window.
-        triggerAbilities: parsed.clauses
-          .map((clause, index) => toTriggerAbility(clause, `${card.instanceId}:trigger:${index}`, card.controllerId,
-            { state: legallyEquippedState, sourceInstanceId: card.instanceId }))
-          .filter((ability): ability is NonNullable<typeof ability> => ability !== null)
+        // Explicitly-registered triggerAbilities on the instance are preserved:
+        // the parsed registration only fills instances that carry none.
+        ...(card.triggerAbilities ? {} : {
+          triggerAbilities: parsed.clauses
+            .map((clause, index) => toTriggerAbility(clause, `${card.instanceId}:trigger:${index}`, card.controllerId,
+              { state: legallyEquippedState, sourceInstanceId: card.instanceId }))
+            .filter((ability): ability is NonNullable<typeof ability> => ability !== null)
+        })
       } : {}),
       attachedInstances: card.attachedInstances.map(cleanShields)
     };
