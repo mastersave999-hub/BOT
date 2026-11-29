@@ -76,8 +76,7 @@ import {
   DeckChoiceModal,
   HellChoiceModal,
   ManualOverrideBanner,
-  ManualOverrideControls,
-  MulliganModal
+  ManualOverrideControls
 } from './Phase5Modals';
 import { CardBack, CARD_BACK_SRC, ClassificationBadge, ClassificationDot, OrnamentDivider } from './botTheme';
 import {
@@ -91,7 +90,7 @@ import {
 } from './opponentPods';
 import {
   Swords, Shield, Flame, Play, RefreshCw,
-  CheckCircle2, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause
+  CheckCircle2, Check, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause
 } from 'lucide-react';
 import { clearLocalMatch, saveLocalMatch } from '../../engine/localMatchPersistence';
 
@@ -569,6 +568,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const handFanRef = useRef<HTMLDivElement | null>(null);
   const [drawFlight, setDrawFlight] = useState<{ key: number; x: number; y: number; dx: number; dy: number } | null>(null);
   const drawFlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // In-game opening Mulligan: the player taps cards directly in the hand fan
+  // instead of a separate modal (Rule Book 3.2 p.19).
+  const [mulliganSelection, setMulliganSelection] = useState<string[]>([]);
   const [winnerName, setWinnerName] = useState<string | null>(null);
   const [opponentLeft, setOpponentLeft] = useState<boolean>(false);
   // PR3: every peer that dropped out of a 3-4 player room, so the banner can name each one.
@@ -580,6 +582,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const initialGameStateRef = useRef<GameState>(gameState);
 
   const meId = currentUserId;
+  const isMulliganPending = gameState.pendingMulliganPlayerId === meId && !winnerName;
+  useEffect(() => { setMulliganSelection([]); }, [gameState.pendingMulliganPlayerId]);
   const [focusedOpponentId, setFocusedOpponentId] = useState<string | null>(null);
   const opponentIds = gameState.playerOrder.filter(id => id !== meId);
   const opponentId =
@@ -1276,6 +1280,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
     setGameState(result.state);
+    setMulliganSelection([]);
     showNotification(result.replacedCount && result.replacedCount > 0
       ? `เปลี่ยนการ์ดตั้งต้น ${result.replacedCount} ใบ — วางท้ายเด็ค จั่วแทน แล้วสับเด็ค`
       : 'เก็บมือเดิม — พร้อมเริ่มเทิร์นแรก');
@@ -3087,7 +3092,32 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               they stay within thumb reach on phones (360-412px) while the 100dvh
               viewport never scrolls. */}
           <div className="mb-1 flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-amber-500/25 bg-slate-950/80 px-2 py-1.5 shadow-[inset_0_1px_0_rgba(251,191,36,0.06)]">
-            {isMyTurn ? (
+            {/* In-game Mulligan: selection happens on the hand fan itself, so the
+                action bar swaps the phase buttons for Mulligan controls. */}
+            {isMulliganPending ? (
+              <>
+                <span className="flex items-center gap-1.5 px-1 text-[11px] font-bold text-amber-300">
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Mulligan — แตะการ์ดในมือที่ต้องการเปลี่ยน
+                </span>
+                <button
+                  type="button"
+                  disabled={mulliganSelection.length === 0}
+                  onClick={() => confirmMulligan(mulliganSelection)}
+                  className="flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 font-bold text-xs text-slate-950 shadow transition hover:bg-amber-400 disabled:opacity-40"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>เปลี่ยน {mulliganSelection.length} ใบ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => confirmMulligan([])}
+                  className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 font-bold text-xs text-slate-100 transition hover:bg-slate-700"
+                >
+                  เก็บมือเดิม
+                </button>
+              </>
+            ) : isMyTurn ? (
               gameState.currentPhase === 'DRAW' ? (
                 <button
                   onClick={handleDrawAction}
@@ -3175,7 +3205,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   ? `ทิ้งการ์ด (${pendingEndPhaseDiscards?.length ?? 0}/${Math.max(0, me.hand.length - 7)})`
                   : gameState.pendingEndPhaseDiscardPlayerId
                     ? `รอ ${gameState.players[gameState.pendingEndPhaseDiscardPlayerId]?.name ?? 'ผู้เล่น'} ทิ้งการ์ด`
-                    : 'HAND'}
+                    : isMulliganPending
+                      ? `MULLIGAN — เลือกแล้ว ${mulliganSelection.length} ใบ`
+                      : 'HAND'}
               </span>
               <span className="font-mono text-[10px] text-slate-300">{me.hand.length}</span>
             </div>
@@ -3188,10 +3220,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 const center = (me.hand.length - 1) / 2;
                 const offset = handIndex - center;
                 const isSelected = selectedHandCardId === handCard.instanceId;
+                const isMulliganPicked = isMulliganPending && mulliganSelection.includes(handCard.instanceId);
                 return (
                   <div
                     key={handCard.instanceId}
-                    className={`bot-hand-card shrink-0 ${isSelected ? 'is-selected' : ''}`}
+                    className={`bot-hand-card relative shrink-0 ${isSelected ? 'is-selected' : ''} ${isMulliganPicked ? 'rounded-lg ring-2 ring-amber-400' : ''}`}
                     style={{
                       ['--fan-rot' as string]: `${(offset * 2.2).toFixed(2)}deg`,
                       ['--fan-y' as string]: `${(Math.abs(offset) * 2).toFixed(1)}px`,
@@ -3199,11 +3232,20 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       zIndex: handIndex
                     }}
                   >
+                    {isMulliganPicked && (
+                      <span className="absolute right-0.5 top-0.5 z-10 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">เปลี่ยน</span>
+                    )}
                     <CardView
                       cardInstance={handCard}
                       size={isCompactViewport ? 'xs' : 'sm'}
                       isSelected={isSelected}
                       onClick={() => {
+                        if (isMulliganPending) {
+                          setMulliganSelection(prev => prev.includes(handCard.instanceId)
+                            ? prev.filter(id => id !== handCard.instanceId)
+                            : [...prev, handCard.instanceId]);
+                          return;
+                        }
                         if (gameState.pendingEndPhaseDiscardPlayerId || gameState.reactionWindow) {
                           handleInitiatePlayCard(handCard);
                           return;
@@ -3465,10 +3507,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         );
       })()}
 
-      {/* Rule Book 3.2 p.19: opening-hand Mulligan for the gated player */}
-      {gameState.pendingMulliganPlayerId === meId && !winnerName && (
-        <MulliganModal hand={me.hand} onConfirm={confirmMulligan} />
-      )}
+      {/* Rule Book 3.2 p.19: opening-hand Mulligan now resolves in-game on the
+          hand fan (see the action bar + hand card selection), not in a modal. */}
       {gameState.pendingMulliganPlayerId && gameState.pendingMulliganPlayerId !== meId && !winnerName && (
         <div role="status" className="fixed inset-x-0 top-10 z-40 border-b border-amber-400/40 bg-amber-950/95 px-3 py-2 text-center text-xs text-amber-100">
           กำลังรอ {gameState.players[gameState.pendingMulliganPlayerId]?.name ?? 'ผู้เล่น'} เปลี่ยนมือเทิร์นแรก (Mulligan)…
