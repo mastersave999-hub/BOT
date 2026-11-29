@@ -37,3 +37,7 @@ next-env.d.ts
 
 # Vitest JSON reporter output
 .vitest/
+
+# Phase 9.4 pre-compile pipeline outputs (generated locally by the CLI)
+/.precompile-checkpoint.json
+/precompiled-card-effects.json
