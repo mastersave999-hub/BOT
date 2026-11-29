@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { sha256Hex } from './sha256';
 import {
   AI_EFFECT_AST_SCHEMA_VERSION,
   RULEBOOK_VERSION,
@@ -63,7 +63,7 @@ export function currentCacheVersionContext(modelId: string): EffectCacheVersionC
 
 /** SHA-256 of the normalized mainEffect — the text half of the cache key. */
 export function mainEffectSha256(text: string): string {
-  return createHash('sha256').update(normalizeCardText(text), 'utf8').digest('hex');
+  return sha256Hex(normalizeCardText(text));
 }
 
 export interface CacheKeyInput {

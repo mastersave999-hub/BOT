@@ -151,7 +151,65 @@ export function restoreHiddenZonesFromCanonical(
 }
 
 export function isGameStateValidForSync(state: GameState): boolean {
-  return validateGameState(state) === null;
+  if (validateGameState(state) !== null) return false;
+  return everyAiContinuousRegistrationWellFormed(state);
+}
+
+/** Phase 9.3 registration bridge caps, mirrored here so forged syncs fail closed. */
+const MAX_AI_CONTINUOUS_EFFECTS = 4;
+
+const AI_CONTINUOUS_STRING_FIELDS: readonly string[] = [
+  'symbolMod', 'targetSymbol', 'grantKeyword', 'symbolAdd', 'targetNameIncludes', 'requiresAllyNamed'
+];
+
+/**
+ * Phase 9.5 host hardening: `aiCompiledContinuousEffects` may only enter a
+ * synced state through the deterministic registration bridge, whose invariants
+ * are mirrored here structurally — bounded count, layer 1/2 with the
+ * self-targeting rule, bounded integers, and typed optional fields. A guest
+ * cannot smuggle arbitrary aura payloads (e.g. +9999 POWER) through PeerJS.
+ */
+export function areAiContinuousEffectsWellFormed(effects: unknown): boolean {
+  if (!Array.isArray(effects) || effects.length > MAX_AI_CONTINUOUS_EFFECTS) return false;
+  return effects.every(effect => {
+    if (!effect || typeof effect !== 'object' || Array.isArray(effect)) return false;
+    const candidate = effect as Record<string, unknown>;
+    if ((candidate.layer !== 1 && candidate.layer !== 2) ||
+      !Number.isSafeInteger(candidate.powerMod) || Math.abs(candidate.powerMod as number) > 999) return false;
+    const selfTargeted = candidate.targetSelf === true;
+    if (selfTargeted && candidate.layer !== 1) return false;
+    if (!selfTargeted && candidate.layer !== 2) return false;
+    if (candidate.targetSelf !== undefined && typeof candidate.targetSelf !== 'boolean') return false;
+    for (const field of AI_CONTINUOUS_STRING_FIELDS) {
+      if (candidate[field] !== undefined && (typeof candidate[field] !== 'string' || (candidate[field] as string).length > 120)) return false;
+    }
+    if (candidate.targetCardType !== undefined && !['Avatar', 'Construct', 'Life'].includes(candidate.targetCardType as string)) return false;
+    if (candidate.targetController !== undefined && !['SOURCE_CONTROLLER', 'OPPONENT', 'ANY'].includes(candidate.targetController as string)) return false;
+    if (candidate.targetSymbols !== undefined && (!Array.isArray(candidate.targetSymbols) || candidate.targetSymbols.length > 8 ||
+      candidate.targetSymbols.some(symbol => typeof symbol !== 'string' || symbol.length > 60))) return false;
+    if (candidate.perFaceUpLifePower !== undefined &&
+      (!Number.isSafeInteger(candidate.perFaceUpLifePower) || Math.abs(candidate.perFaceUpLifePower as number) > 99)) return false;
+    if (candidate.perSymbolCountPower !== undefined) {
+      const perSymbol = candidate.perSymbolCountPower as Record<string, unknown>;
+      if (!perSymbol || typeof perSymbol !== 'object' || Array.isArray(perSymbol) ||
+        typeof perSymbol.symbol !== 'string' || perSymbol.symbol.length > 60 ||
+        !Number.isSafeInteger(perSymbol.amount) || Math.abs(perSymbol.amount as number) > 99) return false;
+    }
+    return true;
+  });
+}
+
+function instanceAiRegistrationsWellFormed(card: CardInstance): boolean {
+  return areAiContinuousEffectsWellFormed(card.aiCompiledContinuousEffects ?? []) &&
+    card.attachedInstances.every(instanceAiRegistrationsWellFormed);
+}
+
+function everyAiContinuousRegistrationWellFormed(state: GameState): boolean {
+  return Object.values(state.players).every(player =>
+    [...player.avatarZone, ...player.constructZone, ...player.magicZone, ...player.hell,
+      ...player.darkDimension, ...player.hand, ...player.deck, ...player.lifeDeck]
+      .every(instanceAiRegistrationsWellFormed)) &&
+    (!state.landMagicZone || instanceAiRegistrationsWellFormed(state.landMagicZone));
 }
 
 function collectPlayerCardInstances(player: GameState['players'][string]): CardInstance[] {
@@ -201,6 +259,15 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     !isEliminationSafePlayerOrder(previous, incoming) ||
     Object.keys(incoming.players).sort().join('|') !== Object.keys(previous.players).sort().join('|') ||
     Object.entries(previous.players).some(([id, player]) => incoming.players[id]?.seat !== player.seat)) return false;
+  // Phase 9.5: AI-compiled continuous registrations anchor auras to ACTIVE field
+  // zones only. A registration on a card in a private zone (hand/deck/LIFE/Hell/
+  // dark dimension) has no legal source and must fail closed.
+  for (const player of Object.values(incoming.players)) {
+    for (const zone of ['deck', 'hand', 'lifeDeck', 'hell', 'darkDimension'] as const) {
+      if (player[zone].some(card => card.aiCompiledContinuousEffects?.length ||
+        card.attachedInstances.some(attached => attached.aiCompiledContinuousEffects?.length))) return false;
+    }
+  }
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];
   if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention) return false;
   const outgoingPlayer = previous.players[activePlayerId];
@@ -379,7 +446,9 @@ export function isReactionCommandCurrent(
     command.playerId === authenticatedPlayerId &&
     command.windowId === window.id &&
     command.expectedRevision === window.revision &&
-    window.priorityPlayerId === authenticatedPlayerId;
+    window.priorityPlayerId === authenticatedPlayerId &&
+    // Phase 9.5 anti-replay: a repeated commandId must never re-queue a card.
+    (command.commandId === undefined || !(state.processedCommandIds ?? []).includes(command.commandId));
 }
 
 function validCommandMetadata(command: { playerId: string; commandId: string; expectedRevision: number }, authenticatedPlayerId: string, state: GameState): boolean {
@@ -534,6 +603,14 @@ export function encodeNetMessage(msg: NetMessage): string {
   );
 }
 
+/**
+ * Phase 9.5: keys that must never appear on a manual override action. They
+ * belong to AI AST payloads, which clients may not send over PeerJS.
+ */
+const FORBIDDEN_ACTION_PAYLOAD_KEYS: readonly string[] = [
+  'ast', 'effectAst', 'aiCompiledContinuousEffects', 'clauses', 'effects', 'continuousEffects', 'unsupportedReasons'
+];
+
 export function decodeNetMessage(raw: unknown): NetMessage | null {
   if (typeof raw !== 'string') return null;
   try {
@@ -599,6 +676,13 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
           typeof step !== 'object' || step === null || Array.isArray(step) || typeof (step as { kind?: unknown }).kind !== 'string'))) ||
         (command.context !== undefined && (typeof command.context !== 'object' || command.context === null || Array.isArray(command.context))) ||
         (command.kind !== 'SUBMIT_MANUAL_OVERRIDE' && (command.action !== undefined || command.actions !== undefined))) return null;
+      // Phase 9.5: zero client-trusted ASTs. Manual override commands carry
+      // player INTENT only — any smuggled AI AST / effect payload key is
+      // rejected at the transport boundary before the engine ever sees it.
+      const smugglesAstPayload = (action: unknown): boolean => FORBIDDEN_ACTION_PAYLOAD_KEYS.some(key =>
+        key in (action as Record<string, unknown>));
+      if (command.action !== undefined && smugglesAstPayload(command.action)) return null;
+      if (command.actions !== undefined && (command.actions as unknown[]).some(smugglesAstPayload)) return null;
       return decoded as NetMessage;
     }
     const knownTypes = ['HELLO', 'ROOM', 'REJECT', 'START', 'SYNC', 'PING', 'LEAVE'];

@@ -57,8 +57,10 @@ import {
   beginManualOverrideQueue,
   classifyCard,
   rejectManualOverride,
-  shouldOfferManualResolution
+  shouldOfferManualResolution,
+  type CardClassification
 } from '../../engine/hybridMode';
+import { attemptRuntimeCardResolution } from '../../engine/ai/runtimeFallback';
 import { deriveLegalAvatarActions, deriveLegalHandActions, deriveLegalSummonSlots, describeBlockedHandReason, type HandActionKind } from '../../engine/legalActions';
 import { applyMulligan } from '../../engine/mulligan';
 import { pileTopCard, pileTopToBottom } from '../../engine/zoneOrder';
@@ -619,6 +621,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [submittedChoiceRevision, setSubmittedChoiceRevision] = useState<number | null>(null);
   const [manualResolution, setManualResolution] = useState<{ instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING' } | null>(null);
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
+  // Phase 9.5: non-blocking indicator while the AI runtime fallback compiles/resolves.
+  const [aiResolvingInstanceId, setAiResolvingInstanceId] = useState<string | null>(null);
   const activeRuleMode = gameState.ruleMode ?? 'HYBRID';
   // Phase 6 tap-first hand: first tap selects/previews, the action dock executes.
   const [selectedHandCardId, setSelectedHandCardId] = useState<string | null>(null);
@@ -929,18 +933,39 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     };
   };
 
+  // Phase 9.5: before offering the Universal Manual Resolver, unverified cards get
+  // one bounded AI runtime-fallback attempt (cache -> /api/ai/resolve-card ->
+  // astEngineAdapter). The attempt is atomic: on any failure the snapshot state is
+  // returned untouched (zero Cost paid, zero partial mutations) and the manual
+  // resolver opens with a concise Thai reason.
+  const offerAiResolutionOrManual = (source: CardInstance, snapshot: GameState, classification: CardClassification, logType = 'MAGIC') => {
+    setAiResolvingInstanceId(source.instanceId);
+    showNotification('กำลังแปลความสามารถด้วย AI...');
+    void attemptRuntimeCardResolution(snapshot, source, { actorId: meId }).then(outcome => {
+      setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
+      if (outcome.outcome === 'EXECUTED') {
+        // Apply only if the board has not moved on since the snapshot was taken.
+        setGameState(current => current === snapshot ? appendLogs(outcome.state, outcome.logs, logType) : current);
+        showNotification(`AI แก้ผล "${source.card.name}" สำเร็จ`);
+        return;
+      }
+      if (outcome.outcome === 'MANUAL') showNotification(outcome.reason);
+      setManualResolution({
+        instanceId: source.instanceId,
+        card: source.card,
+        status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
+      });
+    });
+  };
+
   // Phase 6: manual resolution is granular. The manual fallback is offered only when
   // the engine itself ran the card's resolution pipeline and reported that it could
   // not resolve the printed effect — a MANUAL badge alone never triggers it.
-  const noteManualResolutionFromLogs = (source: CardInstance, logs: readonly string[]) => {
+  const noteManualResolutionFromLogs = (source: CardInstance, logs: readonly string[], snapshot: GameState) => {
     if (activeRuleMode !== 'HYBRID') return;
     const classification = classifyCard(source.card);
     if (!shouldOfferManualResolution(classification, logs)) return;
-    setManualResolution({
-      instanceId: source.instanceId,
-      card: source.card,
-      status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
-    });
+    offerAiResolutionOrManual(source, snapshot, classification);
   };
 
   // Always-available escape hatch: any card (AUTO included) can be resolved through
@@ -1058,17 +1083,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       }
       const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, 'SUMMON_JUTI');
       nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
-      noteManualResolutionFromLogs(action.sourceCard, ability.logs);
+      noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
     } else if (action?.type === 'RESOLVE_MAGIC') {
       const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, 'MAGIC_CAST', action.targetAvatarId);
       nextState = appendLogs(ability.state, ability.logs, 'MAGIC', action.actorId);
       // Same Rulebook cleanup as the direct cast path: resolved Magic goes to Hell.
       nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
-      noteManualResolutionFromLogs(action.sourceCard, ability.logs);
+      noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
     } else if (action?.type === 'RESOLVE_ABILITY') {
       const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, action.abilityTrigger);
       nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
-      noteManualResolutionFromLogs(action.sourceCard, ability.logs);
+      noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
     } else if (action?.type === 'RESOLVE_COMBAT') {
       const result = resolveCombatAction(
         nextState,
@@ -1679,7 +1704,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       } else {
         const res = executeCardAbility(nextState, meId, summoned, 'SUMMON_JUTI');
         nextState = appendLogs(res.state, res.logs, 'ABILITY');
-        noteManualResolutionFromLogs(summoned, res.logs);
+        noteManualResolutionFromLogs(summoned, res.logs, nextState);
       }
     }
 
@@ -1821,18 +1846,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           showNotification(`เปิดใช้งาน Land Magic "${handCard.card.name}"!`);
           return;
         }
-        // UNSUPPORTED / AMBIGUOUS Land Magic: open the Phase 8 Universal Manual
-        // Effect Resolver so the player resolves the effect legitimately.
+        // UNSUPPORTED / AMBIGUOUS Land Magic: Phase 9.5 first attempts the AI
+        // runtime fallback (continuous registration for Land auras); on any
+        // failure it opens the Phase 8 Universal Manual Effect Resolver.
         nextState = appendLogs(nextState, [
-          `🏔️ ${me.name} ร่าย Land Magic "${handCard.card.name}" — ยังไม่มีตัวจัดการผลอัตโนมัติ เปิดช่องทางแก้ผลด้วยมือ`
+          `🏔️ ${me.name} ร่าย Land Magic "${handCard.card.name}" — กำลังลองแก้ผลด้วย AI ก่อนเปิดช่องทางแก้ผลด้วยมือ`
         ], 'MAGIC_LAND');
         setGameState(nextState);
-        setManualResolution({
-          instanceId: handCard.instanceId,
-          card: handCard.card,
-          status: landClassification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
-        });
-        showNotification(`Land Magic "${handCard.card.name}" ต้องแก้ผลด้วยมือ (Manual Fallback)`);
+        offerAiResolutionOrManual(landInstance, nextState, landClassification, 'MAGIC_LAND');
         return;
       }
 
@@ -1887,7 +1908,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         // Magic Zone for Hell (the reaction pipeline already does this; the
         // direct cast path must too, or resolved Magic lingers on the board).
         nextState = sendResolvedMagicToHell(nextState, meId, handCard);
-        noteManualResolutionFromLogs(handCard, res.logs);
+        noteManualResolutionFromLogs(handCard, res.logs, nextState);
         setGameState(nextState);
         showNotification(res.logs[0] || `ร่าย "${handCard.card.name}" สำเร็จ!`);
         return;
@@ -2076,7 +2097,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       }
       setGameState(nextState);
       setPendingAbility(null);
-      noteManualResolutionFromLogs(pendingAbility.sourceCard, res.logs);
+      noteManualResolutionFromLogs(pendingAbility.sourceCard, res.logs, nextState);
       showNotification(res.logs[0] || 'เปิดใช้งานความสามารถสำเร็จ!');
       return;
     }
@@ -2264,8 +2285,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
     const res = executeCardAbility(gameState, meId, cons, 'CONSTRUCT_ACTIVATE');
     if (res.logs.length > 0) {
-      setGameState(appendLogs(res.state, res.logs, 'CONSTRUCT'));
-      noteManualResolutionFromLogs(cons, res.logs);
+      const loggedState = appendLogs(res.state, res.logs, 'CONSTRUCT');
+      setGameState(loggedState);
+      noteManualResolutionFromLogs(cons, res.logs, loggedState);
       showNotification(res.logs[0]);
     } else {
       setInspectedCard(cons);
@@ -3386,6 +3408,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           </>
         )}
       </main>
+
+      {/* Phase 9.5: non-blocking AI resolution indicator */}
+      {aiResolvingInstanceId && (
+        <div className="fixed top-24 left-1/2 -translate-x-1/2 z-50" role="status" aria-live="polite">
+          <div className="flex items-center gap-2 rounded-full border border-sky-400/50 bg-slate-900/90 px-3 py-1.5 text-xs font-bold text-sky-200 shadow-2xl">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            <span>AI กำลังแปลความสามารถ...</span>
+          </div>
+        </div>
+      )}
 
       {/* Notification Banner */}
       {notification && (
