@@ -563,6 +563,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [showVoidModalPlayerId, setShowVoidModalPlayerId] = useState<string | null>(null);
   const [showMagicModalPlayerId, setShowMagicModalPlayerId] = useState<string | null>(null);
   const [showConstructModalPlayerId, setShowConstructModalPlayerId] = useState<string | null>(null);
+  // Tap-the-deck draw: viewport coords of the deck zone when the draw started,
+  // so a card back can fly from the deck into the hand fan.
+  const ownDeckZoneRef = useRef<HTMLButtonElement | null>(null);
+  const handFanRef = useRef<HTMLDivElement | null>(null);
+  const [drawFlight, setDrawFlight] = useState<{ key: number; x: number; y: number; dx: number; dy: number } | null>(null);
+  const drawFlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [winnerName, setWinnerName] = useState<string | null>(null);
   const [opponentLeft, setOpponentLeft] = useState<boolean>(false);
   // PR3: every peer that dropped out of a 3-4 player room, so the banner can name each one.
@@ -1229,6 +1235,36 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
     setGameState(nextState);
     showNotification('จั่วการ์ดและตื่น Avatar ทั้งหมดแล้ว — เข้าสู่ Main Phase');
+  };
+
+  // Tap-the-deck draw: same engine action as the Draw button, plus a card-back
+  // flight from the deck zone to the hand fan for tactile feedback.
+  const handleDrawAction = () => {
+    if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention) || gameState.reactionWindow || !isMyTurn || winnerName) return;
+    if (gameState.pendingMulliganPlayerId) {
+      showNotification(gameState.pendingMulliganPlayerId === meId
+        ? 'ต้องเปลี่ยนมือเทิร์นแรก (Mulligan) หรือกดเก็บมือเดิมก่อนจั่ว'
+        : `กำลังรอ ${gameState.players[gameState.pendingMulliganPlayerId]?.name ?? 'ผู้เล่น'} เปลี่ยนมือเทิร์นแรก (Mulligan)`);
+      return;
+    }
+    if (gameState.currentPhase !== 'DRAW') {
+      showNotification('จั่วการ์ดได้เฉพาะใน Draw Phase เท่านั้น');
+      return;
+    }
+    const deckRect = ownDeckZoneRef.current?.getBoundingClientRect();
+    const handRect = handFanRef.current?.getBoundingClientRect();
+    if (deckRect && handRect) {
+      if (drawFlightTimer.current) clearTimeout(drawFlightTimer.current);
+      setDrawFlight({
+        key: Date.now(),
+        x: deckRect.left + deckRect.width / 2,
+        y: deckRect.top + deckRect.height / 2,
+        dx: handRect.left + handRect.width / 2 - (deckRect.left + deckRect.width / 2),
+        dy: handRect.top + handRect.height / 2 - (deckRect.top + deckRect.height / 2)
+      });
+      drawFlightTimer.current = setTimeout(() => setDrawFlight(null), 700);
+    }
+    handleDrawPhase();
   };
 
   // Rule Book 3.2 p.19: resolve the opening-hand Mulligan for the local player.
@@ -2983,11 +3019,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <span className="font-mono text-[10px] font-bold text-red-200">{me.hell.length}</span>
                 </div>
 
-                {/* DECK ZONE */}
-                <div className="bot-zone flex-1 rounded-xl p-1.5 flex flex-col items-center justify-center gap-1 text-center">
+                {/* DECK ZONE — tap to draw during your Draw Phase */}
+                <button
+                  type="button"
+                  ref={ownDeckZoneRef}
+                  onClick={handleDrawAction}
+                  aria-label={`จั่วการ์ดจากเด็ค (เหลือ ${me.deck.length} ใบ)`}
+                  title="แตะเด็คเพื่อจั่วการ์ด"
+                  className="bot-zone flex-1 rounded-xl p-1.5 flex flex-col items-center justify-center gap-1 text-center cursor-pointer transition hover:border-amber-400 active:scale-95"
+                >
                   <DeckPile count={me.deck.length} mini={isCompactViewport} />
                   <span className="text-xs sm:text-sm font-black tracking-wider text-amber-300">DECK {me.deck.length}</span>
-                </div>
+                </button>
               </div>
             </div>
           </div>
@@ -3047,7 +3090,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {isMyTurn ? (
               gameState.currentPhase === 'DRAW' ? (
                 <button
-                  onClick={handleDrawPhase}
+                  onClick={handleDrawAction}
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
                 >
                   <Play className="w-3.5 h-3.5" />
@@ -3139,7 +3182,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {/* w-max + mx-auto centers the fan when it fits and stays scrollable from the
                 left edge when the hand is wider than the screen (justify-center alone would
                 clip both sides of an overflowing flex row). */}
-            <div className="bot-hand-fan order-2 overflow-x-auto">
+            <div ref={handFanRef} className="bot-hand-fan order-2 overflow-x-auto">
               <div className="mx-auto flex w-max min-w-full items-end justify-center">
               {me.hand.map((handCard, handIndex) => {
                 const center = (me.hand.length - 1) / 2;
@@ -3809,6 +3852,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           meId={meId}
           onClose={() => setShowOpeningRoll(false)}
         />
+      )}
+
+      {/* Tap-the-deck draw: the card back flies from the deck zone into the hand fan. */}
+      {drawFlight && (
+        <div
+          key={drawFlight.key}
+          aria-hidden="true"
+          className="bot-draw-flight pointer-events-none fixed z-[60]"
+          style={{
+            left: drawFlight.x - 14,
+            top: drawFlight.y - 20,
+            width: 28,
+            height: 40,
+            ['--flight-dx' as string]: `${drawFlight.dx.toFixed(0)}px`,
+            ['--flight-dy' as string]: `${drawFlight.dy.toFixed(0)}px`,
+            ['--flight-rot' as string]: `${drawFlight.dx >= 0 ? 24 : -24}deg`
+          }}
+        >
+          <CardBack className="h-full w-full rounded shadow-lg shadow-black/50" />
+        </div>
       )}
     </div>
   );
