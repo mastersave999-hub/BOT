@@ -332,12 +332,16 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
   );
 };
 
-/** Magic card lying in a zone: art thumbnail + name, so played Magic is recognisable at a glance. */
-const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; small?: boolean }> = ({ card, onClick, small = false }) => (
+/** Magic or Construct card lying in a zone: art thumbnail + name, so played cards are recognisable at a glance. */
+const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; small?: boolean; tone?: 'magic' | 'construct' }> = ({ card, onClick, small = false, tone = 'magic' }) => (
   <button
     type="button"
     onClick={onClick}
-    className={`flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-950/80 pl-0.5 pr-2 transition hover:border-indigo-300 ${small ? 'py-0.5' : 'py-0.5'}`}
+    className={`flex shrink-0 items-center gap-1.5 rounded-lg border pl-0.5 pr-2 transition ${small ? 'py-0.5' : 'py-0.5'} ${
+      tone === 'construct'
+        ? 'border-emerald-500/40 bg-emerald-950/80 hover:border-emerald-300'
+        : 'border-indigo-500/40 bg-indigo-950/80 hover:border-indigo-300'
+    }`}
   >
     <img
       src={card.imageUrl}
@@ -349,8 +353,8 @@ const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; sma
       onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
     />
     <span className="flex min-w-0 flex-col items-start leading-tight">
-      <span className={`max-w-[7rem] truncate font-semibold text-indigo-100 ${small ? 'text-[9px]' : 'text-[10px]'}`}>{card.name}</span>
-      <span className="text-[8px] font-medium text-indigo-300/80">{card.subtype}</span>
+      <span className={`max-w-[7rem] truncate font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${tone === 'construct' ? 'text-emerald-100' : 'text-indigo-100'}`}>{card.name}</span>
+      <span className={`text-[8px] font-medium ${tone === 'construct' ? 'text-emerald-300/80' : 'text-indigo-300/80'}`}>{card.subtype}</span>
     </span>
   </button>
 );
@@ -2304,6 +2308,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               )}
               {boardPlayer.magicZone.map(m => (
                 <MagicChip key={m.instanceId} card={m.card} small onClick={() => setInspectedCard(m)} />
+              ))}
+              {boardPlayer.constructZone.map(c => (
+                <MagicChip key={c.instanceId} card={c.card} small tone="construct" onClick={() => setInspectedCard(c)} />
               ))}
             </div>
             {/* LIFE horizontal fan */}
