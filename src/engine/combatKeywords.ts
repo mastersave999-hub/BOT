@@ -19,7 +19,9 @@ function applyAttackReadySuppress(avatar: CardInstance, turnNumber: number): Par
 
 function findAvatar(state: GameState, id: string): { playerId: string; avatar: CardInstance } | undefined {
   for (const playerId of state.playerOrder) {
-    const avatar = state.players[playerId]?.avatarZone.find(card => card.instanceId === id);
+    const avatar = state.players[playerId]?.avatarZone.find(
+      card => card.instanceId === id && card.card.type !== 'Construct'
+    );
     if (avatar) return { playerId, avatar };
   }
 }
@@ -109,11 +111,11 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
 
 export function canDeclareAttack(state: GameState, attackerId: string, target: AttackTarget): boolean {
   const found = findAvatar(state, attackerId);
-  if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex] || !state.players[target.playerId]) return false;
+  if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex] || !state.players[target.playerId] || !state.playerOrder.includes(target.playerId)) return false;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return false;
   if (target.playerId === found.playerId) return false;
   if (target.type === 'AVATAR') return !!state.players[target.playerId]?.avatarZone.some(card => card.instanceId === target.instanceId);
-  if (target.type === 'CONSTRUCT') return !!state.players[target.playerId]?.constructZone.some(card => card.instanceId === target.instanceId);
+  if (target.type === 'CONSTRUCT') return !!state.players[target.playerId]?.constructZone.some(card => card.instanceId === target.instanceId && card.isFaceUp);
   const defenders = state.players[target.playerId]?.avatarZone ?? [];
   return defenders.length === 0 || avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber);
 }
@@ -133,17 +135,18 @@ export function validateAttackTarget(state: GameState, attackerId: string, targe
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) {
     return `"${found.avatar.card.name}" ขึ้นมือจาก "โรงบาล" — ไม่สามารถโจมตีได้ในเทิร์นนี้`;
   }
-  if (!state.players[target.playerId]) return 'เป้าหมายไม่อยู่ในเกม';
-  if (target.playerId === found.playerId) return 'ห้ามโจมตี Avatar ฝ่ายเรา';
+  if (!state.players[target.playerId] || !state.playerOrder.includes(target.playerId)) return 'เป้าหมายไม่อยู่ในเกม';
+  if (target.playerId === found.playerId) return 'ห้ามโจมตีการ์ดฝ่ายเรา';
   if (target.type === 'AVATAR') {
     return state.players[target.playerId]?.avatarZone.some(card => card.instanceId === target.instanceId)
       ? null
       : 'เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง';
   }
   if (target.type === 'CONSTRUCT') {
-    return state.players[target.playerId]?.constructZone.some(card => card.instanceId === target.instanceId)
-      ? null
-      : 'เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง';
+    const construct = state.players[target.playerId]?.constructZone.find(card => card.instanceId === target.instanceId);
+    if (!construct) return 'เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง';
+    if (!construct.isFaceUp) return 'ไม่สามารถโจมตี Construct ที่คว่ำหน้าอยู่ได้';
+    return null;
   }
   const defenders = state.players[target.playerId]?.avatarZone ?? [];
   return defenders.length === 0 || avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber)
@@ -427,22 +430,30 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   const defenderWasBlanked = resolvedTarget ? isCardAbilitiesBlanked(resolvedTarget, next.turnNumber) : false;
 
   if (redirected.target.type === 'CONSTRUCT' && resolvedTarget) {
-    if (attackPower > calculateNetPower(resolvedTarget)) {
+    const constructPower = calculateNetPower(resolvedTarget);
+    if (attackPower > constructPower) {
       const moved = moveCardBetweenZones(next, {
         instanceId: resolvedTarget.instanceId,
         actorId: attackerPlayerId,
         destination: 'hell',
         destinationPlayerId: getOriginalOwnerId(resolvedTarget),
         effectMove: true,
-        cause: 'COMBAT'
+        cause: 'COMBAT',
+        preventionContext: { attackerPower: attackPower }
       });
       if (!moved.ok) return { ok: false, state, events: [], reason: moved.reason };
       next = moved.state;
-      logs.push(moved.state.players[getOriginalOwnerId(resolvedTarget)].hell.some(card => card.instanceId === resolvedTarget.instanceId)
-        ? `${resolvedTarget.card.name} was destroyed by the Construct attack.`
+      const wasDestroyed = moved.state.players[getOriginalOwnerId(resolvedTarget)]?.hell.some(
+        card => card.instanceId === resolvedTarget.instanceId
+      ) ?? false;
+      if (wasDestroyed) destroyedDefender = true;
+      logs.push(wasDestroyed
+        ? `${resolvedTarget.card.name} (POWER ${constructPower}) was destroyed by ${currentAttacker.card.name} (POWER ${attackPower}).`
         : `${resolvedTarget.card.name} was protected from destruction.`);
     } else {
-      logs.push('Construct attack did not exceed the Construct POWER; no card was destroyed.');
+      logs.push(
+        `ต่อยปูนขำๆ: ${currentAttacker.card.name} (POWER ${attackPower}) did not exceed ${resolvedTarget.card.name} (POWER ${constructPower}); neither card was destroyed.`
+      );
     }
   } else if (redirected.target.type === 'AVATAR' && resolvedTarget) {
     const combat = resolveAvatarCombat(currentAttacker, resolvedTarget, attackPower, next.turnNumber);
@@ -505,7 +516,8 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
 
   // "กระบองแสง คทาวุธ" (BT05-065): wake attacker when it destroyed an opponent Avatar
   // and the opponent still controls at least 1 Avatar (respecting ready suppression).
-  if (destroyedDefender && !destroyedAttacker) {
+  // Rule Book p.23: attacking a Construct does not count as combat.
+  if (redirected.target.type === 'AVATAR' && destroyedDefender && !destroyedAttacker) {
     const survivingAttacker = findAvatar(next, currentAttacker.instanceId)?.avatar;
     const oppStillHasAvatar = (next.players[targetPlayerId]?.avatarZone.length ?? 0) > 0;
     const suppressed = survivingAttacker?.readySuppressTurn !== undefined && survivingAttacker.readySuppressTurn >= next.turnNumber;
@@ -591,11 +603,12 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
 
   // "ทะลุบ้านทะลุโกศ" (BT09-061): if the watched Avatar destroyed an opponent Avatar in
   // combat, reveal the opponent's top face-down LIFE card.
-  for (const watcher of context.battleWinLifeFlipWatchers ?? []) {
-    const wonCombat =
-      (watcher.watchedAvatarId === currentAttacker.instanceId && destroyedDefender) ||
-      (watcher.watchedAvatarId === resolvedTarget?.instanceId && destroyedAttacker);
-    if (!wonCombat) continue;
+  if (redirected.target.type === 'AVATAR') {
+    for (const watcher of context.battleWinLifeFlipWatchers ?? []) {
+      const wonCombat =
+        (watcher.watchedAvatarId === currentAttacker.instanceId && destroyedDefender) ||
+        (watcher.watchedAvatarId === resolvedTarget?.instanceId && destroyedAttacker);
+      if (!wonCombat) continue;
     const opp = next.players[watcher.targetPlayerId];
     if (!opp) continue;
     const topIndex = opp.lifeDeck.findIndex(card => !card.isFaceUp);
@@ -628,6 +641,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       eventId: `${eventIdBase}:bt09-061-life:${topLife.instanceId}`
     }]);
     logs.push(`ทะลุบ้านทะลุโกศ: หงาย LIFE Card ใบบนสุดของ ${opp.name} 1 ใบ`);
+    }
   }
 
   next = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(next)), 'END_OF_BATTLE');

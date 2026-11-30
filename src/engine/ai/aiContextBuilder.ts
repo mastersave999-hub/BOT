@@ -138,6 +138,7 @@ function summarizeCard(instance: CardInstance): AiCardSummary {
     power: instance.card.power,
     symbol: instance.card.symbol ?? null,
     ...(instance.card.type === 'Avatar' ? { isRested: instance.isRested, netPower: calculateNetPower(instance) } : {}),
+    ...(instance.card.type === 'Construct' ? { netPower: calculateNetPower(instance) } : {}),
     classification: classifyCard(instance.card).status,
     mainEffect: instance.card.mainEffect ?? '',
     flags: {

@@ -363,14 +363,29 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
 };
 
 /** Magic or Construct card lying in a zone: art thumbnail + name, so played cards are recognisable at a glance. */
-const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; small?: boolean; tone?: 'magic' | 'construct' }> = ({ card, onClick, small = false, tone = 'magic' }) => (
+const MagicChip: React.FC<{
+  card: CardInstance['card'];
+  onClick: () => void;
+  small?: boolean;
+  tone?: 'magic' | 'construct';
+  netPower?: number;
+  isAttackTarget?: boolean;
+  targetLabel?: string;
+}> = ({ card, onClick, small = false, tone = 'magic', netPower, isAttackTarget = false, targetLabel = 'เป้าหมาย' }) => (
   <button
     type="button"
     onClick={onClick}
-    className={`flex shrink-0 items-center gap-1.5 rounded-lg border pl-0.5 pr-2 transition ${small ? 'py-0.5' : 'py-0.5'} ${
-      tone === 'construct'
-        ? 'border-emerald-500/40 bg-emerald-950/80 hover:border-emerald-300'
-        : 'border-indigo-500/40 bg-indigo-950/80 hover:border-indigo-300'
+    aria-label={
+      isAttackTarget
+        ? `โจมตี Construct ${card.name}${netPower !== undefined ? ` (POWER ${netPower})` : ''}`
+        : `${card.name}${tone === 'construct' && netPower !== undefined ? ` (POWER ${netPower})` : ''}`
+    }
+    className={`relative flex shrink-0 items-center gap-1.5 rounded-lg border pl-0.5 pr-2 transition ${small ? 'py-0.5' : 'py-0.5'} ${
+      isAttackTarget
+        ? 'animate-pulse cursor-pointer border-red-400 bg-red-950/85 ring-2 ring-red-500/70 shadow-[0_0_12px_rgba(239,68,68,0.45)] hover:border-red-300 hover:bg-red-900/80'
+        : tone === 'construct'
+          ? 'border-emerald-500/40 bg-emerald-950/80 hover:border-emerald-300'
+          : 'border-indigo-500/40 bg-indigo-950/80 hover:border-indigo-300'
     }`}
   >
     <img
@@ -383,9 +398,22 @@ const MagicChip: React.FC<{ card: CardInstance['card']; onClick: () => void; sma
       onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
     />
     <span className="flex min-w-0 flex-col items-start leading-tight">
-      <span className={`max-w-[7rem] truncate font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${tone === 'construct' ? 'text-emerald-100' : 'text-indigo-100'}`}>{card.name}</span>
-      <span className={`text-[8px] font-medium ${tone === 'construct' ? 'text-emerald-300/80' : 'text-indigo-300/80'}`}>{card.subtype}</span>
+      <span className={`max-w-[7rem] truncate font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${
+        isAttackTarget ? 'text-red-100' : tone === 'construct' ? 'text-emerald-100' : 'text-indigo-100'
+      }`}>
+        {card.name}
+      </span>
+      <span className={`text-[8px] font-medium ${
+        isAttackTarget ? 'text-red-200' : tone === 'construct' ? 'text-emerald-300/80' : 'text-indigo-300/80'
+      }`}>
+        {tone === 'construct' && netPower !== undefined ? `PWR ${netPower}` : card.subtype}
+      </span>
     </span>
+    {isAttackTarget && (
+      <span className="ml-0.5 rounded bg-red-600 px-1 py-px text-[7px] font-black text-white shadow">
+        {targetLabel}
+      </span>
+    )}
   </button>
 );
 
@@ -689,6 +717,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const canAttackOpponentLife = (targetPlayerId: string): boolean => {
     if (!isAttackDeclared || !activeDeclaredAttackerId) return false;
     return validateAttackTarget(gameState, activeDeclaredAttackerId, { type: 'LIFE', playerId: targetPlayerId }) === null;
+  };
+  const canTargetOpponentConstruct = (targetPlayerId: string, constructInstanceId: string): boolean => {
+    if (!isAttackDeclared || !activeDeclaredAttackerId || gameState.reactionWindow || gameState.pendingEndPhaseDiscardPlayerId || winnerName) return false;
+    return validateAttackTarget(gameState, activeDeclaredAttackerId, {
+      type: 'CONSTRUCT',
+      playerId: targetPlayerId,
+      instanceId: constructInstanceId
+    }) === null;
   };
   // PR3 mobile strip: seat-ordered opponents (eliminated players included) rendered
   // as summary pods on compact phones once the match has 2+ opponents.
@@ -1731,6 +1767,51 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     return { state: nextState, events: result.events };
   };
 
+  const resolveConstructCombatAction = (
+    state: GameState,
+    attackerPlayerId: string,
+    targetPlayerId: string,
+    attackerInstanceId: string,
+    targetConstructId: string
+  ): { state: GameState; events: string[] } => {
+    const attacker = state.players[attackerPlayerId]?.avatarZone.find(card => card.instanceId === attackerInstanceId);
+    const target = state.players[targetPlayerId]?.constructZone.find(card => card.instanceId === targetConstructId);
+    if (!attacker || !target) return { state, events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`] };
+    const context = state.battleContext;
+    let declared: GameState;
+    if (context && context.attackerInstanceId === attackerInstanceId && context.targetType === 'PENDING') {
+      const confirmed = confirmAttackTarget(state, {
+        type: 'CONSTRUCT',
+        playerId: targetPlayerId,
+        instanceId: targetConstructId
+      });
+      if (!confirmed.ok) return { state, events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
+      declared = confirmed.state;
+    } else if (
+      context &&
+      context.attackerInstanceId === attackerInstanceId &&
+      context.targetType === 'CONSTRUCT' &&
+      context.targetPlayerId === targetPlayerId &&
+      context.targetInstanceId === targetConstructId
+    ) {
+      declared = state;
+    } else {
+      const pending = declareAttack(state, attackerInstanceId);
+      if (!pending) return { state, events: [] };
+      const confirmed = confirmAttackTarget(pending, {
+        type: 'CONSTRUCT',
+        playerId: targetPlayerId,
+        instanceId: targetConstructId
+      });
+      if (!confirmed.ok) return { state, events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
+      declared = confirmed.state;
+    }
+    const result = resolveDeclaredBattle(declared);
+    if (!result.ok) return { state, events: [result.reason ?? 'การโจมตี Construct ไม่สำเร็จ'] };
+    const nextState = appendLogs(result.state, result.events, 'COMBAT', attackerPlayerId);
+    return { state: nextState, events: result.events };
+  };
+
   const finishDeferredReactionAction = (state: GameState, action?: DeferredReactionAction) => {
     // Phase A: deferred actions owned by a local AI seat are resolved by the
     // pure AI driver; only human-owned actions reach the UI prompts below.
@@ -2719,7 +2800,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       nextState = appendLogs(res.state, res.logs, 'ABILITY');
     }
     setGameState(nextState);
-    showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" แล้ว — Avatar เข้าสภาพนอน คลิกเป้าหมายฝ่ายตรงข้ามหรือ LIFE`);
+    showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" แล้ว — Avatar เข้าสภาพนอน คลิก Avatar, Construct ฝ่ายตรงข้าม หรือ LIFE`);
   };
 
   const handleAvatarClick = (avatar: CardInstance, isMyAvatar: boolean, targetPlayerId: string = opponentId) => {
@@ -3065,16 +3146,72 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     showNotification(battle.events.join(' '));
   };
 
+  // Attack Opponent Construct directly — only for an already-declared PENDING attack.
+  // Rulebook v3.2 ("ต่อยปูนขำๆ"): Construct is destroyed only if attacker POWER > Construct POWER;
+  // equal or lower POWER destroys neither card.
+  const handleTargetEnemyConstruct = (construct: CardInstance, targetPlayerId: string = opponentId) => {
+    if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
+    if (gameState.reactionWindow || gameState.currentPhase !== 'BATTLE' || !isMyTurn || winnerName) {
+      setInspectedCard(construct);
+      return;
+    }
+    const activeAttackerId = pendingAttackId ?? (
+      selectedAttackerId && attackCommittedId === selectedAttackerId &&
+      gameState.battleContext?.attackerInstanceId === selectedAttackerId &&
+      gameState.battleContext?.targetType === 'PENDING'
+        ? selectedAttackerId
+        : null
+    );
+    if (!activeAttackerId || !gameState.battleContext || gameState.battleContext.attackerInstanceId !== activeAttackerId) {
+      setInspectedCard(construct);
+      return;
+    }
+
+    const attacker = me.avatarZone.find(c => c.instanceId === activeAttackerId);
+    if (!attacker) return;
+
+    const targetBlockReason = validateAttackTarget(gameState, attacker.instanceId, {
+      type: 'CONSTRUCT',
+      playerId: targetPlayerId,
+      instanceId: construct.instanceId
+    });
+    if (targetBlockReason) {
+      showNotification(targetBlockReason);
+      return;
+    }
+
+    const decision = beginDispatch(
+      dispatchGuardRef.current,
+      `attack-construct:${attacker.instanceId}:${targetPlayerId}:${construct.instanceId}`,
+      Date.now()
+    );
+    dispatchGuardRef.current = decision.guard;
+    if (!decision.allowed) return;
+
+    const combatResult = resolveConstructCombatAction(
+      gameState,
+      meId,
+      targetPlayerId,
+      attacker.instanceId,
+      construct.instanceId
+    );
+    setGameState(combatResult.state);
+    setSelectedAttackerId(null);
+    setAttackCommittedId(null);
+    setPendingHelperInstanceId(null);
+    showNotification(combatResult.events[combatResult.events.length - 1] ?? 'การโจมตี Construct สิ้นสุดลง');
+  };
+
   // PR3: tapping a summary pod toggles its accordion; while a DECLARED attacker
   // (committed through the ประกาศโจมตี button) is selected the tap instead marks
   // that opponent as the attack target and expands their board so the player can
-  // aim precisely (Avatar or LIFE) before confirming.
+  // aim precisely (Avatar, Construct or LIFE) before confirming.
   const handleOpponentPodTap = (pod: OpponentPodModel) => {
     if (pod.isEliminated) return;
     if (isAttackDeclared) {
       setSelectedTargetPlayerId(pod.playerId);
       setFocusedOpponentId(pod.playerId);
-      showNotification(`เลือก "${pod.name}" เป็นเป้าโจมตี — แตะ Avatar หรือ LIFE เพื่อยืนยัน`);
+      showNotification(`เลือก "${pod.name}" เป็นเป้าโจมตี — แตะ Avatar, Construct หรือ LIFE เพื่อยืนยัน`);
       return;
     }
     setFocusedOpponentId(current => (current === pod.playerId ? null : pod.playerId));
@@ -3222,9 +3359,21 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               {boardPlayer.magicZone.map(m => (
                 <MagicChip key={m.instanceId} card={m.card} small onClick={() => setInspectedCard(m)} />
               ))}
-              {boardPlayer.constructZone.map(c => (
-                <MagicChip key={c.instanceId} card={c.card} small tone="construct" onClick={() => setInspectedCard(c)} />
-              ))}
+              {boardPlayer.constructZone.map(c => {
+                const isConstructTarget = canTargetOpponentConstruct(boardPlayerId, c.instanceId);
+                return (
+                  <MagicChip
+                    key={c.instanceId}
+                    card={c.card}
+                    small
+                    tone="construct"
+                    netPower={calculateNetPower(c)}
+                    isAttackTarget={isConstructTarget}
+                    targetLabel="โจมตี"
+                    onClick={() => isConstructTarget ? handleTargetEnemyConstruct(c, boardPlayerId) : setInspectedCard(c)}
+                  />
+                );
+              })}
             </div>
             {/* LIFE horizontal fan */}
             <div
@@ -3365,9 +3514,21 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </button>
               {boardPlayer.constructZone.length > 0 && (
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                  {boardPlayer.constructZone.map(c => (
-                    <MagicChip key={c.instanceId} card={c.card} small tone="construct" onClick={() => setInspectedCard(c)} />
-                  ))}
+                  {boardPlayer.constructZone.map(c => {
+                    const isConstructTarget = canTargetOpponentConstruct(boardPlayerId, c.instanceId);
+                    return (
+                      <MagicChip
+                        key={c.instanceId}
+                        card={c.card}
+                        small
+                        tone="construct"
+                        netPower={calculateNetPower(c)}
+                        isAttackTarget={isConstructTarget}
+                        targetLabel="โจมตี"
+                        onClick={() => isConstructTarget ? handleTargetEnemyConstruct(c, boardPlayerId) : setInspectedCard(c)}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -3742,6 +3903,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       key={cons.instanceId}
                       card={cons.card}
                       tone="construct"
+                      netPower={calculateNetPower(cons)}
                       onClick={() => handleConstructClick(cons)}
                     />
                   ))
@@ -4050,8 +4212,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       })}
                       <span className="text-[10px] text-red-200">
                         {legalLifeTargets.length > 0
-                          ? 'ประกาศโจมตีแล้ว — กดปุ่มโจมตี LIFE ด้านบน หรือแตะเป้าฝ่ายตรงข้าม'
-                          : 'ประกาศโจมตีแล้ว — ยังมี Avatar ขวางอยู่ แตะ Avatar คู่แข่งเพื่อโจมตี'}
+                          ? 'ประกาศโจมตีแล้ว — กดปุ่มโจมตี LIFE ด้านบน หรือแตะ Avatar / Construct คู่แข่ง'
+                          : 'ประกาศโจมตีแล้ว — ยังมี Avatar ขวางอยู่ แตะ Avatar หรือ Construct คู่แข่งเพื่อโจมตี'}
                       </span>
                       {pendingHelper && helperKeyword && (
                         <button
@@ -4813,28 +4975,55 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             </div>
             <p className="text-[10px] text-slate-500">Construct บนสนาม (สูงสุด 3 ใบ ห้ามชื่อซ้ำ) — แตะการ์ดเพื่อดูรายละเอียด</p>
             <div className="grid grid-cols-3 gap-2">
-              {constructPlayer.constructZone.map(c => (
-                <button
-                  key={c.instanceId}
-                  type="button"
-                  onClick={() => setInspectedCard(c)}
-                  aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
-                  className="relative overflow-hidden rounded-lg border-2 border-slate-800 text-left transition hover:border-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-                >
-                  <img
-                    src={c.card.imageUrl}
-                    alt={c.card.name}
-                    crossOrigin="anonymous"
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                    className="h-24 w-full object-cover"
-                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
-                  />
-                  <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
-                    {c.card.name}
-                  </span>
-                </button>
-              ))}
+              {constructPlayer.constructZone.map(c => {
+                const isConstructTarget = constructPlayerId !== meId && canTargetOpponentConstruct(constructPlayerId, c.instanceId);
+                const constructPower = calculateNetPower(c);
+                return (
+                  <button
+                    key={c.instanceId}
+                    type="button"
+                    onClick={() => {
+                      if (isConstructTarget) {
+                        setShowConstructModalPlayerId(null);
+                        handleTargetEnemyConstruct(c, constructPlayerId);
+                      } else {
+                        setInspectedCard(c);
+                      }
+                    }}
+                    aria-label={
+                      isConstructTarget
+                        ? `โจมตี Construct ${c.card.name} (POWER ${constructPower})`
+                        : `ดูรายละเอียดการ์ด ${c.card.name}`
+                    }
+                    className={`relative overflow-hidden rounded-lg border-2 text-left transition focus-visible:outline-none focus-visible:ring-2 ${
+                      isConstructTarget
+                        ? 'animate-pulse border-red-400 ring-2 ring-red-500/60 hover:border-red-300 focus-visible:ring-red-400'
+                        : 'border-slate-800 hover:border-amber-500 focus-visible:ring-amber-400'
+                    }`}
+                  >
+                    <img
+                      src={c.card.imageUrl}
+                      alt={c.card.name}
+                      crossOrigin="anonymous"
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="h-24 w-full object-cover"
+                      onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                    />
+                    <span className="absolute right-1 top-1 rounded bg-slate-950/90 px-1 py-0.5 font-mono text-[8px] font-black text-emerald-300">
+                      PWR {constructPower}
+                    </span>
+                    {isConstructTarget && (
+                      <span className="absolute left-1 top-1 rounded bg-red-600 px-1 py-0.5 text-[8px] font-black text-white shadow">
+                        โจมตีได้
+                      </span>
+                    )}
+                    <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                      {c.card.name}
+                    </span>
+                  </button>
+                );
+              })}
               {constructPlayer.constructZone.length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มี Construct บนสนาม</div>
               )}

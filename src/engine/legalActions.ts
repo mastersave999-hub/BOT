@@ -235,6 +235,7 @@ export function deriveLegalAvatarActions(
   const player = state.players[playerId];
   if (!player) return [];
   if (!player.avatarZone.some(card => card.instanceId === avatar.instanceId)) return [];
+  if (avatar.card.type === 'Construct') return [];
   if (isNotActivePlayer(state, playerId)) return [];
   if (state.currentPhase !== 'BATTLE') return [];
   if (blockedByPendingChoice(state)) return [];

@@ -197,6 +197,7 @@ export type DeferredReactionAction =
       type: 'START_ATTACK';
       actorId: string;
       sourceCard: CardInstance;
+      preferredTargetId?: string;
     }
   | {
       type: 'RESOLVE_COMBAT';

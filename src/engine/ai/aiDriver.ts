@@ -642,25 +642,143 @@ function resolveAiLifeAttack(
   return { state: appendEventLog(result.state, result.events, 'ATTACK_LIFE', attackerPlayerId), events: result.events };
 }
 
-interface AttackTargetChoice {
+function resolveAiConstructAttack(
+  state: GameState,
+  attackerPlayerId: string,
+  targetPlayerId: string,
+  attackerInstanceId: string,
+  targetConstructId: string
+): CombatResolution {
+  const context = state.battleContext;
+  let declared: GameState;
+  if (context && context.attackerInstanceId === attackerInstanceId && context.targetType === 'PENDING') {
+    const confirmed = confirmAttackTarget(state, {
+      type: 'CONSTRUCT',
+      playerId: targetPlayerId,
+      instanceId: targetConstructId
+    });
+    if (!confirmed.ok) {
+      return {
+        state: closePendingBattle(state),
+        events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมาย Construct ไม่ถูกต้อง']
+      };
+    }
+    declared = confirmed.state;
+  } else if (
+    context &&
+    context.attackerInstanceId === attackerInstanceId &&
+    context.targetType === 'CONSTRUCT' &&
+    context.targetPlayerId === targetPlayerId &&
+    context.targetInstanceId === targetConstructId
+  ) {
+    declared = state;
+  } else {
+    const pending = declareAttack(state, attackerInstanceId);
+    if (!pending) return { state, events: ['การโจมตี Construct ไม่ถูกต้อง'] };
+    const confirmed = confirmAttackTarget(pending, {
+      type: 'CONSTRUCT',
+      playerId: targetPlayerId,
+      instanceId: targetConstructId
+    });
+    if (!confirmed.ok) {
+      return {
+        state: closePendingBattle(pending),
+        events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมาย Construct ไม่ถูกต้อง']
+      };
+    }
+    declared = confirmed.state;
+  }
+  const result = resolveDeclaredBattle(declared);
+  if (!result.ok) return { state: closePendingBattle(declared), events: [result.reason ?? 'การโจมตี Construct ไม่สำเร็จ'] };
+  return { state: appendEventLog(result.state, result.events, 'COMBAT', attackerPlayerId), events: result.events };
+}
+
+export interface AttackTargetChoice {
   targetPlayerId: string;
+  targetType: 'AVATAR' | 'CONSTRUCT' | 'LIFE';
   /** undefined = direct LIFE attack */
   targetInstanceId?: string;
 }
 
-/** Picks the best legal target for an attacker, honouring the โล่มนุษย์ shield rule. */
-export function chooseCombatTarget(state: GameState, aiPlayerId: string, attacker: CardInstance): AttackTargetChoice | null {
+function scoreConstructThreat(construct: CardInstance, constructPower: number): number {
+  const hasContinuous = (construct.continuousEffects?.length ?? 0) > 0 ||
+    (construct.cardTextContinuousEffects?.length ?? 0) > 0 ||
+    (construct.aiCompiledContinuousEffects?.length ?? 0) > 0 ||
+    /ต่อเนื่อง/.test(construct.card.mainEffect ?? '');
+  const hasActivated = (construct.registeredActivatedAbilities?.length ?? 0) > 0 ||
+    /สั่งใช้|เทิร์นละครั้ง/.test(construct.card.mainEffect ?? '');
+  const hasHighImpactText = /ทำลาย|POWER|Cost|โล่มนุษย์|ลูกฮึด|สามัคคี|สอดแนม|นรก|มิติมืด/.test(construct.card.mainEffect ?? '');
+  const hasAutomaticShield = construct.preventionShields?.some(shield =>
+    shield.kind === 'DESTRUCTION' && (shield.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && shield.usesRemaining !== 0
+  ) ?? false;
+  const threatBonus =
+    Math.min(8, construct.card.cost * 1.5 + constructPower * 0.5) +
+    (hasContinuous ? 5 : 0) +
+    (hasActivated ? 3 : 0) +
+    (hasHighImpactText ? 3 : 0) -
+    (hasAutomaticShield ? 10 : 0);
+  return 18 + threatBonus;
+}
+
+function chooseBestCombatTarget(
+  state: GameState,
+  aiPlayerId: string,
+  attacker: CardInstance,
+  preferredTargetId?: string
+): { choice: AttackTargetChoice; score: number } | null {
   const attackerPower = calculateNetPower(attacker);
-  const canBypassShield = avatarHasKeyword(attacker, 'แทงหลัง') || avatarHasKeyword(attacker, 'เตะไข่');
-  const directLifeAllowed = avatarHasKeyword(attacker, 'เตะไข่');
+  const canBypassShield = avatarHasKeyword(attacker, 'แทงหลัง', state.turnNumber) || avatarHasKeyword(attacker, 'เตะไข่', state.turnNumber);
+  const directLifeAllowed = avatarHasKeyword(attacker, 'เตะไข่', state.turnNumber);
+
+  if (preferredTargetId) {
+    for (const opponentId of state.playerOrder) {
+      if (opponentId === aiPlayerId) continue;
+      const opponent = state.players[opponentId];
+      if (!opponent) continue;
+      if (preferredTargetId === opponentId || preferredTargetId === `${opponentId}:LIFE`) {
+        if (!validateAttackTarget(state, attacker.instanceId, { type: 'LIFE', playerId: opponentId })) {
+          return { choice: { targetPlayerId: opponentId, targetType: 'LIFE' }, score: 100 };
+        }
+      }
+      const preferredAvatar = opponent.avatarZone.find(card => card.instanceId === preferredTargetId);
+      if (preferredAvatar && !validateAttackTarget(state, attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: opponentId,
+        instanceId: preferredAvatar.instanceId
+      })) {
+        return {
+          choice: { targetPlayerId: opponentId, targetType: 'AVATAR', targetInstanceId: preferredAvatar.instanceId },
+          score: 25
+        };
+      }
+      const preferredConstruct = opponent.constructZone.find(card => card.instanceId === preferredTargetId);
+      if (
+        preferredConstruct &&
+        attackerPower > calculateNetPower(preferredConstruct) &&
+        !validateAttackTarget(state, attacker.instanceId, {
+          type: 'CONSTRUCT',
+          playerId: opponentId,
+          instanceId: preferredConstruct.instanceId
+        })
+      ) {
+        return {
+          choice: { targetPlayerId: opponentId, targetType: 'CONSTRUCT', targetInstanceId: preferredConstruct.instanceId },
+          score: scoreConstructThreat(preferredConstruct, calculateNetPower(preferredConstruct))
+        };
+      }
+    }
+  }
+
   let best: { choice: AttackTargetChoice; score: number } | null = null;
   for (const opponentId of state.playerOrder) {
     if (opponentId === aiPlayerId) continue;
     const opponent = state.players[opponentId];
     if (!opponent) continue;
-    const shieldAvatars = opponent.avatarZone.filter(avatar => avatarHasKeyword(avatar, 'โล่มนุษย์'));
+    const shieldAvatars = opponent.avatarZone.filter(avatar => avatarHasKeyword(avatar, 'โล่มนุษย์', state.turnNumber));
+    const readyShieldAvatars = shieldAvatars.filter(avatar => !avatar.isRested);
+
     for (const defender of opponent.avatarZone) {
-      const mustHitShield = shieldAvatars.length > 0 && !avatarHasKeyword(defender, 'โล่มนุษย์') && !canBypassShield;
+      const mustHitShield = shieldAvatars.length > 0 && !avatarHasKeyword(defender, 'โล่มนุษย์', state.turnNumber) && !canBypassShield;
       if (mustHitShield) continue;
       const defenderPower = calculateNetPower(defender);
       let score: number;
@@ -668,17 +786,50 @@ export function chooseCombatTarget(state: GameState, aiPlayerId: string, attacke
       else if (attackerPower === defenderPower) score = 4; // even trade
       else continue;
       if (!best || score > best.score) {
-        best = { choice: { targetPlayerId: opponentId, targetInstanceId: defender.instanceId }, score };
+        best = { choice: { targetPlayerId: opponentId, targetType: 'AVATAR', targetInstanceId: defender.instanceId }, score };
       }
     }
+
+    // Rulebook v3.2 Construct attack ("ต่อยปูนขำๆ"): only attack Constructs when
+    // attacker POWER strictly exceeds Construct POWER and no ready โล่มนุษย์ intercepts.
+    if (readyShieldAvatars.length === 0) {
+      for (const construct of opponent.constructZone) {
+        if (validateAttackTarget(state, attacker.instanceId, {
+          type: 'CONSTRUCT',
+          playerId: opponentId,
+          instanceId: construct.instanceId
+        })) continue;
+        const constructPower = calculateNetPower(construct);
+        if (attackerPower <= constructPower) continue;
+        const score = scoreConstructThreat(construct, constructPower);
+        if (!best || score > best.score) {
+          best = {
+            choice: { targetPlayerId: opponentId, targetType: 'CONSTRUCT', targetInstanceId: construct.instanceId },
+            score
+          };
+        }
+      }
+    }
+
     if (opponent.avatarZone.length === 0 || directLifeAllowed) {
-      const lifeScore = 12 + (opponent.avatarZone.length === 0 ? 8 : 0);
+      const isLethalLife = (opponent.isCritical || opponent.lifeDeck.every(c => c.isFaceUp)) && attackerPower > 0;
+      const lifeScore = isLethalLife ? 100 : 12 + (opponent.avatarZone.length === 0 ? 8 : 0);
       if (!best || lifeScore > best.score) {
-        best = { choice: { targetPlayerId: opponentId }, score: lifeScore };
+        best = { choice: { targetPlayerId: opponentId, targetType: 'LIFE' }, score: lifeScore };
       }
     }
   }
-  return best?.choice ?? null;
+  return best;
+}
+
+/** Picks the best legal target for an attacker, honouring the โล่มนุษย์ shield rule and Construct combat rules. */
+export function chooseCombatTarget(
+  state: GameState,
+  aiPlayerId: string,
+  attacker: CardInstance,
+  preferredTargetId?: string
+): AttackTargetChoice | null {
+  return chooseBestCombatTarget(state, aiPlayerId, attacker, preferredTargetId)?.choice ?? null;
 }
 
 /**
@@ -687,23 +838,34 @@ export function chooseCombatTarget(state: GameState, aiPlayerId: string, attacke
  * so no favorable trade remains: chooses any legal target to finish the battle.
  */
 function chooseFallbackAttackTarget(state: GameState, aiPlayerId: string, attacker: CardInstance): AttackTargetChoice | null {
-  const canBypassShield = avatarHasKeyword(attacker, 'แทงหลัง') || avatarHasKeyword(attacker, 'เตะไข่');
+  const canBypassShield = avatarHasKeyword(attacker, 'แทงหลัง', state.turnNumber) || avatarHasKeyword(attacker, 'เตะไข่', state.turnNumber);
   for (const opponentId of state.playerOrder) {
     if (opponentId === aiPlayerId) continue;
     const opponent = state.players[opponentId];
     if (!opponent) continue;
     if (!validateAttackTarget(state, attacker.instanceId, { type: 'LIFE', playerId: opponentId })) {
-      return { targetPlayerId: opponentId };
+      return { targetPlayerId: opponentId, targetType: 'LIFE' };
     }
     const readyShield = !canBypassShield
-      ? opponent.avatarZone.find(avatar => !avatar.isRested && avatarHasKeyword(avatar, 'โล่มนุษย์'))
+      ? opponent.avatarZone.find(avatar => !avatar.isRested && avatarHasKeyword(avatar, 'โล่มนุษย์', state.turnNumber))
       : undefined;
     if (readyShield && !validateAttackTarget(state, attacker.instanceId, { type: 'AVATAR', playerId: opponentId, instanceId: readyShield.instanceId })) {
-      return { targetPlayerId: opponentId, targetInstanceId: readyShield.instanceId };
+      return { targetPlayerId: opponentId, targetType: 'AVATAR', targetInstanceId: readyShield.instanceId };
+    }
+    // Prefer a face-up Construct fallback ("ต่อยปูนขำๆ" loses nothing) over suiciding into a stronger Avatar.
+    const legalConstruct = opponent.constructZone.find(construct =>
+      !validateAttackTarget(state, attacker.instanceId, {
+        type: 'CONSTRUCT',
+        playerId: opponentId,
+        instanceId: construct.instanceId
+      })
+    );
+    if (legalConstruct) {
+      return { targetPlayerId: opponentId, targetType: 'CONSTRUCT', targetInstanceId: legalConstruct.instanceId };
     }
     const weakest = [...opponent.avatarZone].sort((a, b) => calculateNetPower(a) - calculateNetPower(b))[0];
     if (weakest && !validateAttackTarget(state, attacker.instanceId, { type: 'AVATAR', playerId: opponentId, instanceId: weakest.instanceId })) {
-      return { targetPlayerId: opponentId, targetInstanceId: weakest.instanceId };
+      return { targetPlayerId: opponentId, targetType: 'AVATAR', targetInstanceId: weakest.instanceId };
     }
   }
   return null;
@@ -800,16 +962,18 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
         }
         break;
       }
-      const target = chooseCombatTarget(nextState, aiPlayerId, freshAttacker) ??
+      const target = chooseCombatTarget(nextState, aiPlayerId, freshAttacker, action.preferredTargetId) ??
         (nextState.battleContext ? chooseFallbackAttackTarget(nextState, aiPlayerId, freshAttacker) : null);
       if (!target) {
         nextState = closePendingBattle(nextState);
         logs.push(`${ai.name} ไม่พบเป้าหมายที่โจมตีได้ — งดโจมตี`);
         break;
       }
-      const combat = target.targetInstanceId
-        ? resolveAiCombat(nextState, aiPlayerId, target.targetPlayerId, freshAttacker.instanceId, target.targetInstanceId)
-        : resolveAiLifeAttack(nextState, aiPlayerId, target.targetPlayerId, freshAttacker.instanceId);
+      const combat = target.targetType === 'CONSTRUCT' && target.targetInstanceId
+        ? resolveAiConstructAttack(nextState, aiPlayerId, target.targetPlayerId, freshAttacker.instanceId, target.targetInstanceId)
+        : target.targetType === 'AVATAR' && target.targetInstanceId
+          ? resolveAiCombat(nextState, aiPlayerId, target.targetPlayerId, freshAttacker.instanceId, target.targetInstanceId)
+          : resolveAiLifeAttack(nextState, aiPlayerId, target.targetPlayerId, freshAttacker.instanceId);
       nextState = combat.state;
       logs.push(...combat.events);
       break;
@@ -1220,10 +1384,9 @@ function runAiBattleStep(state: GameState, aiPlayerId: string): AiStepOutcome {
   let best: { attacker: CardInstance; score: number } | null = null;
   for (const avatar of ai.avatarZone) {
     if (!deriveLegalAvatarActions(state, aiPlayerId, avatar).some(action => action.kind === 'DECLARE_ATTACK')) continue;
-    const target = chooseCombatTarget(state, aiPlayerId, avatar);
-    if (!target) continue;
-    const score = target.targetInstanceId ? 20 : 12;
-    if (!best || score > best.score) best = { attacker: avatar, score };
+    const candidate = chooseBestCombatTarget(state, aiPlayerId, avatar);
+    if (!candidate) continue;
+    if (!best || candidate.score > best.score) best = { attacker: avatar, score: candidate.score };
   }
   if (!best) return advanceFromPhase(state, aiPlayerId, 'BATTLE');
   return applyAiAttackDeclaration(state, aiPlayerId, best.attacker.instanceId);
@@ -1238,7 +1401,8 @@ function runAiBattleStep(state: GameState, aiPlayerId: string): AiStepOutcome {
 export function applyAiAttackDeclaration(
   state: GameState,
   aiPlayerId: string,
-  attackerInstanceId: string
+  attackerInstanceId: string,
+  preferredTargetId?: string
 ): AiStepOutcome {
   const ai = state.players[aiPlayerId];
   const attacker = ai?.avatarZone.find(card => card.instanceId === attackerInstanceId);
@@ -1266,7 +1430,12 @@ export function applyAiAttackDeclaration(
       targetCardName: declaredAttacker.card.name,
       sourceCardName: declaredAttacker.card.name
     },
-    { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: declaredAttacker }
+    {
+      type: 'START_ATTACK',
+      actorId: aiPlayerId,
+      sourceCard: declaredAttacker,
+      ...(preferredTargetId ? { preferredTargetId } : {})
+    }
   );
   if (attackWindow !== declared) {
     return {

@@ -190,7 +190,7 @@ function applyLlmDecision(
     }
     case 'DECLARE_ATTACK': {
       if (!option.cardInstanceId) return null;
-      const outcome = applyAiAttackDeclaration(state, aiPlayerId, option.cardInstanceId);
+      const outcome = applyAiAttackDeclaration(state, aiPlayerId, option.cardInstanceId, targetId);
       if (outcome.kind === 'WAITING') return null;
       return withPlan(outcome);
     }
