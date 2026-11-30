@@ -7,6 +7,7 @@ import { Playmat } from '../components/game/Playmat';
 import { DeckBuilder } from '../components/deck/DeckBuilder';
 import { CardLibraryView } from '../components/deck/CardLibraryView';
 import { MatchmakingLobby } from '../components/lobby/MatchmakingLobby';
+import { FriendsScreen } from '../components/friends/FriendsScreen';
 import { RulebookModal } from '../components/game/RulebookModal';
 import { AuthModal } from '../components/auth/AuthModal';
 import { ProfileMenu } from '../components/auth/ProfileMenu';
@@ -127,7 +128,7 @@ function ClerkHomeShell() {
 }
 
 function HomeShell({ clerk }: { clerk: ClerkAuth }) {
-  const [currentView, setCurrentView] = useState<'HOME' | 'DECK_BUILDER' | 'LIBRARY' | 'LOBBY' | 'GAME'>('HOME');
+  const [currentView, setCurrentView] = useState<'HOME' | 'DECK_BUILDER' | 'LIBRARY' | 'FRIENDS' | 'LOBBY' | 'GAME'>('HOME');
   const [gameMode, setGameMode] = useState<'DUEL' | 'AD_MUA'>('DUEL');
   const [initialGameState, setInitialGameState] = useState<GameState | null>(null);
   const [onlineSession, setOnlineSession] = useState<MatchSession | null>(null);
@@ -402,6 +403,10 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     );
   }
 
+  if (currentView === 'FRIENDS') {
+    return <FriendsScreen user={user} onBack={() => setCurrentView('HOME')} />;
+  }
+
   if (currentView === 'LOBBY') {
     const { main, life } = resolveDecks(customMainDeck, customLifeDeck);
     return (
@@ -581,6 +586,13 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
             >
               <Globe className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
               ห้องออนไลน์ 2–4 คน
+            </button>
+            <button
+              onClick={() => setCurrentView('FRIENDS')}
+              className="col-span-2 flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-sky-200 shadow transition hover:border-sky-400/60 hover:bg-slate-900"
+            >
+              <Users className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              เพื่อน (เพิ่มเพื่อน / คำขอเป็นเพื่อน)
             </button>
             <button
               onClick={() => {

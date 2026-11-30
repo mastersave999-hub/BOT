@@ -2,9 +2,9 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
-import { BellRing, Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes, Link2, Library, Users } from 'lucide-react';
+import { BellRing, Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes, Link2, Library } from 'lucide-react';
 import type { GameState, RoomRuleMode } from '../../engine/types';
-import type { FriendsSnapshot, RoomInvite, SavedDeck } from '../../engine/authTypes';
+import type { RoomInvite, SavedDeck } from '../../engine/authTypes';
 import {
   buildRoomInviteUrl,
   hostRoom,
@@ -20,13 +20,12 @@ import {
 import { deckViolatesAutoStrict } from '../../engine/hybridMode';
 import {
   dismissRoomInvite,
-  fetchFriends,
   fetchRoomInvites,
   registerActiveRoom,
   unregisterActiveRoom
 } from '../../engine/friendsService';
 import { LobbyMusicToggle } from './LobbyMusicToggle';
-import { FRIENDS_KEY, FriendsPanel } from './FriendsPanel';
+import { RoomInviteStrip } from './RoomInviteStrip';
 
 export interface LobbyUser {
   id: string;
@@ -74,22 +73,15 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   const [capacity, setCapacity] = useState<number>(2);
   const controllerRef = useRef<RoomController | HostController | null>(null);
   const hostControllerRef = useRef<HostController | null>(null);
-  const [isFriendsOpen, setIsFriendsOpen] = useState(false);
   const registeredRoomRef = useRef<string | null>(null);
 
-  // Friends + incoming room invites only exist for signed-in players.
-  const { data: friendsSnapshot } = useSWR<FriendsSnapshot, Error>(
-    user ? FRIENDS_KEY : null,
-    fetchFriends,
-    { refreshInterval: 15000, keepPreviousData: true }
-  );
+  // Incoming room invites only exist for signed-in players.
   const { data: invites = [], mutate: mutateInvites } = useSWR<RoomInvite[], Error>(
     user ? 'room-invites' : null,
     fetchRoomInvites,
     { refreshInterval: 8000, keepPreviousData: true }
   );
   const latestInvite = invites[0] ?? null;
-  const pendingRequestCount = friendsSnapshot?.incoming.length ?? 0;
 
   useEffect(() => {
     return () => {
@@ -206,20 +198,6 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
         </button>
         <h1 className="text-center text-base sm:text-lg font-bold text-amber-400">ระบบจับคู่ & เล่นกับเพื่อนออนไลน์</h1>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setIsFriendsOpen(true)}
-            aria-label={`เปิดรายชื่อเพื่อน${pendingRequestCount > 0 ? ` (มีคำขอใหม่ ${pendingRequestCount} รายการ)` : ''}`}
-            className="relative whitespace-nowrap p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition"
-          >
-            <Users className="w-4 h-4" />
-            เพื่อน
-            {pendingRequestCount > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-black text-white tabular-nums">
-                {pendingRequestCount}
-              </span>
-            )}
-          </button>
           <LobbyMusicToggle compact />
         </div>
       </header>
@@ -352,6 +330,8 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                 </p>
 
                 <RosterList names={roster} capacity={capacity} />
+
+                <RoomInviteStrip key={generatedRoomCode} user={user} roomCode={generatedRoomCode} mode={hostMode} />
               </>
             ) : null}
 
@@ -503,13 +483,6 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
       <footer className="text-xs text-slate-600 text-center">
         เชื่อมต่อตรงระหว่างผู้เล่น (P2P) ไม่ต้องติดตั้งโปรแกรมเสริม
       </footer>
-
-      <FriendsPanel
-        isOpen={isFriendsOpen}
-        onClose={() => setIsFriendsOpen(false)}
-        user={user}
-        hostedRoom={generatedRoomCode ? { code: generatedRoomCode, mode: hostMode } : null}
-      />
     </div>
   );
 };

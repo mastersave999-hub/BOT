@@ -2,80 +2,70 @@
 
 import React, { useState } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
-import { Check, Loader2, Send, Trash2, UserPlus, Users, X } from 'lucide-react'
+import { ArrowLeft, Check, Loader2, Send, Trash2, UserPlus, Users } from 'lucide-react'
 import type { FriendRequestEntry, FriendSummary, FriendsSnapshot } from '../../engine/authTypes'
-import type { RoomMode } from '../../engine/multiplayer'
 import {
   fetchFriends,
   removeFriend,
   respondToFriendRequest,
   sendFriendRequest,
-  sendRoomInvite,
 } from '../../engine/friendsService'
 
-// Shared SWR key so the lobby badge and this panel read the same snapshot.
+// Shared SWR key so the lobby invite strip and this screen read the same snapshot.
 export const FRIENDS_KEY = 'friends-snapshot'
 
-interface FriendsPanelProps {
-  isOpen: boolean
-  onClose: () => void
-  /** Null when the visitor is a guest — friends require an account. */
-  user: { id: string; username: string; avatarUrl: string | null } | null
-  /** Active hosted room; when present friends can be invited with one tap. */
-  hostedRoom: { code: string; mode: RoomMode } | null
+export interface FriendsUser {
+  id: string
+  username: string
+  avatarUrl: string | null
 }
 
-export const FriendsPanel: React.FC<FriendsPanelProps> = ({ isOpen, onClose, user, hostedRoom }) => {
+interface FriendsScreenProps {
+  user: FriendsUser | null
+  onBack: () => void
+}
+
+/**
+ * Dedicated full-page friends menu — separate from the online lobby.
+ * A real page with a working back button, not an overlay, so it can never trap the player.
+ */
+export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) => {
   const { data } = useSWR<FriendsSnapshot, Error>(user ? FRIENDS_KEY : null, fetchFriends, {
+    refreshInterval: 15000,
     keepPreviousData: true,
   })
   const pendingRequestCount = data?.incoming.length ?? 0
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm font-kanit" onClick={onClose}>
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="friends-title"
-        className="relative flex max-h-[85vh] w-full max-w-md flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <h2 id="friends-title" className="flex items-center gap-2 text-sm font-bold text-amber-400">
-            <Users className="h-4 w-4" aria-hidden="true" />
-            เพื่อน
-            {pendingRequestCount > 0 && (
-              <span className="rounded-full bg-red-600 px-1.5 text-[10px] font-black text-white tabular-nums">{pendingRequestCount}</span>
-            )}
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="ปิดรายชื่อเพื่อน"
-            className="rounded-full bg-slate-800 p-1 text-slate-400 transition hover:bg-slate-700 hover:text-white"
-          >
-            <X aria-hidden="true" className="h-4 w-4" />
-          </button>
-        </header>
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-kanit flex flex-col items-center p-6">
+      <header className="w-full max-w-2xl grid grid-cols-[auto_1fr_auto] items-center gap-2 py-4 border-b border-slate-800">
+        <button
+          type="button"
+          onClick={onBack}
+          className="whitespace-nowrap p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition"
+        >
+          <ArrowLeft className="w-4 h-4" /> ย้อนกลับ
+        </button>
+        <h1 className="text-center text-base sm:text-lg font-bold text-amber-400">เพื่อน</h1>
+        <span className="w-[92px]" aria-hidden="true" />
+      </header>
 
+      <main className="w-full max-w-2xl flex-1 py-6">
         {!user ? (
-          <div className="px-6 py-10 text-center">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-8 text-center">
             <UserPlus className="mx-auto mb-3 h-8 w-8 text-slate-600" aria-hidden="true" />
             <p className="text-sm text-slate-300">ต้องเข้าสู่ระบบก่อนจึงจะเพิ่มเพื่อนและส่งคำเชิญเข้าห้องได้</p>
-            <p className="mt-1 text-xs text-slate-500">กดปุ่ม &ldquo;เข้าสู่ระบบ / สมัคร&rdquo; ที่หน้าแรกก่อน แล้วกลับมาที่นี่อีกครั้ง</p>
+            <p className="mt-1 text-xs text-slate-500">กดปุ่ม &ldquo;เข้าสู่ระบบ / สมัคร&rdquo; ที่หน้าแรกก่อน แล้วกลับมาที่เมนูเพื่อนอีกครั้ง</p>
           </div>
         ) : (
-          <FriendsPanelBody user={user} hostedRoom={hostedRoom} />
+          <FriendsManager />
         )}
-      </section>
+      </main>
     </div>
   )
 }
 
-const FriendsPanelBody: React.FC<{
-  user: { id: string; username: string; avatarUrl: string | null }
-  hostedRoom: { code: string; mode: RoomMode } | null
-}> = ({ user, hostedRoom }) => {
+const FriendsManager: React.FC = () => {
   const { mutate } = useSWRConfig()
   const { data, error, isLoading } = useSWR<FriendsSnapshot, Error>(FRIENDS_KEY, fetchFriends, {
     keepPreviousData: true,
@@ -83,7 +73,6 @@ const FriendsPanelBody: React.FC<{
   const [addName, setAddName] = useState('')
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
-  const [invitedIds, setInvitedIds] = useState<string[]>([])
 
   const refresh = () => void mutate(FRIENDS_KEY)
 
@@ -93,6 +82,7 @@ const FriendsPanelBody: React.FC<{
     try {
       const message = await action()
       if (typeof message === 'string') setFeedback({ tone: 'ok', text: message })
+      else if (successText) setFeedback({ tone: 'ok', text: successText })
       refresh()
     } catch (caught) {
       setFeedback({ tone: 'error', text: caught instanceof Error ? caught.message : 'ทำรายการไม่สำเร็จ' })
@@ -109,7 +99,7 @@ const FriendsPanelBody: React.FC<{
   }
 
   return (
-    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+    <div className="space-y-4">
       <form onSubmit={handleAddFriend} className="flex gap-2">
         <input
           type="text"
@@ -143,7 +133,7 @@ const FriendsPanelBody: React.FC<{
         <>
           {data.incoming.length > 0 && (
             <section aria-label="คำขอเป็นเพื่อน" className="space-y-1.5">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">คำขอเป็นเพื่อน ({data.incoming.length})</h3>
+              <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">คำขอเป็นเพื่อน ({data.incoming.length})</h2>
               {data.incoming.map((request) => (
                 <RequestRow
                   key={request.id}
@@ -157,7 +147,7 @@ const FriendsPanelBody: React.FC<{
 
           {data.outgoing.length > 0 && (
             <section aria-label="คำขอที่ส่งไป" className="space-y-1.5">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">รอการยอมรับ ({data.outgoing.length})</h3>
+              <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">รอการยอมรับ ({data.outgoing.length})</h2>
               {data.outgoing.map((request) => (
                 <div key={request.id} className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
                   <FriendAvatar name={request.fromName} avatarUrl={request.fromAvatar} />
@@ -169,10 +159,10 @@ const FriendsPanelBody: React.FC<{
           )}
 
           <section aria-label="รายชื่อเพื่อน" className="space-y-1.5">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">เพื่อนของคุณ ({data.friends.length})</h3>
+            <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">เพื่อนของคุณ ({data.friends.length})</h2>
             {data.friends.length === 0 ? (
               <p className="rounded-xl border border-dashed border-slate-800 px-3 py-4 text-center text-xs text-slate-500">
-                ยังไม่มีเพื่อน — เพิ่มด้วยชื่อผู้เล่นด้านบน แล้วกด &ldquo;เชิญ&rdquo; เพื่อดึงเพื่อนเข้าห้องได้เลย
+                ยังไม่มีเพื่อน — เพิ่มด้วยชื่อผู้เล่นด้านบน แล้วสร้างห้องใน &ldquo;ห้องออนไลน์&rdquo; เพื่อกดเชิญเพื่อนเข้าห้องได้
               </p>
             ) : (
               data.friends.map((friend) => (
@@ -180,9 +170,7 @@ const FriendsPanelBody: React.FC<{
                   key={friend.id}
                   friend={friend}
                   busy={busy}
-                  hostedRoom={hostedRoom}
-                  alreadyInvited={invitedIds.includes(friend.id)}
-                  onInvite={() => void run(() => sendRoomInvite(friend.id, hostedRoom?.code ?? '', hostedRoom?.mode ?? 'DUEL'))}
+                  onInvite={() => setFeedback({ tone: 'ok', text: 'สร้างห้องในเมนู “ห้องออนไลน์” ก่อน แล้วกดปุ่มเชิญข้างชื่อเพื่อนในห้องได้เลย' })}
                   onRemove={() => void run(() => removeFriend(friend.id))}
                 />
               ))
@@ -194,7 +182,7 @@ const FriendsPanelBody: React.FC<{
   )
 }
 
-const FriendAvatar: React.FC<{ name: string; avatarUrl: string | null }> = ({ avatarUrl }) =>
+export const FriendAvatar: React.FC<{ name: string; avatarUrl: string | null }> = ({ avatarUrl }) =>
   avatarUrl ? (
     <img src={avatarUrl} alt="" className="h-7 w-7 shrink-0 rounded-full border border-amber-500/40 object-cover" />
   ) : (
@@ -233,11 +221,9 @@ const RequestRow: React.FC<{ request: FriendRequestEntry; busy: boolean; onRespo
 const FriendRow: React.FC<{
   friend: FriendSummary
   busy: boolean
-  hostedRoom: { code: string; mode: RoomMode } | null
-  alreadyInvited: boolean
   onInvite: () => void
   onRemove: () => void
-}> = ({ friend, busy, hostedRoom, alreadyInvited, onInvite, onRemove }) => (
+}> = ({ friend, busy, onInvite, onRemove }) => (
   <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
     <FriendAvatar name={friend.username} avatarUrl={friend.avatarUrl} />
     <span className="min-w-0 truncate text-slate-200">{friend.username}</span>
@@ -245,14 +231,12 @@ const FriendRow: React.FC<{
       <button
         type="button"
         onClick={onInvite}
-        disabled={busy || hostedRoom === null || alreadyInvited}
-        title={hostedRoom ? `ส่งคำเชิญเข้าห้อง ${hostedRoom.code}` : 'สร้างห้องก่อนจึงจะเชิญเพื่อนได้'}
-        className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
-          alreadyInvited ? 'bg-emerald-950 text-emerald-400' : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-        }`}
+        disabled={busy}
+        title="สร้างห้องในเมนู “ห้องออนไลน์” ก่อน จึงจะเชิญเพื่อนเข้าห้องได้"
+        className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 font-bold text-slate-300 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
       >
-        {alreadyInvited ? <Check className="h-3 w-3" aria-hidden="true" /> : <Send className="h-3 w-3" aria-hidden="true" />}
-        {alreadyInvited ? 'เชิญแล้ว' : 'เชิญ'}
+        <Send className="h-3 w-3" aria-hidden="true" />
+        เชิญเข้าห้อง
       </button>
       <button
         type="button"
@@ -266,3 +250,4 @@ const FriendRow: React.FC<{
     </div>
   </div>
 )
+
