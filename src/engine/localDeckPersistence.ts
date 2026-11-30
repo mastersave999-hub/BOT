@@ -1,8 +1,19 @@
 import type { SavedDeck } from './authTypes';
+import type { Card } from './types';
+import { validateDeck } from './deckValidator';
 import { normalizeCanonicalCard } from './reactionEngine';
 
 const GUEST_DECKS_STORAGE_KEY = 'bot_guest_decks_v1';
 const ACTIVE_GUEST_DECK_ID_KEY = 'bot_active_guest_deck_v1';
+const AI_DECK_STORAGE_KEY = 'bot_quick_match_ai_deck_v1';
+
+export interface SavedAiDeck {
+  name: string;
+  rawCode: string;
+  mainDeck: Card[];
+  lifeDeck: Card[];
+  updatedAt: number;
+}
 
 function getStorage(): Storage | null {
   try {
@@ -72,3 +83,50 @@ export function saveActiveGuestDeckId(deckId: string | null): void {
     }
   } catch {}
 }
+
+export function loadAiDeck(): SavedAiDeck | null {
+  const storage = getStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(AI_DECK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const candidate = parsed as Partial<SavedAiDeck>;
+    if (
+      typeof candidate.name !== 'string' ||
+      typeof candidate.rawCode !== 'string' ||
+      !Array.isArray(candidate.mainDeck) ||
+      !Array.isArray(candidate.lifeDeck)
+    ) {
+      return null;
+    }
+    const mainDeck = candidate.mainDeck.map(normalizeCanonicalCard);
+    const lifeDeck = candidate.lifeDeck.map(normalizeCanonicalCard);
+    if (!validateDeck(mainDeck, lifeDeck).isValid) return null;
+    return {
+      name: candidate.name.trim() || 'เด็ค AI กำหนดเอง',
+      rawCode: candidate.rawCode,
+      mainDeck,
+      lifeDeck,
+      updatedAt: typeof candidate.updatedAt === 'number' ? candidate.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveAiDeck(deck: SavedAiDeck | null): void {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    if (deck) {
+      storage.setItem(AI_DECK_STORAGE_KEY, JSON.stringify(deck));
+    } else {
+      storage.removeItem(AI_DECK_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+

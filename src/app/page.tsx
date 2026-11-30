@@ -21,10 +21,14 @@ import { createCardInstance, createLocalMatchState, shuffled, type LocalMatchSid
 import { clearLocalMatch, loadLocalMatch, saveLocalMatchSides, type StoredLocalMatch } from '../engine/localMatchPersistence';
 import {
   loadActiveGuestDeckId,
+  loadAiDeck,
   loadGuestDecks,
   saveActiveGuestDeckId,
+  saveAiDeck,
   saveGuestDecks,
+  type SavedAiDeck,
 } from '../engine/localDeckPersistence';
+import { buildAiQuickMatchSide } from '../engine/aiDeckPreset';
 import {
   getCurrentUser, saveDeckForUser, deleteDeckForUser,
   type SavedDeck, type UserAccount
@@ -32,13 +36,15 @@ import {
 import { dismissRoomInvite, fetchFriends, fetchRoomInvites, type FriendsSnapshot, type RoomInvite } from '../engine/friendsService';
 import { rollOpeningOrder } from '../engine/opening';
 import { normalizeCanonicalCard } from '../engine/reactionEngine';
+import allCardsData from '../../cards_clean.json';
 import sampleCardsData from '../engine/sampleCards.json';
 import starterDeckData from '../engine/starterDeck.json';
 import packageJson from '../../package.json';
-import { Swords, Users, Library, Globe, User, Plus, Flame, Play, BookOpen, BookMarked, UserPlus, Bell, X } from 'lucide-react';
+import { Swords, Users, Library, Globe, User, Plus, Flame, Play, BookOpen, BookMarked, UserPlus, Bell, X, Bot } from 'lucide-react';
 import { PwaInstallButton } from '../components/PwaInstallButton';
 import { CARD_BACK_SRC, OrnamentDivider } from '../components/game/botTheme';
 import { LobbyMusicToggle } from '../components/lobby/LobbyMusicToggle';
+import { AiDeckModal } from '../components/lobby/AiDeckModal';
 import { lobbyMusicManager } from '../engine/audio';
 
 function resolveDecks(main: Card[] | undefined, life: Card[] | undefined) {
@@ -158,13 +164,15 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
   const [accountMessage, setAccountMessage] = useState<string | null>(null);
   const loadedDeckUserId = useRef<string | null>(null);
 
-  // Custom User Decks
+  // Custom User Decks & Quick-Match AI Deck
   const [activeDeckName, setActiveDeckName] = useState<string>('เด็คเริ่มต้นทางการ');
   const [activeDeckId, setActiveDeckId] = useState<string | null>(null);
   const [guestDecks, setGuestDecks] = useState<SavedDeck[]>([]);
   const deckSlots = user?.savedDecks ?? guestDecks;
   const [customMainDeck, setCustomMainDeck] = useState<Card[]>(starterDeckData.mainDeck as Card[]);
   const [customLifeDeck, setCustomLifeDeck] = useState<Card[]>(starterDeckData.lifeDeck as Card[]);
+  const [customAiDeck, setCustomAiDeck] = useState<SavedAiDeck | null>(null);
+  const [isAiDeckModalOpen, setIsAiDeckModalOpen] = useState<boolean>(false);
 
   useEffect(() => {
     if (!user || loadedDeckUserId.current === user.id) return;
@@ -178,9 +186,10 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     }
   }, [user]);
 
-  // Load persisted guest decks + check ?room=BOT-XXXX invite deep-link on mount.
+  // Load persisted guest decks, custom AI deck, + check ?room=BOT-XXXX invite deep-link on mount.
   useEffect(() => {
     setResumableMatch(loadLocalMatch());
+    setCustomAiDeck(loadAiDeck());
 
     const storedGuestDecks = loadGuestDecks();
     if (storedGuestDecks.length > 0) {
@@ -301,6 +310,16 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     }
   };
 
+  const handleApplyAiDeck = (deck: SavedAiDeck) => {
+    setCustomAiDeck(deck);
+    saveAiDeck(deck);
+  };
+
+  const handleResetAiDeck = () => {
+    setCustomAiDeck(null);
+    saveAiDeck(null);
+  };
+
   const startMatch = (
     mode: 'DUEL' | 'AD_MUA',
     opponentName = 'ผู้เล่นฝ่ายตรงข้าม (AI Opponent)',
@@ -309,22 +328,18 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     const sampleCards = sampleCardsData as Card[];
 
     // Ad-Mua: every AI seat draws its own shuffled 50-card sample pool so the
-    // 3-4 player match does not play against N copies of one deck.
-    const buildAiSide = (seatIndex: number): LocalMatchSide => {
-      const mainCandidates = shuffled(sampleCards.filter(card => card.type !== 'Life'));
-      const lifeCandidates = shuffled(sampleCards.filter(card => card.type === 'Life'));
-      return {
-        // Ad-Mua seats are named after their table seat (2nd-4th player).
-        name: mode === 'AD_MUA' ? `AI ผู้เล่น ${seatIndex + 2}` : opponentName,
-        mainDeck: mainCandidates.length >= 50
-          ? mainCandidates.slice(0, 50)
-          : (starterDeckData.mainDeck as Card[]),
-        lifeDeck: lifeCandidates.length >= 5
-          ? lifeCandidates.slice(0, 5)
-          : (starterDeckData.lifeDeck as Card[]),
-        hideHand: true
-      };
-    };
+    // 3-4 player match does not play against N copies of one deck, while seat 0
+    // uses the user-configured AI deck code when set.
+    const buildAiSide = (seatIndex: number): LocalMatchSide =>
+      buildAiQuickMatchSide({
+        mode,
+        seatIndex,
+        defaultOpponentName: opponentName,
+        customAiDeck,
+        fallbackSampleCards: sampleCards,
+        fallbackStarterMain: starterDeckData.mainDeck as Card[],
+        fallbackStarterLife: starterDeckData.lifeDeck as Card[],
+      });
 
     // Use custom decks if built, otherwise official starter deck
     const mainCardsPool = shuffled(
@@ -609,6 +624,42 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
             เข้าดวลทันที (Quick Match)
           </button>
 
+          {/* AI Deck Code selector for Quick Match */}
+          <div
+            data-testid="ai-deck-bar"
+            className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-slate-950/75 px-3 py-2 text-left shadow"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Bot className={`h-4 w-4 shrink-0 ${customAiDeck ? 'text-amber-400' : 'text-slate-400'}`} aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold text-slate-400">เด็คฝ่าย AI (เล่นด่วน)</p>
+                <p className={`truncate text-xs font-bold ${customAiDeck ? 'text-amber-300' : 'text-slate-200'}`}>
+                  {customAiDeck ? `${customAiDeck.name} (50+5)` : 'เด็คมาตรฐาน (สุ่มชุดตัวอย่าง)'}
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setIsAiDeckModalOpen(true)}
+                className="rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:bg-amber-500 hover:text-slate-950"
+              >
+                {customAiDeck ? 'เปลี่ยนรหัสเด็ค' : 'ใส่รหัสเด็ค AI'}
+              </button>
+              {customAiDeck && (
+                <button
+                  type="button"
+                  onClick={handleResetAiDeck}
+                  aria-label="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
+                  title="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
+                  className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
           {user && roomInvites.length > 0 && (
             <div aria-label="คำเชิญเข้าห้องจากเพื่อน" className="space-y-1.5 text-left">
               {roomInvites.map((invite) => (
@@ -729,6 +780,17 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       <RulebookModal
         isOpen={isRulebookOpen}
         onClose={() => setIsRulebookOpen(false)}
+      />
+
+      {/* Quick-Match AI Deck Code Modal */}
+      <AiDeckModal
+        isOpen={isAiDeckModalOpen}
+        catalog={allCardsData as unknown as Card[]}
+        currentAiDeck={customAiDeck}
+        savedDecks={deckSlots}
+        onApply={handleApplyAiDeck}
+        onResetDefault={handleResetAiDeck}
+        onClose={() => setIsAiDeckModalOpen(false)}
       />
     </div>
   );
