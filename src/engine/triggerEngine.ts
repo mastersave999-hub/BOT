@@ -74,7 +74,9 @@ function eventSubjectId(event: GameEvent): string | undefined {
 function triggerAbilitiesOf(source: CardInstance): TriggerAbility[] {
   if (source.triggerAbilities) return source.triggerAbilities;
   const parsed = parseCardText(source.card);
-  if (parsed.status !== 'PARSED_READY') return [];
+  // Per-clause fail-closed: toTriggerAbility returns null for any clause the engine
+  // cannot fully bind, so a card with one unsupported clause keeps its other
+  // verified triggers (e.g. คำสั่งเสีย) live.
   return parsed.clauses.flatMap((clause, index) => {
     const ability = toTriggerAbility(clause, `card-text:${source.instanceId}:${index}`, source.controllerId,
       { sourceInstanceId: source.instanceId });

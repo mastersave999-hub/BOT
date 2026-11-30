@@ -351,10 +351,12 @@ describe('Card Text Adapter — Rule Book 3.2', () => {
     expect(initial.players.p1.hand.map(card => card.instanceId)).toEqual(['p1-hand']);
   });
 
-  it('does not expose partial typed effects when a later clause is unsupported', () => {
+  it('fails closed per clause: an unsupported clause exposes no effects while fully-parsed siblings stay executable', () => {
     const parsed = parseCardText({ ...byPrintId('SD01-001'), mainEffect: 'จั่วการ์ด 1 ใบ<br>เลือก Avatar 1 ใบ' });
     expect(parsed.status).toBe('UNSUPPORTED');
-    expect(parsed.clauses.flatMap(clause => clause.effects)).toEqual([]);
+    expect(parsed.clauses[0].unresolved).toEqual([]);
+    expect(parsed.clauses[0].effects).toEqual([expect.objectContaining({ kind: 'draw_self', count: 1 })]);
+    expect(parsed.clauses[1].effects).toEqual([]);
     expect(parsed.clauses[1].unresolved.length).toBeGreaterThan(0);
   });
 

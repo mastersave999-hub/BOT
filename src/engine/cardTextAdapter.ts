@@ -53,6 +53,7 @@ export type CardTextCondition =
   | { kind: 'hell_count'; controller: 'self' | 'opponent'; minimum: number; cardType?: string; nameIncludes?: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'zone_count'; controller: 'self' | 'opponent'; zone: 'avatarZone' | 'hand' | 'lifeDeck'; comparison: 'at_least' | 'at_most'; value: number }
   | { kind: 'construct_name'; controller: 'self' | 'opponent'; name: NameReference }
+  | { kind: 'land_magic_name'; name: NameReference }
   | { kind: 'critical'; controller: 'self' | 'opponent' };
 export type CardTextSelector = {
   controller: 'self' | 'opponent' | 'either';
@@ -132,6 +133,11 @@ const KEYWORDS: CardTextKeyword[] = [
 const MAGIC_TYPES: Record<string, MagicSubtype> = { Normal: 'Normal', Modification: 'Modification', React: 'React', Land: 'Land' };
 const AMBIGUOUS_WORDING = /(?:ตัวอะไรสักอย่าง|ตามเงื่อนไขที่ไม่ระบุ|ไม่ชัดเจน|หรือไม่ก็แล้วแต่)/;
 const EVENT_HEADERS: Array<[RegExp, string]> = [
+  // "เมื่อ Avatar ใบนี้ทำลาย Avatar ของฝ่ายตรงข้าม…" (โคกอีสานนูน series) is a
+  // destruction-by-this-avatar event the trigger engine does not model yet; it must
+  // take precedence over the broad "ในช่วง Main Phase" phase pattern below so the
+  // clause stays dormant instead of misfiring on every Main Phase start.
+  [/เมื่อ\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*ทำลาย\s*Avatar/, 'AVATAR_DESTRUCTION_BY_SOURCE'],
   [/เมื่อทำลาย Avatar จากการต่อสู้/, 'AVATAR_DESTROYED_IN_BATTLE'], [/เมื่อจบการต่อสู้/, 'BATTLE_ENDED'],
   [/เมื่อฝ่ายตรงข้าม[^:]*ใช้[^:]*Magic|เมื่ออีกฝ่าย[^:]*ใช้[^:]*Magic/i, 'MAGIC_PLAYED'],
   [/เมื่อฝ่ายตรงข้าม[^:]*ใช้\s*\{react\}/i, 'MAGIC_PLAYED'],
@@ -142,7 +148,7 @@ const EVENT_HEADERS: Array<[RegExp, string]> = [
   [/เมื่อ\s+Avatar\s+(?:ใบนี้|ตัวนี้)\s*โจมตี/, 'ATTACK_DECLARED'], [/เมื่อโจมตี/, 'ATTACK_DECLARED'], [/เมื่อต่อสู้/, 'BATTLE_STARTED'],
   [/เมื่อจบเทิร์น/i, 'TURN_ENDED'], [/ในช่วง End Phase/i, 'PHASE_STARTED'], [/ก่อนเริ่ม Main Phase/, 'BEFORE_MAIN_PHASE'],
   [/เมื่อหงาย LIFE Card|เมื่อ LIFE Card ถูกหงาย/, 'LIFE_REVEALED'],
-  [/จุติ(?:\s*\(|\s*:)/, 'AVATAR_SUMMONED'], [/คำสั่งเสีย(?:\s*\(|\s*:)/, 'AVATAR_DESTROYED'],
+  [/จุติ(?:\s*\(|\s*:)/, 'AVATAR_SUMMONED'], [/คำสั่งเสีย(?:\s*[\(\{]|\s*:)/, 'AVATAR_DESTROYED'],
   [/พอดี\s*\(/, 'EXACT_COST'],
   [/ก่อนเริ่ม Main Phase|เมื่อเริ่มต้น Main Phase|ใน Main Phase ถัดไป|ในช่วง Main Phase/i, 'PHASE_STARTED'],
   [/ในช่วง Draw Phase|Draw Phase/i, 'PHASE_STARTED'], [/ในช่วง End Phase|End Phase/i, 'PHASE_STARTED']
@@ -377,7 +383,7 @@ function parseCost(source: string): CardTextCost | undefined {
 }
 
 function parseConditionAtom(source: string): CardTextCondition | undefined {
-  const controller: CardTextCondition['controller'] = /ฝ่ายตรงข้าม|ของอีกฝ่าย|นรกอีกฝ่าย/.test(source) ? 'opponent' : 'self';
+  const controller: 'self' | 'opponent' = /ฝ่ายตรงข้าม|ของอีกฝ่าย|นรกอีกฝ่าย/.test(source) ? 'opponent' : 'self';
   if (/สถานะ\s*สาหัส/.test(source) && !/ไม่อยู่|ไม่ได้อยู่/.test(source)) return { kind: 'critical', controller };
 
   const hell = source.match(/(?:ในนรก|นรก)(?:ฝ่ายเรา|ของเรา|เรา|ฝ่ายตรงข้าม|ของอีกฝ่าย)?[\s\S]*?(Avatar|Construct|Magic)?\s*(?:ชื่อ\s*)?["“]([^"”]+)["”]\s*(\d+)\s*ใบ\s*(?:หรือมากกว่า|ขึ้นไป)/);
@@ -433,6 +439,13 @@ function parseClause(source: string): ParsedCardTextClause {
   // gate inside the cost sentence; capture it as a typed construct condition.
   const constructGate = split.costText?.match(/ถ้าใน Construct Zone ฝ่ายเรามี\s*"([^"]+)"/);
   if (constructGate) conditions.push({ kind: 'construct_name', controller: 'self', name: createNameReference(constructGate[1].trim(), true) });
+  // "สั่งใช้ ถ้าบน Land Magic Zone มี โคกอีสานนูน ธรณีสูบ 3 ใบ : …" states its gate
+  // inside the cost sentence; capture it as a typed Land Magic Zone condition.
+  const landMagicGate = split.costText?.match(/ถ้าบน Land Magic Zone มี\s*(?:"([^"]+)"|([\p{L}\p{N}ก-๙]+))/u);
+  if (landMagicGate) {
+    const gateName = (landMagicGate[1] ?? landMagicGate[2])?.trim();
+    if (gateName) conditions.push({ kind: 'land_magic_name', name: createNameReference(gateName, !!landMagicGate[1]) });
+  }
   // Fully-specified inherent rules the engine executes outside the effect plan:
   // printed protections, control-change immunity, conditional Cost 0, the
   // summon-cost keyword grant, and React-quota exemptions.
@@ -509,7 +522,10 @@ function parseClause(source: string): ParsedCardTextClause {
   }
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
-    const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
+    // "หงาย LIFE Card ใบบนสุดของ ฝ่ายตรงข้าม" prints no count (implicit 1) and may
+    // space "ของ" from the owner; the match must consume the whole part so composite
+    // sentences ("หงาย LIFE Card ใบนั้น การ์ดที่เหลือ…") stay unresolved.
+    const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของ\s*ฝ่ายตรงข้าม|ของ\s*อีกฝ่าย|ฝ่ายตรงข้าม|ของ\s*เรา|ของ\s*ฝ่ายเรา|ฝ่ายเรา|เรา)?\s*(?:ได้\s*)?(\d+)?\s*ใบ?\s*\.?$/i);
     const power = part.match(/POWER\s*([+-])\s*(\d+)\b/i);
     const setPower = part.match(/POWER\s*(?:เท่ากับ|เป็น)\s*(\d+)\b/i);
     const symbolChange = part.match(/เปลี่ยน\s*Symbol(?:\s+ของ\s+Avatar\s+[^\s,]+)?\s*(?:เป็น)?\s*([^,;]+?)(?:\s+จนจบ(?:การต่อสู้|การโจมตี|เทิร์น)|\s+จนถึง Draw Phase ถัดไป|$)/i);
@@ -580,6 +596,18 @@ function parseClause(source: string): ParsedCardTextClause {
     const sacrificeEffect = /เซ่นไหว้/.test(part) && !split.costText;
     const scout = part.match(/สอดแนม[^\d]{0,50}(\d+)\s*ใบ/);
     const mill = part.match(/ธรณีสูบ(?:\s*\([^)]*\))?[^\d]*(\d+)\s*ใบ/);
+    // "เลือก Avatar "X" 1 ใบ ในนรกฝ่ายเรานำกลับขึ้นมือ" (ประตูวัลฮัลลา) and
+    // "เลือก Avatar {symbol สัตว์} Cost ไม่เกิน 4 ในนรกเรา นำกลับขึ้นมือ" (พ่อบุญใหญ่):
+    // the Hell zone precedes the recovery verb, so the standard "N ใบ จาก นรก"
+    // recovery shape does not match.
+    const hellRecoverShorthand = part.match(/(?:เลือก|นำ)\s+Avatar\s+([\s\S]*?)\s*(?:(\d+)\s*ใบ\s*)?ในนรก(?:เรา|ฝ่ายเรา|ของเรา)?\s*นำกลับขึ้นมือ/);
+    // "นำ LIFE Card ที่หงายอยู่ใบบนสุด กลับมาคว่ำ 1 ใบ" (ลูกแม่ศรีนวล): a Last Words
+    // heal that flips the top face-up LIFE card back face-down.
+    const lifeReturnFaceDown = part.match(/นำ\s*LIFE Card\s*ที่หงายอยู่(?:ใบบนสุด)?\s*กลับมาคว่ำ\s*(\d+)\s*ใบ/);
+    // "Avatar ใบนี้ POWER +1" (ซีกรุน): the printed target is the ability's own
+    // source Avatar; without an explicit duration an activated buff lasts until
+    // the end of the turn.
+    const selfPowerBuff = part.match(/^Avatar\s+(?:ใบนี้|ตัวนี้)\s+POWER\s*([+-])\s*(\d+)/u);
     const cancelsPlayedMagic = /ยกเลิกการใช้\s*Magic Card\s*ใบนั้น/.test(part) || /ยกเลิกผลของการ์ดใบนั้น/.test(part);
     const controlChange = /เปลี่ยนการควบคุม/.test(part) && /Avatar/.test(part);
     const permanentJutiBuff = source === 'จุติ : เลือก Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ 1 ใบ ใน Avatar Zone ฝ่ายเรา Avatar ใบนั้น POWER +2';
@@ -594,6 +622,12 @@ function parseClause(source: string): ParsedCardTextClause {
     else if (destroyConstruct) effects.push({ kind: 'destroy_construct', target: 'selected_construct' });
     else if (constructTarget && /กลับขึ้นมือ/.test(part)) effects.push({ kind: 'bounce_construct', target: 'selected_construct' });
     else if (constructTarget && /เนรเทศ/.test(part)) effects.push({ kind: 'banish_construct', target: 'selected_construct' });
+    else if (hellRecoverShorthand) {
+      const quotedName = hellRecoverShorthand[1]?.match(/["“]([^"”]+)["”]/)?.[1]?.trim();
+      effects.push({ kind: 'recover_from_hell', cardType: 'Avatar',
+        ...(quotedName ? { name: createNameReference(quotedName, true) } : {}),
+        count: Number(hellRecoverShorthand[2] ?? 1), destination: 'hand' });
+    }
     else if (deckReturn && !recovery) effects.push({ kind: 'return_to_deck', target: 'selected_card',
       count: Number(deckReturn[0].match(/(\d+)\s*ใบ/)?.[1] ?? 1),
       position: /กลับเข้า\s*Deck/.test(deckReturn[0]) ? 'shuffle' : /บนสุด/.test(deckReturn[0]) ? 'top' : 'bottom' });
@@ -645,13 +679,17 @@ function parseClause(source: string): ParsedCardTextClause {
     else if (draw) effects.push({ kind: 'draw_self', count: Number(draw[1]) });
     else if (search) effects.push({ kind: 'search_deck_to_hand', cardType: search[1],
       name: createNameReference((search[2] ?? search[3]).trim(), !!search[2]), count: Number(search[4]), shuffle: /สับ\s+Deck/i.test(part) });
-    else if (flip && /(ฝ่ายตรงข้าม|อีกฝ่าย|ของเรา|ฝ่ายเรา)/.test(part)) {
+    else if (lifeReturnFaceDown) effects.push({ kind: 'flip_life', face: 'down', count: Number(lifeReturnFaceDown[1]), player: 'self', allowWhileCritical: false });
+    else if (flip) {
       const allowWhileCritical = /แม้อยู่ในสถานะสาหัส|แม้(?:ผู้เล่นจะ)?อยู่ในสถานะสาหัส/.test(part);
       if (flip[1] === 'คว่ำ' && /สาหัส/.test(part) && !allowWhileCritical) {
         unresolved.push('Critical-state LIFE restriction is stated but its exception cannot be mapped exactly');
       }
-      effects.push({ kind: 'flip_life', face: flip[1] === 'หงาย' ? 'up' : 'down', count: Number(flip[2]),
+      effects.push({ kind: 'flip_life', face: flip[1] === 'หงาย' ? 'up' : 'down', count: Number(flip[2] ?? 1),
         player: /ฝ่ายตรงข้าม|อีกฝ่าย/.test(part) ? 'opponent' : 'self', allowWhileCritical, ...(/สุ่ม/.test(part) ? { random: true } : {}) });
+    } else if (selfPowerBuff) {
+      effects.push({ kind: 'modify_power', amount: Number(selfPowerBuff[2]) * (selfPowerBuff[1] === '-' ? -1 : 1),
+        target: 'source_avatar', duration: duration ?? 'END_OF_TURN' });
     } else if (symbolChange && duration && /Avatar/.test(part) && !/ทุกใบ|ทั้งหมด/.test(part)) {
       const symbol = symbolChange[1].replace(/^เป็น\s*/, '').trim();
       if (symbol) effects.push({ kind: 'change_symbol', symbol, target: 'selected_avatar', duration });
@@ -666,7 +704,7 @@ function parseClause(source: string): ParsedCardTextClause {
     }
   }
   if (split.costText && !cost) unresolved.push('cost syntax is not represented by a validated typed cost primitive');
-  if (split.costText && cost && cost.kind !== 'discard_from_hand' && cost.kind !== 'sacrifice_avatar') unresolved.push('typed cost primitive is not part of the Phase 2 atomic effect resolver');
+  if (split.costText && cost && cost.kind !== 'discard_from_hand' && cost.kind !== 'sacrifice_avatar' && cost.kind !== 'mill') unresolved.push('typed cost primitive is not part of the Phase 2 atomic effect resolver');
   const keywordOnly = effects.length === 0 && keywordSpecs.some(spec => spec.kind === 'COMBAT_KEYWORD') && !split.costText && !/(?:เลือก|จั่ว|POWER\s*[+-]|POWER\s*(?:เท่ากับ|เป็น)|หงาย LIFE|คว่ำ LIFE|ทำลาย|กลับขึ้นมือ|เนรเทศ|สอดแนม|ธรณีสูบ|นำ.*(?:Deck|นรก)|อัญเชิญ)/i.test(effectText);
   if (!effects.length && !keywordOnly && !continuousAura && !equipRestriction && attachedPowerModifier === undefined && !attachedEndPhaseReady && !recognizedInherentRule && !unresolved.length) unresolved.push('effect clause has no complete verified Phase 2 primitive mapping');
   const duration = /จนจบการต่อสู้/.test(effectText) ? 'END_OF_BATTLE' : /จนจบการโจมตี/.test(effectText) ? 'END_OF_ATTACK' : /จนจบเทิร์น/.test(effectText) ? 'END_OF_TURN' : /จนถึง Draw Phase ถัดไป/.test(effectText) ? 'NEXT_DRAW_PHASE' : undefined;
@@ -902,11 +940,16 @@ export function toEffectPlan(
   }
   const costs: EffectCost[] = [];
   if (clause.cost) {
-    if (costInstanceIds.length !== clause.cost.count || !state || new Set(costInstanceIds).size !== costInstanceIds.length) return null;
-    const player = state.players[actorId];
+    const player = state ? state.players[actorId] : undefined;
     const selector = 'selector' in clause.cost ? clause.cost.selector : undefined;
-    if (!player) return null;
-    if (clause.cost.kind === 'discard_from_hand') {
+    // ธรณีสูบ (mill) cost sends the top Deck cards to Hell; it needs no card choice.
+    if (clause.cost.kind === 'mill') {
+      if (!state || !player || !Number.isSafeInteger(clause.cost.count) || clause.cost.count < 1) return null;
+      costs.push({ kind: 'mill', playerId: actorId, count: clause.cost.count });
+    } else {
+      if (costInstanceIds.length !== clause.cost.count || !state || new Set(costInstanceIds).size !== costInstanceIds.length) return null;
+      if (!player) return null;
+      if (clause.cost.kind === 'discard_from_hand') {
       const selected = costInstanceIds.map(id => player.hand.find(card => card.instanceId === id));
       if (selected.some(card => !card)) return null;
       if (selector && selected.some(card => !card || (selector.cardTypes.length > 0 && !selector.cardTypes.includes(card.card.type)) ||
@@ -918,7 +961,8 @@ export function toEffectPlan(
         (selector?.cardTypes.length && !selector.cardTypes.includes(card.card.type)) ||
         (selector?.symbol && !card.card.symbol?.includes(selector.symbol)))) return null;
       costs.push(...costInstanceIds.map(instanceId => ({ kind: 'sacrifice_avatar' as const, playerId: actorId, instanceId })));
-    } else return null;
+      } else return null;
+    }
   }
   const lifeEffect = clause.effects.find((effect): effect is Extract<CardTextEffect, { kind: 'flip_life' }> => effect.kind === 'flip_life');
   let targetPlayerId: string | undefined;
@@ -933,6 +977,15 @@ export function toEffectPlan(
   }
   const conditions: EffectCondition[] = [];
   for (const condition of clause.conditions) {
+    if (condition.kind === 'land_magic_name') {
+      // The Land Magic Zone is shared by both players; only its presence and
+      // printed name gate the ability.
+      conditions.push({
+        kind: 'player_has_land_magic', playerId: actorId, nameIncludes: condition.name.value,
+        matching: condition.name.matching === 'EXACT_CARD_NAME' ? 'EXACT_CARD_NAME' : 'DELIMITED_WORD_SEQUENCE'
+      });
+      continue;
+    }
     const playerId = condition.controller === 'self'
       ? actorId
       : state?.playerOrder.find(id => id !== actorId);
@@ -1150,7 +1203,11 @@ export function parseCardText(card: Card): CardTextAdapterResult {
   if (AMBIGUOUS_WORDING.test(source)) reasons.push('wording explicitly matches an unresolved or ambiguous-rule marker');
   const status: CardTextStatus = AMBIGUOUS_WORDING.test(source) || reasons.some(reason => /conflicting|cannot disambiguate|ambiguous-rule/.test(reason))
     ? 'AMBIGUOUS' : reasons.length ? 'UNSUPPORTED' : 'PARSED_READY';
-  const resolvedClauses = status === 'PARSED_READY' ? clauses : clauses.map(clause => ({ ...clause, effects: [] }));
+  // Rule Book 3.2 p.12 all-or-nothing applies per effect clause: a clause that did
+  // not fully parse contributes nothing, but a fully-parsed clause on a card with
+  // another unsupported clause stays executable (e.g. an activated ธรณีสูบ ability
+  // on a card whose automatic clause the engine cannot model yet).
+  const resolvedClauses = clauses.map(clause => clause.unresolved.length ? { ...clause, effects: [] } : clause);
   return {
     status, ...(reasons.length ? { reason: [...new Set(reasons)].join('; ') } : {}),
     attributes: {
