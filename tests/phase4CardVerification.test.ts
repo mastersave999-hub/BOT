@@ -772,7 +772,10 @@ function assertEffectState(before: GameState, after: GameState, plan: NonNullabl
     ...(plan.costs ?? []).map(cost => ({ kind: 'cost' as const, cost })),
     ...plan.effects.map(effect => ({ kind: 'effect' as const, effect })),
   ];
-  if (steps.length > 1 && !plan.effects.some(effect => effect.kind === 'scout_cards')) {
+  const pendingChoiceEffect = plan.effects.some(effect =>
+    (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
+    (effect.kind === 'summon_from_hell' && !effect.instanceId));
+  if (steps.length > 1 && !plan.effects.some(effect => effect.kind === 'scout_cards') && !pendingChoiceEffect) {
     let current = before;
     for (const step of steps) {
       const stepPlan = step.kind === 'cost'
@@ -788,6 +791,12 @@ function assertEffectState(before: GameState, after: GameState, plan: NonNullabl
         if (step.cost.kind === 'discard_from_hand') {
           for (const id of step.cost.instanceIds) {
             expect(nextZones[`${step.cost.playerId}.hand`]).not.toContain(id);
+            expect(nextZones[`${step.cost.playerId}.hell`]).toContain(id);
+          }
+        } else if (step.cost.kind === 'mill') {
+          const deck = priorZones[`${step.cost.playerId}.deck`] ?? [];
+          for (const id of deck.slice(0, step.cost.count)) {
+            expect(nextZones[`${step.cost.playerId}.deck`]).not.toContain(id);
             expect(nextZones[`${step.cost.playerId}.hell`]).toContain(id);
           }
         } else {
@@ -826,6 +835,9 @@ function assertEffectState(before: GameState, after: GameState, plan: NonNullabl
       }
     } else if (cost.kind === 'sacrifice_avatar') {
       moveExpected(cost.instanceId, `${cost.playerId}.hell`);
+    } else if (cost.kind === 'mill') {
+      const ids = expectedZones[`${cost.playerId}.deck`].slice(0, cost.count);
+      for (const id of ids) moveExpected(id, `${cost.playerId}.hell`);
     }
   }
 
@@ -986,7 +998,7 @@ describe('Phase 4B per-card Game State verification', () => {
     // 263 at the Phase 8.1 baseline (259 + the four "แอสการ์ดคือสถานที่ไม่ใช่ผู้คน" rows)
     // plus the deck-auto parser extensions: keyword grants, named-ally continuous
     // auras, and the other newly supported clause patterns.
-    expect(parsedRows).toHaveLength(386);
+    expect(parsedRows).toHaveLength(398);
     expect(new Set(parsedRows.map(card => card.printId)).size).toBeGreaterThan(0);
   });
 

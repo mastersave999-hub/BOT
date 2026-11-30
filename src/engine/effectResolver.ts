@@ -14,12 +14,14 @@ export type EffectCondition =
   | { kind: 'player_hell_count'; playerId: string; minimum: number; cardType?: string; nameIncludes?: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_zone_count'; playerId: string; zone: 'avatarZone' | 'hand' | 'lifeDeck'; comparison: 'at_least' | 'at_most'; value: number }
   | { kind: 'player_has_construct'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
+  | { kind: 'player_has_land_magic'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_is_critical'; playerId: string }
   | { kind: 'target_exists'; targetId: string };
 
 export type EffectCost =
   | { kind: 'discard_from_hand'; playerId: string; instanceIds: string[] }
-  | { kind: 'sacrifice_avatar'; playerId: string; instanceId: string };
+  | { kind: 'sacrifice_avatar'; playerId: string; instanceId: string }
+  | { kind: 'mill'; playerId: string; count: number };
 
 export type EffectDefinition =
   | { kind: 'draw'; playerId: string; count: number }
@@ -101,6 +103,25 @@ function findAvatar(state: GameState, instanceId: string): { playerId: string; a
 function applyCost(state: GameState, cost: EffectCost): GameState | null {
   const player = state.players[cost.playerId];
   if (!player) return null;
+  if (cost.kind === 'mill') {
+    if (!Number.isSafeInteger(cost.count) || cost.count < 0) return null;
+    let next = state;
+    const milled: string[] = [];
+    for (const card of player.deck.slice(0, cost.count)) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: card.instanceId, actorId: cost.playerId, destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(card), effectMove: true, cause: 'EFFECT'
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+      milled.push(card.instanceId);
+    }
+    if (milled.length) next = appendGameEvents(next, [{
+      type: 'DECK_MILLED', playerId: cost.playerId, cardInstanceIds: milled,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:cost-mill:${cost.playerId}:${milled.join(',')}`
+    }]);
+    return next;
+  }
   if (cost.kind === 'discard_from_hand') {
     if (cost.instanceIds.length === 0 || new Set(cost.instanceIds).size !== cost.instanceIds.length ||
       cost.instanceIds.some(id => !player.hand.some(card => card.instanceId === id))) return null;
@@ -803,6 +824,8 @@ function resolveEffectPlanInTransaction(
               ? !!player && player.constructZone.some(construct => condition.matching === 'EXACT_CARD_NAME'
                 ? construct.card.name.trim() === condition.nameIncludes
                 : matchesExpectedName(construct.card.name, condition.nameIncludes, condition.matching ?? 'DELIMITED_WORD_SEQUENCE'))
+            : condition.kind === 'player_has_land_magic'
+              ? !!state.landMagicZone && matchesExpectedName(state.landMagicZone.card.name, condition.nameIncludes, condition.matching ?? 'DELIMITED_WORD_SEQUENCE')
             : condition.kind === 'player_is_critical'
               ? !!player?.isCritical
               : condition.kind === 'target_exists' && !!findAvatar(state, condition.targetId);

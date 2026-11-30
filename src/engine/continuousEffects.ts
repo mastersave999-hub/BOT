@@ -280,10 +280,15 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       ...base,
       ...(shieldInstances.length || filteredShields ? { preventionShields: [...(filteredShields ?? []), ...shieldInstances] } : {}),
       ...(controlImmune ? { controlChangeImmune: true } : {}),
-      ...(parsed?.status === 'PARSED_READY' ? {
+      ...(parsed ? {
+        // Activated abilities and event triggers register per clause: a clause the
+        // adapter fully parsed stays usable even when a sibling clause keeps the
+        // card status UNSUPPORTED (each clause fails closed on its own unresolved list).
         registeredActivatedAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED'),
-        registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),
-        cardTextContinuousEffects: parsed.continuousEffects,
+        ...(parsed.status === 'PARSED_READY' ? {
+          registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),
+          cardTextContinuousEffects: parsed.continuousEffects
+        } : {}),
         // Event clauses ("จุติ : …", "คำสั่งเสีย : …") register as typed triggers
         // so dispatchTriggersForEvent can queue them into the Reaction Window.
         // Explicitly-registered triggerAbilities on the instance are preserved:
