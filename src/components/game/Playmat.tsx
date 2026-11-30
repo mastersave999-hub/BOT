@@ -717,6 +717,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // The request is queued here and flushed by the effect AFTER the SYNC effect
   // so the host has the card-play state before resolving.
   const gameStateRef = useRef(gameState);
+  // Mirrors the two-step attack selection for the online SYNC handler, whose
+  // effect closure does not re-run on selection-only changes.
+  const attackSelectionRef = useRef<{ selectedAttackerId: string | null; attackCommittedId: string | null }>({
+    selectedAttackerId: null, attackCommittedId: null
+  });
   const pendingAiRequestsRef = useRef<Array<{
     requestId: string;
     prevState: GameState;
@@ -751,7 +756,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
   useEffect(() => {
     setAttackCommittedId(current => (current !== null && current !== selectedAttackerId ? null : current));
-  }, [selectedAttackerId]);
+    attackSelectionRef.current = { selectedAttackerId, attackCommittedId };
+  }, [selectedAttackerId, attackCommittedId]);
 
   // The tapped helper only matters while the declared attacker stays selected;
   // any change to the attacker selection or its commitment clears it.
@@ -1041,9 +1047,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return preserveOwnLifeCardIdentities(authoritativeView, current, meId);
       });
       setWinnerName(msg.winner);
-      setSelectedAttackerId(null);
-      setAttackCommittedId(null);
-      setPendingHelperInstanceId(null);
+      // An online sync must not orphan a declared attack: the host echoes the
+      // guest's declaration back and broadcasts after every priority pass, and
+      // unconditionally wiping the committed selection left the rested attacker
+      // unable to aim — re-declaring is rejected by the engine ("เอนจินยังไม่อนุญาต").
+      const committedAttack = attackSelectionRef.current;
+      const incomingBattle = msg.state.battleContext;
+      const keepAttackSelection = !!committedAttack.attackCommittedId &&
+        committedAttack.attackCommittedId === committedAttack.selectedAttackerId &&
+        incomingBattle?.attackerInstanceId === committedAttack.attackCommittedId &&
+        incomingBattle.targetType === 'PENDING' &&
+        !!msg.state.players[meId]?.avatarZone.some(card => card.instanceId === committedAttack.attackCommittedId);
+      if (!keepAttackSelection) {
+        setSelectedAttackerId(null);
+        setAttackCommittedId(null);
+        setPendingHelperInstanceId(null);
+      }
       setPendingAbility(null);
       setPendingCost(null);
       setManualResolution(null);
@@ -2860,6 +2879,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         } else {
           setInspectedCard(avatar);
         }
+        return;
+      }
+
+      // Online resilience: a sync can land between the declaration and the target
+      // pick (the host echoes every state change). When the engine still holds
+      // this Avatar's declared battle, re-attach the commitment instead of
+      // forcing a re-declaration the engine would reject.
+      const declaredBattle = gameState.battleContext;
+      if (declaredBattle?.attackerInstanceId === avatar.instanceId && declaredBattle.targetType === 'PENDING' &&
+        attackCommittedId !== avatar.instanceId && !gameState.reactionWindow && isMyTurn) {
+        setSelectedAttackerId(avatar.instanceId);
+        setAttackCommittedId(avatar.instanceId);
+        showNotification(`กลับสู่การโจมตีของ "${avatar.card.name}" — คลิกเป้าหมายฝ่ายตรงข้ามหรือ LIFE`);
         return;
       }
 
