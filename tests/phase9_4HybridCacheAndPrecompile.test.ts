@@ -91,7 +91,7 @@ describe('Phase 9.4 composite cache key', () => {
     })).not.toBe(base);
     expect(buildCacheKey({
       printId: 'BT02-015', mainEffect: 'POWER +200',
-      context: { ...ctx('m1'), promptVersion: '2' }
+      context: { ...ctx('m1'), promptVersion: `${ctx('m1').promptVersion}-next` }
     })).not.toBe(base);
   });
 
@@ -150,7 +150,7 @@ describe('Phase 9.4 EffectCache', () => {
     for (const changed of [
       { ...ctx(), astSchemaVersion: '2' },
       { ...ctx(), rulebookVersion: '3.3' },
-      { ...ctx(), promptVersion: '2' },
+      { ...ctx(), promptVersion: `${ctx().promptVersion}-next` },
       { ...ctx(), modelId: 'other-model' }
     ]) {
       expect(cache.get('BT02-015', SOURCE_TEXT, changed)).toMatchObject({ hit: false, reason: 'MISS' });
@@ -164,7 +164,7 @@ describe('Phase 9.4 EffectCache', () => {
       (entry: EffectCacheEntry): EffectCacheEntry => ({ ...entry, modelId: 'other-model' }),
       (entry: EffectCacheEntry): EffectCacheEntry => ({ ...entry, rulebookVersion: '3.3' }),
       (entry: EffectCacheEntry): EffectCacheEntry => ({ ...entry, astSchemaVersion: '2' }),
-      (entry: EffectCacheEntry): EffectCacheEntry => ({ ...entry, promptVersion: '2' })
+      (entry: EffectCacheEntry): EffectCacheEntry => ({ ...entry, promptVersion: `${ctx().promptVersion}-next` })
     ]) {
       const store = new InMemoryLruEffectCacheStore();
       const cache = new EffectCache(store);

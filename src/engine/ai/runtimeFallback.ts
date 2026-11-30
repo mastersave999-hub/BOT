@@ -10,7 +10,15 @@ import {
   type EffectCacheStore
 } from './effectCache';
 import { normalizeCardText, validateCompiledAst, type AiEffectAst, type CompiledEffectAst } from './effectAst';
-import { executeAstOneShot, registerAstContinuousEffects, type AstAdapterContext } from './astEngineAdapter';
+import {
+  analyzeAstClauseRequirements,
+  executeAstClause,
+  executeAstOneShot,
+  isActivatedAstClause,
+  registerAstContinuousEffects,
+  type AstAdapterContext,
+  type AstClauseRequirements
+} from './astEngineAdapter';
 import { isTransientCompileFailureReason } from './effectCompilerCore';
 import type { ExecutionMode } from './executionMode';
 
@@ -174,18 +182,382 @@ export interface RuntimeCompilePeek {
   status: EffectCacheStatus | 'NOT_COMPILED';
   compiledAt?: string;
   failureReasons?: string[];
+  ast?: AiEffectAst;
 }
 
 /** Synchronous cache peek for UI surfaces (CardDetailModal). Never fetches. */
-export function peekRuntimeCompileStatus(card: Card): RuntimeCompilePeek {
+export function peekRuntimeCompileStatus(card: Card, cache?: EffectCache): RuntimeCompilePeek {
   const effectText = normalizeCardText(card.mainEffect ?? '');
   if (!effectText) return { status: 'NOT_COMPILED' };
-  const lookup = getRuntimeEffectCache().get(card.printId, effectText, currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID));
+  const lookup = (cache ?? getRuntimeEffectCache()).get(card.printId, effectText, currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID));
   if (!lookup.hit) return { status: 'NOT_COMPILED' };
   return {
     status: lookup.entry.status,
     compiledAt: lookup.entry.compiledAt,
-    failureReasons: lookup.entry.failureReasons
+    failureReasons: lookup.entry.failureReasons,
+    ...(lookup.entry.ast ? { ast: lookup.entry.ast } : {})
+  };
+}
+
+export type RuntimeAstLoadResult =
+  | { ok: true; ast: AiEffectAst; source: 'CACHE' | 'NETWORK' }
+  | { ok: false; code: string; reason: string };
+
+/**
+ * Phase 10: Loads or compiles + locally validates an unverified card's AST
+ * without executing any clause yet. Used both by placement/play flows and when
+ * inspecting an own Avatar/Construct/Land Magic during Main Phase.
+ */
+export async function compileCardAstForRuntime(
+  card: Card,
+  options: Pick<RuntimeFallbackOptions, 'fetchCompile' | 'cache'> = {}
+): Promise<RuntimeAstLoadResult> {
+  const effectText = normalizeCardText(card.mainEffect ?? '');
+  if (!effectText) {
+    return { ok: false, code: 'EMPTY_EFFECT_TEXT', reason: 'การ์ดนี้ไม่มีข้อความความสามารถให้คอมไพล์' };
+  }
+  const context = currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID);
+  const cache = options.cache ?? getRuntimeEffectCache();
+
+  const lookup = cache.get(card.printId, effectText, context);
+  if (lookup.hit) {
+    const entry = lookup.entry;
+    if (entry.status === 'NEEDS_MANUAL' || !entry.ast) {
+      return { ok: false, code: 'AI_COMPILE_NEEDS_MANUAL', reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL') };
+    }
+    if (entry.status === 'COMPILED_UNVERIFIED') {
+      return { ok: false, code: 'AI_COMPILE_UNVERIFIED', reason: thaiFallbackReason('AI_COMPILE_UNVERIFIED') };
+    }
+    const overrideMode = getRuntimeExecutionMode(card.printId);
+    if (!modeAllowsAutoExecution(overrideMode)) {
+      return { ok: false, code: 'AI_EXECUTION_MODE_BLOCKED', reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED') };
+    }
+    return { ok: true, ast: entry.ast, source: 'CACHE' };
+  }
+
+  const response = await fetchCompileResponse(card.printId, options.fetchCompile);
+  if (response.kind === 'TRANSIENT') {
+    return { ok: false, code: 'AI_COMPILE_TRANSIENT', reason: thaiFallbackReason('AI_COMPILE_TRANSIENT') };
+  }
+  if (response.kind === 'FALLBACK') {
+    cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [response.reason] });
+    return { ok: false, code: 'AI_COMPILE_NEEDS_MANUAL', reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL') };
+  }
+  const compile = response.compile;
+  if (compile.status !== 'COMPILE_CANDIDATE' || compile.fullySupported !== true) {
+    cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: compileFailureReasons(compile) });
+    return { ok: false, code: 'AI_COMPILE_NEEDS_MANUAL', reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL') };
+  }
+  const validation = validateCompiledAst({
+    status: 'COMPILE_CANDIDATE',
+    printId: compile.printId,
+    clauses: compile.clauses,
+    unsupportedReasons: compile.unsupportedReasons ?? []
+  }, effectText, card.printId);
+  if (!validation.ok || !validation.ast) {
+    cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [validation.reason ?? 'AST_VALIDATION_FAILED'] });
+    return { ok: false, code: 'AI_COMPILE_INVALID', reason: thaiFallbackReason('AI_COMPILE_INVALID') };
+  }
+  const compiled = validation.ast;
+  const ast = rawAstOf(compiled);
+  cache.putCompile({ printId: card.printId, mainEffect: effectText, context, ast, fullySupported: true });
+
+  const executionMode = getRuntimeExecutionMode(card.printId) ?? compile.executionMode;
+  if (!modeAllowsAutoExecution(executionMode)) {
+    return { ok: false, code: 'AI_EXECUTION_MODE_BLOCKED', reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED') };
+  }
+  return { ok: true, ast, source: 'NETWORK' };
+}
+
+export interface ActivatedClauseInspectorEntry {
+  clauseIndex: number;
+  sourceText: string;
+  isOncePerTurn: boolean;
+  usedThisTurn: boolean;
+  canActivate: boolean;
+  disabledReason?: string;
+  requirements: AstClauseRequirements;
+}
+
+/**
+ * Phase 10: Lists all `ACTIVATED` / `ONCE_PER_TURN` clauses on a compiled AST
+ * for an active field Avatar, Construct, or Land Magic, along with live preflight
+ * availability (`ใช้แล้วเทิร์นนี้`, Cost shortfall, missing targets, wrong phase, etc.).
+ */
+export function inspectCompiledActivatedClauses(
+  state: GameState,
+  source: CardInstance,
+  actorId: string,
+  ast: AiEffectAst
+): ActivatedClauseInspectorEntry[] {
+  const entries: ActivatedClauseInspectorEntry[] = [];
+  ast.clauses.forEach((clause, clauseIndex) => {
+    if (!isActivatedAstClause(clause)) return;
+    const requirements = analyzeAstClauseRequirements(state, ast, clauseIndex, {
+      actorId,
+      sourceInstanceId: source.instanceId,
+      sourceCardType: source.card.type
+    });
+    const canActivate = requirements.status === 'READY' || requirements.status === 'NEEDS_INPUT';
+    entries.push({
+      clauseIndex,
+      sourceText: clause.sourceText,
+      isOncePerTurn: requirements.isOncePerTurn,
+      usedThisTurn: requirements.usedThisTurn,
+      canActivate,
+      ...(canActivate ? {} : { disabledReason: requirements.usedThisTurn ? 'ใช้แล้วเทิร์นนี้' : (requirements.reason ?? 'ยังไม่สามารถสั่งใช้ได้') }),
+      requirements
+    });
+  });
+  return entries;
+}
+
+export type InteractiveRuntimeOutcome =
+  | {
+      outcome: 'EXECUTED';
+      state: GameState;
+      logs: string[];
+      source: 'CACHE' | 'NETWORK';
+      kind: 'ONE_SHOT' | 'CONTINUOUS';
+      registeredContinuous?: number;
+      ast?: AiEffectAst;
+    }
+  | {
+      outcome: 'NEEDS_INPUT';
+      state: GameState;
+      source: 'CACHE' | 'NETWORK';
+      ast: AiEffectAst;
+      requirements: AstClauseRequirements;
+      registeredContinuous?: number;
+      logs?: string[];
+    }
+  | {
+      outcome: 'UNAVAILABLE';
+      state: GameState;
+      code: string;
+      reason: string;
+    }
+  | { outcome: 'MANUAL'; state: GameState; code: string; reason: string }
+  | { outcome: 'SKIPPED'; state: GameState; reason: string };
+
+/**
+ * Phase 10: Executes one `ACTIVATED` / `ONCE_PER_TURN` clause on a field
+ * Avatar, Construct, or Land Magic. Returns `NEEDS_INPUT` when player choices
+ * (targets / discard / sacrifice / GEM) are required, `UNAVAILABLE` on legal
+ * rule locks (already used this turn, 0 targets, insufficient cost), and falls
+ * back to `MANUAL` only when the AST itself is uncompilable or unsupported.
+ */
+export async function attemptActivatedClauseExecution(
+  state: GameState,
+  source: CardInstance,
+  clauseIndex: number,
+  options: RuntimeFallbackOptions & { ast?: AiEffectAst }
+): Promise<InteractiveRuntimeOutcome> {
+  let ast = options.ast;
+  let astSource: 'CACHE' | 'NETWORK' = 'CACHE';
+  if (!ast) {
+    const loaded = await compileCardAstForRuntime(source.card, options);
+    if (loaded.ok === false) {
+      return { outcome: 'MANUAL', state, code: loaded.code, reason: loaded.reason };
+    }
+    ast = loaded.ast;
+    astSource = loaded.source;
+  }
+
+  const context: AstAdapterContext = {
+    actorId: options.actorId,
+    sourceInstanceId: source.instanceId,
+    sourceCardType: source.card.type,
+    ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
+    ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
+    ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
+  };
+
+  const req = analyzeAstClauseRequirements(state, ast, clauseIndex, context);
+  if (req.status === 'UNSUPPORTED') {
+    return {
+      outcome: 'MANUAL',
+      state,
+      code: req.code ? `AI_ADAPTER_${req.code}` : 'AI_ADAPTER_UNSUPPORTED',
+      reason: req.reason ?? thaiFallbackReason('AI_ADAPTER_UNSUPPORTED')
+    };
+  }
+  if (req.status === 'UNAVAILABLE') {
+    return {
+      outcome: 'UNAVAILABLE',
+      state,
+      code: req.code ?? 'UNAVAILABLE',
+      reason: req.reason ?? 'ยังไม่สามารถสั่งใช้ความสามารถนี้ได้'
+    };
+  }
+  if (req.status === 'NEEDS_INPUT') {
+    return {
+      outcome: 'NEEDS_INPUT',
+      state,
+      source: astSource,
+      ast,
+      requirements: req
+    };
+  }
+
+  const result = executeAstClause(state, ast, clauseIndex, context);
+  if (!result.ok) {
+    return {
+      outcome: 'MANUAL',
+      state,
+      code: result.code ? `AI_ADAPTER_${result.code}` : 'AI_ADAPTER_ENGINE_REJECTED',
+      reason: result.reason ?? thaiFallbackReason('AI_ADAPTER_ENGINE_REJECTED')
+    };
+  }
+  return {
+    outcome: 'EXECUTED',
+    state: result.state,
+    logs: [`AI สั่งใช้ความสามารถของ "${source.card.name}" สำเร็จตาม Rule Book 3.2`],
+    source: astSource,
+    kind: 'ONE_SHOT',
+    ast
+  };
+}
+
+/**
+ * Phase 10: Interactive placement & cast resolver for Construct, Land Magic,
+ * Magic, and Avatar triggers.
+ * - Registers any `CONTINUOUS` clauses via `registerAstContinuousEffects()` +
+ *   `recomputeContinuousEffects()`.
+ * - Leaves `ACTIVATED` / `ONCE_PER_TURN` clauses to the "สั่งใช้ความสามารถ" button
+ *   without failing mixed Construct/Land Magic placements.
+ * - Bridges automatic/cast one-shot clauses through `NEEDS_INPUT` when player
+ *   selection is required, and enforces All-or-Nothing (`UNAVAILABLE`) on 0 targets.
+ */
+export async function attemptInteractivePlacementResolution(
+  state: GameState,
+  source: CardInstance,
+  options: RuntimeFallbackOptions & { ast?: AiEffectAst }
+): Promise<InteractiveRuntimeOutcome> {
+  const card = source.card;
+  const classification = classifyCard(card);
+  if (classification.status === 'VERIFIED_WORKING') {
+    return { outcome: 'SKIPPED', state, reason: 'VERIFIED_WORKING card resolves through the deterministic engine' };
+  }
+  if (!normalizeCardText(card.mainEffect ?? '')) {
+    return { outcome: 'SKIPPED', state, reason: 'Card has no printed effect text to compile' };
+  }
+
+  let ast = options.ast;
+  let astSource: 'CACHE' | 'NETWORK' = 'CACHE';
+  if (!ast) {
+    const loaded = await compileCardAstForRuntime(card, options);
+    if (loaded.ok === false) {
+      return { outcome: 'MANUAL', state, code: loaded.code, reason: loaded.reason };
+    }
+    ast = loaded.ast;
+    astSource = loaded.source;
+  }
+
+  const context: AstAdapterContext = {
+    actorId: options.actorId,
+    sourceInstanceId: source.instanceId,
+    sourceCardType: card.type,
+    ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
+    ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
+    ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
+  };
+
+  let workingState = state;
+  const logs: string[] = [];
+  let registeredContinuous = 0;
+
+  const hasContinuous = ast.clauses.some(clause => clause.continuousEffects.length > 0);
+  if (hasContinuous) {
+    const registration = registerAstContinuousEffects(workingState, ast, context);
+    if (!registration.ok) {
+      const code = (registration as { code?: string }).code ?? 'UNKNOWN';
+      return { outcome: 'MANUAL', state, code: `AI_REGISTRATION_${code}`, reason: thaiFallbackReason(`AI_REGISTRATION_${code}`) };
+    }
+    workingState = recomputeContinuousEffects(registration.state);
+    registeredContinuous = registration.registeredCount;
+    logs.push(`AI ลงทะเบียนผลต่อเนื่องของ "${card.name}" สำเร็จ (${registeredContinuous} ผล)`);
+  }
+
+  // Placement/cast one-shot clauses exclude CONTINUOUS and ACTIVATED/ONCE_PER_TURN
+  // (activated abilities are triggered later via "สั่งใช้ความสามารถ").
+  const immediateClauseIndices: number[] = [];
+  ast.clauses.forEach((clause, index) => {
+    if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') return;
+    if (isActivatedAstClause(clause)) return;
+    if (clause.effects.length === 0) return;
+    // On Avatar summon, non-summon events (e.g. LAST_WORDS, ATTACK_DECLARED) wait for their event.
+    if (card.type === 'Avatar' && clause.timing?.event &&
+      clause.timing.event !== 'AVATAR_SUMMONED' && clause.timing.event !== 'EXACT_COST') {
+      return;
+    }
+    immediateClauseIndices.push(index);
+  });
+
+  if (immediateClauseIndices.length === 0) {
+    return {
+      outcome: 'EXECUTED',
+      state: workingState,
+      logs: logs.length > 0 ? logs : [`AI วิเคราะห์ความสามารถ "${card.name}" พร้อมสั่งใช้งานบนสนาม`],
+      source: astSource,
+      kind: registeredContinuous > 0 ? 'CONTINUOUS' : 'ONE_SHOT',
+      ...(registeredContinuous > 0 ? { registeredContinuous } : {}),
+      ast
+    };
+  }
+
+  // For single or sequential immediate clauses, analyze the first immediate clause
+  // that still needs input or execute all ready immediate clauses atomically.
+  for (const clauseIndex of immediateClauseIndices) {
+    const req = analyzeAstClauseRequirements(workingState, ast, clauseIndex, context);
+    if (req.status === 'UNSUPPORTED') {
+      return {
+        outcome: 'MANUAL',
+        state,
+        code: req.code ? `AI_ADAPTER_${req.code}` : 'AI_ADAPTER_UNSUPPORTED',
+        reason: req.reason ?? thaiFallbackReason('AI_ADAPTER_UNSUPPORTED')
+      };
+    }
+    if (req.status === 'UNAVAILABLE') {
+      return {
+        outcome: 'UNAVAILABLE',
+        state: workingState,
+        code: req.code ?? 'UNAVAILABLE',
+        reason: req.reason ?? 'ไม่สามารถแก้ผลความสามารถได้ (All-or-Nothing)'
+      };
+    }
+    if (req.status === 'NEEDS_INPUT') {
+      return {
+        outcome: 'NEEDS_INPUT',
+        state: workingState,
+        source: astSource,
+        ast,
+        requirements: req,
+        ...(registeredContinuous > 0 ? { registeredContinuous } : {}),
+        ...(logs.length > 0 ? { logs } : {})
+      };
+    }
+    const exec = executeAstClause(workingState, ast, clauseIndex, context);
+    if (!exec.ok) {
+      return {
+        outcome: 'MANUAL',
+        state,
+        code: exec.code ? `AI_ADAPTER_${exec.code}` : 'AI_ADAPTER_ENGINE_REJECTED',
+        reason: exec.reason ?? thaiFallbackReason('AI_ADAPTER_ENGINE_REJECTED')
+      };
+    }
+    workingState = exec.state;
+  }
+
+  logs.push(`AI แก้ผล "${card.name}" สำเร็จตาม Rule Book 3.2`);
+  return {
+    outcome: 'EXECUTED',
+    state: workingState,
+    logs,
+    source: astSource,
+    kind: registeredContinuous > 0 ? 'CONTINUOUS' : 'ONE_SHOT',
+    ...(registeredContinuous > 0 ? { registeredContinuous } : {}),
+    ast
   };
 }
 

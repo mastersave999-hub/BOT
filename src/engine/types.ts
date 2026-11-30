@@ -114,6 +114,12 @@ export interface CardInstance {
    * recompute, and re-entering re-applies them without duplication.
    */
   aiCompiledContinuousEffects?: ContinuousPowerEffect[];
+  /**
+   * Phase 10: 0-based AST clause indices of ACTIVATED / ONCE_PER_TURN abilities
+   * already activated by this instance during the current turn. Cleared on
+   * turn boundaries and whenever the instance leaves the field.
+   */
+  aiActivatedClausesThisTurn?: number[];
   /** Combat keywords granted by continuous auras (e.g. เสาธง grants ลูกฮึด); recomputed, never printed. */
   grantedKeywords?: string[];
   /** Keyword grants from one-shot effects with an optional turn-number expiry. */
@@ -204,7 +210,7 @@ export type DeferredReactionAction =
       type: 'RESOLVE_ABILITY';
       actorId: string;
       sourceCard: CardInstance;
-      abilityTrigger: 'CONSTRUCT_ACTIVATE' | 'CARD_TEXT_ACTIVATE';
+      abilityTrigger: 'CONSTRUCT_ACTIVATE' | 'CARD_TEXT_ACTIVATE' | 'AI_ACTIVATE';
       abilityIndex?: number;
       costInstanceIds?: string[];
       targetInstanceIds?: string[];

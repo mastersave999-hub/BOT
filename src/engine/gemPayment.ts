@@ -158,3 +158,74 @@ export function canPayCost(
   }
   return false;
 }
+
+/**
+ * Phase 10: Validates a generic "ทิ้ง Gem รวมกันให้ได้ N หรือมากกว่า" ability Cost
+ * from hand (any color GEM > 0 unless filtered by caller-supplied eligibleIds).
+ * Preserves the Rule Book 3.2 p.6 minimal-payment rule (no unnecessary overpayment).
+ */
+export function validateGenericGemPayment(
+  hand: readonly CardInstance[],
+  selectedIds: string[],
+  requiredAmount: number,
+  eligibleIds?: ReadonlySet<string>
+): GemPaymentValidation {
+  const invalid: GemPaymentValidation = { valid: false, total: 0, exactGemPaid: false };
+  if (!Number.isSafeInteger(requiredAmount) || requiredAmount < 1 || new Set(selectedIds).size !== selectedIds.length) {
+    return { ...invalid, total: getSelectedGemTotal([...hand], selectedIds) };
+  }
+  const paymentCards = selectedIds.map(id => hand.find(card => card.instanceId === id));
+  if (paymentCards.some(card => !card || (card.card.gem ?? 0) <= 0 || (eligibleIds && !eligibleIds.has(card.instanceId)))) {
+    return { ...invalid, total: getSelectedGemTotal([...hand], selectedIds) };
+  }
+  const selectedTotal = paymentCards.reduce((sum, card) => sum + (card?.card.gem ?? 0), 0);
+  if (selectedTotal < requiredAmount) {
+    return { ...invalid, total: selectedTotal };
+  }
+  // Trim redundant cards so minimal payment invariant holds just like Avatar/Construct costs.
+  const removed = new Set<string>();
+  let total = selectedTotal;
+  const ascending = [...(paymentCards as CardInstance[])].sort((a, b) => (a.card.gem ?? 0) - (b.card.gem ?? 0));
+  for (const card of ascending) {
+    if (total - (card.card.gem ?? 0) < requiredAmount) break;
+    total -= card.card.gem ?? 0;
+    removed.add(card.instanceId);
+  }
+  const effectiveIds = selectedIds.filter(id => !removed.has(id));
+  return {
+    valid: true,
+    total,
+    exactGemPaid: total === requiredAmount,
+    effectiveSelectedIds: effectiveIds
+  };
+}
+
+/**
+ * True when the hand holds a legal GEM subset covering `requiredAmount` for an
+ * ability Cost (`pay_gem`).
+ */
+export function canPayGenericGemCost(
+  hand: readonly CardInstance[],
+  requiredAmount: number,
+  eligibleIds?: ReadonlySet<string>
+): boolean {
+  if (!Number.isSafeInteger(requiredAmount) || requiredAmount < 1) return false;
+  const candidates = hand
+    .filter(card => (card.card.gem ?? 0) > 0 && (!eligibleIds || eligibleIds.has(card.instanceId)))
+    .sort((left, right) => (right.card.gem ?? 0) - (left.card.gem ?? 0))
+    .slice(0, 16);
+  const count = candidates.length;
+  for (let mask = 1; mask < (1 << count); mask += 1) {
+    let total = 0;
+    let smallestGem = Number.POSITIVE_INFINITY;
+    for (let index = 0; index < count; index += 1) {
+      if ((mask & (1 << index)) === 0) continue;
+      const gem = candidates[index].card.gem ?? 0;
+      total += gem;
+      if (gem < smallestGem) smallestGem = gem;
+    }
+    if (total >= requiredAmount && total - smallestGem < requiredAmount) return true;
+  }
+  return false;
+}
+

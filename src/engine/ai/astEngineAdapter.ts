@@ -1,5 +1,8 @@
 import { matchesCardName } from '../cardTextAdapter';
-import { getOriginalOwnerId } from '../gameRules';
+import { getOriginalOwnerId, isHospitalRestrictedThisTurn } from '../gameRules';
+import { canPayGenericGemCost, validateGenericGemPayment } from '../gemPayment';
+import { isCardAbilitiesBlanked, recomputeContinuousEffects } from '../continuousEffects';
+import { calculateEffectiveSymbol } from '../layers';
 import {
   resolveEffectPlan,
   type EffectCondition,
@@ -61,7 +64,7 @@ export type SupportedOneShotAstKind = (typeof SUPPORTED_ONE_SHOT_AST_KINDS)[numb
 
 const SUPPORTED_ONE_SHOT_KIND_SET = new Set<string>(SUPPORTED_ONE_SHOT_AST_KINDS);
 
-const SUPPORTED_COST_KINDS = new Set<string>(['discard_from_hand', 'sacrifice_avatar']);
+const SUPPORTED_COST_KINDS = new Set<string>(['discard_from_hand', 'sacrifice_avatar', 'pay_gem']);
 
 export type AstAdapterFailureCode =
   | 'INVALID_ACTOR'
@@ -70,6 +73,13 @@ export type AstAdapterFailureCode =
   | 'AST_HAS_UNSUPPORTED_REASONS'
   | 'CONTINUOUS_EFFECTS_ARE_PHASE_9_3'
   | 'ONCE_PER_TURN_NOT_TRACKED'
+  | 'ALREADY_USED_THIS_TURN'
+  | 'ABILITIES_BLANKED'
+  | 'HOSPITAL_RESTRICTED'
+  | 'WRONG_PHASE'
+  | 'NOT_CONTROLLER'
+  | 'CONDITION_NOT_MET'
+  | 'INSUFFICIENT_COST'
   | 'UNSUPPORTED_EFFECT_KIND'
   | 'UNSUPPORTED_COST_KIND'
   | 'UNSUPPORTED_DURATION'
@@ -293,19 +303,58 @@ function compileCostStep(
   state: GameState,
   clause: AiEffectClause,
   actorId: string,
-  costQueue: string[]
+  costQueue: string[],
+  sourceInstanceId?: string
 ): { ok: true; costs: EffectCost[] } | AstAdapterFailure {
   const cost = clause.cost!;
-  const count = cost.count;
+  const selector = 'selector' in cost ? cost.selector ?? null : null;
+  if (cost.kind === 'pay_gem') {
+    const requiredAmount = cost.amount;
+    if (costQueue.length === 0) {
+      return fail('MISSING_COST_BINDING', `Clause "${clause.sourceText}" requires ${requiredAmount} GEM from hand but no cost cards were provided`);
+    }
+    const hand = state.players[actorId]?.hand ?? [];
+    const eligibleIds = new Set(
+      hand
+        .filter(card => card.instanceId !== sourceInstanceId && (card.card.gem ?? 0) > 0 && selectorMatchesCard(card, selector))
+        .map(card => card.instanceId)
+    );
+    const takenIds: string[] = [];
+    let accumulated = 0;
+    for (const id of costQueue) {
+      const card = hand.find(item => item.instanceId === id);
+      if (!card) {
+        return fail('ILLEGAL_COST', `Clause "${clause.sourceText}" pays GEM with card ${id} that is not in ${actorId}'s hand`);
+      }
+      if (!eligibleIds.has(id)) {
+        return fail('ILLEGAL_COST', `Cost card ${id} has GEM 0 or does not satisfy the clause selector`);
+      }
+      if (takenIds.includes(id)) {
+        return fail('ILLEGAL_COST', `Duplicate GEM cost card ${id}`);
+      }
+      takenIds.push(id);
+      accumulated += card.card.gem ?? 0;
+      if (accumulated >= requiredAmount) break;
+    }
+    if (accumulated < requiredAmount) {
+      return fail('MISSING_COST_BINDING', `Clause "${clause.sourceText}" requires ${requiredAmount} GEM but selected cards provide only ${accumulated}`);
+    }
+    const validation = validateGenericGemPayment(hand, takenIds, requiredAmount, eligibleIds);
+    if (!validation.valid || (validation.effectiveSelectedIds?.length ?? 0) !== takenIds.length) {
+      return fail('ILLEGAL_COST', `Clause "${clause.sourceText}" GEM payment is invalid or overpays beyond minimal coverage`);
+    }
+    costQueue.splice(0, takenIds.length);
+    return { ok: true, costs: [{ kind: 'pay_gem', playerId: actorId, instanceIds: takenIds, requiredAmount }] };
+  }
+  const count = 'count' in cost ? cost.count : 1;
   if (costQueue.length < count) {
     return fail('MISSING_COST_BINDING', `Clause "${clause.sourceText}" requires ${count} cost card(s) but the context provides only ${costQueue.length}`);
   }
   const ids = costQueue.splice(0, count);
-  const selector = 'selector' in cost ? cost.selector ?? null : null;
   if (cost.kind === 'discard_from_hand') {
     const hand = state.players[actorId]?.hand ?? [];
     const selected = ids.map(id => hand.find(card => card.instanceId === id));
-    if (selected.some(card => !card)) {
+    if (selected.some(card => !card || card.instanceId === sourceInstanceId)) {
       return fail('ILLEGAL_COST', `Clause "${clause.sourceText}" discards a card that is not in ${actorId}'s hand`);
     }
     for (const card of selected as CardInstance[]) {
@@ -315,18 +364,20 @@ function compileCostStep(
     }
     return { ok: true, costs: [{ kind: 'discard_from_hand', playerId: actorId, instanceIds: ids }] };
   }
-  // sacrifice_avatar
-  const avatarZone = state.players[actorId]?.avatarZone ?? [];
-  const selected = ids.map(id => avatarZone.find(card => card.instanceId === id));
-  if (selected.some(card => !card || card.card.type !== 'Avatar' || card.controllerId !== actorId)) {
-    return fail('ILLEGAL_COST', `Clause "${clause.sourceText}" sacrifices an Avatar ${actorId} does not control`);
-  }
-  for (const card of selected as CardInstance[]) {
-    if (!selectorMatchesCard(card, selector)) {
-      return fail('ILLEGAL_COST', `Cost card ${card.instanceId} does not satisfy the clause selector`);
+  if (cost.kind === 'sacrifice_avatar') {
+    const avatarZone = state.players[actorId]?.avatarZone ?? [];
+    const selected = ids.map(id => avatarZone.find(card => card.instanceId === id));
+    if (selected.some(card => !card || card.card.type !== 'Avatar' || card.controllerId !== actorId)) {
+      return fail('ILLEGAL_COST', `Clause "${clause.sourceText}" sacrifices an Avatar ${actorId} does not control`);
     }
+    for (const card of selected as CardInstance[]) {
+      if (!selectorMatchesCard(card, selector)) {
+        return fail('ILLEGAL_COST', `Cost card ${card.instanceId} does not satisfy the clause selector`);
+      }
+    }
+    return { ok: true, costs: ids.map(instanceId => ({ kind: 'sacrifice_avatar' as const, playerId: actorId, instanceId })) };
   }
-  return { ok: true, costs: ids.map(instanceId => ({ kind: 'sacrifice_avatar' as const, playerId: actorId, instanceId })) };
+  return fail('UNSUPPORTED_COST_KIND', `Cost kind "${cost.kind}" cannot be compiled into an engine cost step`);
 }
 
 type AstDuration = 'END_OF_BATTLE' | 'END_OF_TURN' | 'NEXT_DRAW_PHASE' | 'PERMANENT';
@@ -736,6 +787,816 @@ export function executeAstOneShot(
   if (compiled.ok === false) return { ok: false, state, logs: [], reason: compiled.reason, code: compiled.code };
   const result = resolveEffectPlan(state, compiled.plan);
   return result.ok ? result : { ...result, code: 'ENGINE_REJECTED' };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 10 — Interactive clause inspection, activated abilities, & target/cost bridging
+// ---------------------------------------------------------------------------
+
+export interface AstCostPrompt {
+  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'pay_gem';
+  /** Number of cards for discard/sacrifice, or required GEM sum for pay_gem. */
+  requiredCount: number;
+  candidateIds: string[];
+  label: string;
+}
+
+export interface AstTargetPrompt {
+  requiredCount: number;
+  targetKind: 'AVATAR' | 'CONSTRUCT' | 'CARD';
+  candidateIds: string[];
+  label: string;
+}
+
+export interface AstClauseRequirements {
+  clauseIndex: number;
+  sourceText: string;
+  isActivated: boolean;
+  isOncePerTurn: boolean;
+  usedThisTurn: boolean;
+  status: 'READY' | 'NEEDS_INPUT' | 'UNAVAILABLE' | 'UNSUPPORTED';
+  reason?: string;
+  code?: AstAdapterFailureCode;
+  costPrompt?: AstCostPrompt;
+  targetPrompt?: AstTargetPrompt;
+}
+
+export type ActiveFieldZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone';
+
+export interface ActiveFieldSource {
+  instance: CardInstance;
+  playerId?: string;
+  zone: ActiveFieldZone;
+}
+
+export function isActivatedAstClause(clause: AiEffectClause): boolean {
+  return clause.timing?.mode === 'ACTIVATED' || clause.timing?.frequency === 'ONCE_PER_TURN';
+}
+
+export function findActiveFieldSource(state: GameState, sourceInstanceId: string): ActiveFieldSource | undefined {
+  for (const playerId of survivingPlayerIds(state)) {
+    const player = state.players[playerId];
+    if (!player) continue;
+    for (const zone of ['avatarZone', 'constructZone', 'magicZone'] as const) {
+      const found = player[zone].find(card => card.instanceId === sourceInstanceId);
+      if (found) return { instance: found, playerId, zone };
+    }
+  }
+  if (state.landMagicZone?.instanceId === sourceInstanceId) {
+    return { instance: state.landMagicZone, zone: 'landMagicZone' };
+  }
+  return undefined;
+}
+
+function evaluateEffectConditionAgainstState(state: GameState, condition: EffectCondition): boolean {
+  const player = 'playerId' in condition ? state.players[condition.playerId] : undefined;
+  switch (condition.kind) {
+    case 'player_has_avatar':
+      return !!player?.avatarZone.some(avatar => condition.matching === 'EXACT_CARD_NAME'
+        ? avatar.card.name.trim() === condition.nameIncludes
+        : matchesCardName(avatar.card.name, {
+          kind: 'quoted-word',
+          value: condition.nameIncludes,
+          matching: 'DELIMITED_WORD_SEQUENCE'
+        }));
+    case 'player_has_avatar_symbol':
+      return !!player?.avatarZone.some(avatar => calculateEffectiveSymbol(avatar)?.includes(condition.symbol));
+    case 'player_hell_count':
+      return !!player && player.hell.filter(card =>
+        (condition.cardType === undefined || card.card.type === condition.cardType) &&
+        (condition.nameIncludes === undefined || (condition.matching === 'EXACT_CARD_NAME'
+          ? card.card.name.trim() === condition.nameIncludes
+          : matchesCardName(card.card.name, {
+            kind: 'quoted-word',
+            value: condition.nameIncludes,
+            matching: 'DELIMITED_WORD_SEQUENCE'
+          })))).length >= condition.minimum;
+    case 'player_zone_count':
+      return !!player && (condition.comparison === 'at_least'
+        ? player[condition.zone].length >= condition.value
+        : player[condition.zone].length <= condition.value);
+    case 'player_has_construct':
+      return !!player && player.constructZone.some(construct => condition.matching === 'EXACT_CARD_NAME'
+        ? construct.card.name.trim() === condition.nameIncludes
+        : matchesCardName(construct.card.name, {
+          kind: 'quoted-word',
+          value: condition.nameIncludes,
+          matching: 'DELIMITED_WORD_SEQUENCE'
+        }));
+    case 'player_is_critical':
+      return !!player?.isCritical;
+    case 'target_exists':
+      return !!findFieldAvatar(state, condition.targetId);
+  }
+}
+
+function defaultAvatarCandidates(state: GameState): string[] {
+  const ids: string[] = [];
+  for (const playerId of survivingPlayerIds(state)) {
+    const player = state.players[playerId];
+    if (!player) continue;
+    for (const card of player.avatarZone) ids.push(card.instanceId);
+    for (const card of player.magicZone) {
+      if (card.card.type === 'Avatar') ids.push(card.instanceId);
+    }
+  }
+  return ids;
+}
+
+function defaultConstructCandidates(state: GameState): string[] {
+  const ids: string[] = [];
+  for (const playerId of survivingPlayerIds(state)) {
+    const player = state.players[playerId];
+    if (!player) continue;
+    for (const card of player.constructZone) ids.push(card.instanceId);
+  }
+  return ids;
+}
+
+function defaultFieldCardCandidates(state: GameState): string[] {
+  const ids: string[] = [];
+  for (const playerId of survivingPlayerIds(state)) {
+    const player = state.players[playerId];
+    if (!player) continue;
+    for (const zone of ['avatarZone', 'constructZone', 'magicZone'] as const) {
+      for (const card of player[zone]) {
+        if (card.card.type !== 'Life') ids.push(card.instanceId);
+      }
+    }
+  }
+  if (state.landMagicZone) ids.push(state.landMagicZone.instanceId);
+  return ids;
+}
+
+function staticClauseSupportFailure(ast: AiEffectAst, clause: AiEffectClause): { code: AstAdapterFailureCode; reason: string } | null {
+  if (ast.status !== 'COMPILE_CANDIDATE') {
+    return { code: 'AST_NOT_COMPILE_CANDIDATE', reason: `AST status "${ast.status}" is not executable` };
+  }
+  if (ast.unsupportedReasons.length > 0) {
+    return { code: 'AST_HAS_UNSUPPORTED_REASONS', reason: ast.unsupportedReasons.join('; ') };
+  }
+  if (clause.unresolved.length > 0) {
+    return { code: 'AST_HAS_UNRESOLVED_CLAUSES', reason: clause.unresolved.join('; ') };
+  }
+  if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') {
+    return { code: 'CONTINUOUS_EFFECTS_ARE_PHASE_9_3', reason: 'ผลต่อเนื่องทำงานอัตโนมัติบนสนาม ไม่ใช่ความสามารถสั่งใช้' };
+  }
+  if (clause.effects.length === 0) {
+    return { code: 'EMPTY_PLAN', reason: 'ไม่มีขั้นตอนการทำงานในความสามารถนี้' };
+  }
+  for (const effect of clause.effects) {
+    if (!SUPPORTED_ONE_SHOT_KIND_SET.has(effect.kind)) {
+      return { code: 'UNSUPPORTED_EFFECT_KIND', reason: `ยังไม่รองรับคำสั่ง "${effect.kind}"` };
+    }
+    if (effect.kind === 'search_deck_or_hell_to_hand' && effect.count !== 1) {
+      return { code: 'UNSUPPORTED_EFFECT_KIND', reason: 'การค้นหา Deck/นรก รองรับครั้งละ 1 ใบเท่านั้น' };
+    }
+    if (effect.kind === 'change_control' && effect.duration !== 'PERMANENT' && effect.duration !== 'END_OF_TURN') {
+      return { code: 'UNSUPPORTED_DURATION', reason: `ไม่รองรับระยะเวลาเปลี่ยนการควบคุม "${effect.duration}"` };
+    }
+  }
+  if (clause.cost && !SUPPORTED_COST_KINDS.has(clause.cost.kind)) {
+    return { code: 'UNSUPPORTED_COST_KIND', reason: `ยังไม่รองรับการจ่าย Cost แบบ "${clause.cost.kind}"` };
+  }
+  return null;
+}
+
+/**
+ * Phase 10: Preflight analyzer for one AST clause.
+ * Inspects field controller/phase/once-per-turn/blanking/hospital restrictions,
+ * conditions, Cost affordability, and legal target candidates BEFORE paying any Cost.
+ * Never mutates GameState and never falls back prematurely when player input is
+ * simply needed.
+ */
+export function analyzeAstClauseRequirements(
+  state: GameState,
+  ast: AiEffectAst,
+  clauseIndex: number,
+  context: AstAdapterContext
+): AstClauseRequirements {
+  const clause = ast.clauses[clauseIndex];
+  if (!clause) {
+    return {
+      clauseIndex,
+      sourceText: '',
+      isActivated: false,
+      isOncePerTurn: false,
+      usedThisTurn: false,
+      status: 'UNSUPPORTED',
+      code: 'EMPTY_PLAN',
+      reason: `ไม่พบความสามารถลำดับที่ ${clauseIndex + 1}`
+    };
+  }
+  const isActivated = isActivatedAstClause(clause);
+  const isOncePerTurn = clause.timing?.frequency === 'ONCE_PER_TURN';
+  const activeFieldSource = context.sourceInstanceId ? findActiveFieldSource(state, context.sourceInstanceId) : undefined;
+  const usedThisTurn = !!activeFieldSource?.instance.aiActivatedClausesThisTurn?.includes(clauseIndex);
+
+  const staticFailure = staticClauseSupportFailure(ast, clause);
+  if (staticFailure) {
+    return {
+      clauseIndex,
+      sourceText: clause.sourceText,
+      isActivated,
+      isOncePerTurn,
+      usedThisTurn,
+      status: 'UNSUPPORTED',
+      code: staticFailure.code,
+      reason: staticFailure.reason
+    };
+  }
+
+  const actorId = context.actorId;
+  if (!state.players[actorId] || !survivingPlayerIds(state).includes(actorId)) {
+    return {
+      clauseIndex,
+      sourceText: clause.sourceText,
+      isActivated,
+      isOncePerTurn,
+      usedThisTurn,
+      status: 'UNAVAILABLE',
+      code: 'INVALID_ACTOR',
+      reason: 'ไม่พบผู้เล่นที่สั่งใช้ความสามารถ'
+    };
+  }
+
+  if (isActivated) {
+    if (!context.sourceInstanceId || !activeFieldSource) {
+      return {
+        clauseIndex,
+        sourceText: clause.sourceText,
+        isActivated,
+        isOncePerTurn,
+        usedThisTurn,
+        status: 'UNAVAILABLE',
+        code: 'NOT_CONTROLLER',
+        reason: 'การ์ดต้องอยู่บนสนามจึงจะสั่งใช้ความสามารถได้'
+      };
+    }
+    if (activeFieldSource.instance.controllerId !== actorId) {
+      return {
+        clauseIndex,
+        sourceText: clause.sourceText,
+        isActivated,
+        isOncePerTurn,
+        usedThisTurn,
+        status: 'UNAVAILABLE',
+        code: 'NOT_CONTROLLER',
+        reason: 'สั่งใช้ความสามารถได้เฉพาะการ์ดที่คุณควบคุมอยู่เท่านั้น'
+      };
+    }
+    const activeTurnPlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+    const requiredPhase = clause.timing?.phase ?? 'MAIN';
+    if (activeTurnPlayerId !== actorId || state.currentPhase !== requiredPhase) {
+      return {
+        clauseIndex,
+        sourceText: clause.sourceText,
+        isActivated,
+        isOncePerTurn,
+        usedThisTurn,
+        status: 'UNAVAILABLE',
+        code: 'WRONG_PHASE',
+        reason: `ความสามารถสั่งใช้ใช้ได้ใน ${requiredPhase} Phase ของคุณเท่านั้น`
+      };
+    }
+    if (isCardAbilitiesBlanked(activeFieldSource.instance, state.turnNumber)) {
+      return {
+        clauseIndex,
+        sourceText: clause.sourceText,
+        isActivated,
+        isOncePerTurn,
+        usedThisTurn,
+        status: 'UNAVAILABLE',
+        code: 'ABILITIES_BLANKED',
+        reason: 'ความสามารถของการ์ดนี้ถูกทำให้ไร้ผลในเทิร์นนี้'
+      };
+    }
+    if (isHospitalRestrictedThisTurn(state, actorId, activeFieldSource.instance.card.name)) {
+      return {
+        clauseIndex,
+        sourceText: clause.sourceText,
+        isActivated,
+        isOncePerTurn,
+        usedThisTurn,
+        status: 'UNAVAILABLE',
+        code: 'HOSPITAL_RESTRICTED',
+        reason: 'ถูกจำกัดการใช้ความสามารถจากการ์ด "โรงบาล" ในเทิร์นนี้'
+      };
+    }
+    if (isOncePerTurn && usedThisTurn) {
+      return {
+        clauseIndex,
+        sourceText: clause.sourceText,
+        isActivated,
+        isOncePerTurn,
+        usedThisTurn: true,
+        status: 'UNAVAILABLE',
+        code: 'ALREADY_USED_THIS_TURN',
+        reason: 'ใช้แล้วเทิร์นนี้ (เทิร์นละครั้ง)'
+      };
+    }
+  }
+
+  const compiledConditions = compileConditions(state, clause, actorId);
+  if (compiledConditions.ok === false) {
+    return {
+      clauseIndex,
+      sourceText: clause.sourceText,
+      isActivated,
+      isOncePerTurn,
+      usedThisTurn,
+      status: 'UNAVAILABLE',
+      code: compiledConditions.code,
+      reason: compiledConditions.reason
+    };
+  }
+  for (const cond of compiledConditions.conditions) {
+    if (!evaluateEffectConditionAgainstState(state, cond)) {
+      return {
+        clauseIndex,
+        sourceText: clause.sourceText,
+        isActivated,
+        isOncePerTurn,
+        usedThisTurn,
+        status: 'UNAVAILABLE',
+        code: 'CONDITION_NOT_MET',
+        reason: 'เงื่อนไขการใช้ความสามารถยังไม่ครบ'
+      };
+    }
+  }
+
+  // Cost preflight
+  let costPrompt: AstCostPrompt | undefined;
+  if (clause.cost) {
+    const cost = clause.cost;
+    const costSelector = 'selector' in cost ? cost.selector ?? null : null;
+    const providedCosts = context.costInstanceIds ?? [];
+    if (cost.kind === 'discard_from_hand') {
+      const hand = state.players[actorId]?.hand ?? [];
+      const candidates = hand
+        .filter(card => card.instanceId !== context.sourceInstanceId && selectorMatchesCard(card, costSelector))
+        .map(card => card.instanceId);
+      if (candidates.length < cost.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'INSUFFICIENT_COST',
+          reason: `การ์ดบนมือไม่พอจ่าย Cost (ต้องการ ${cost.count} ใบ)`
+        };
+      }
+      const validProvided = providedCosts.filter(id => candidates.includes(id));
+      if (new Set(validProvided).size < cost.count || providedCosts.length < cost.count) {
+        costPrompt = {
+          kind: 'discard_from_hand',
+          requiredCount: cost.count,
+          candidateIds: candidates,
+          label: `เลือกการ์ดบนมือ ${cost.count} ใบเพื่อทิ้งจ่าย Cost`
+        };
+      }
+    } else if (cost.kind === 'sacrifice_avatar') {
+      const avatarZone = state.players[actorId]?.avatarZone ?? [];
+      const candidates = avatarZone
+        .filter(card => card.card.type === 'Avatar' && card.controllerId === actorId && selectorMatchesCard(card, costSelector))
+        .map(card => card.instanceId);
+      if (candidates.length < cost.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'INSUFFICIENT_COST',
+          reason: `Avatar บนสนามไม่พอสังเวยจ่าย Cost (ต้องการ ${cost.count} ใบ)`
+        };
+      }
+      const validProvided = providedCosts.filter(id => candidates.includes(id));
+      if (new Set(validProvided).size < cost.count || providedCosts.length < cost.count) {
+        costPrompt = {
+          kind: 'sacrifice_avatar',
+          requiredCount: cost.count,
+          candidateIds: candidates,
+          label: `เลือก Avatar ฝ่ายเรา ${cost.count} ใบเพื่อสังเวยจ่าย Cost`
+        };
+      }
+    } else if (cost.kind === 'pay_gem') {
+      const hand = state.players[actorId]?.hand ?? [];
+      const candidates = hand
+        .filter(card => card.instanceId !== context.sourceInstanceId && (card.card.gem ?? 0) > 0 && selectorMatchesCard(card, costSelector))
+        .map(card => card.instanceId);
+      const eligibleSet = new Set(candidates);
+      if (!canPayGenericGemCost(hand, cost.amount, eligibleSet)) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'INSUFFICIENT_COST',
+          reason: `GEM บนมือไม่พอจ่าย Cost (ต้องการ GEM รวม ${cost.amount})`
+        };
+      }
+      const paymentCheck = validateGenericGemPayment(hand, providedCosts, cost.amount, eligibleSet);
+      if (!paymentCheck.valid || (paymentCheck.effectiveSelectedIds?.length ?? 0) !== providedCosts.length) {
+        costPrompt = {
+          kind: 'pay_gem',
+          requiredCount: cost.amount,
+          candidateIds: candidates,
+          label: `เลือกการ์ดบนมือให้มี GEM รวมกันอย่างน้อย ${cost.amount} เพื่อทิ้งจ่าย Cost`
+        };
+      }
+    }
+  }
+
+  // Effect target & mandatory precondition preflight (All-or-Nothing BEFORE paying Cost)
+  const selector = clause.selector ?? null;
+  const selectorCandidates = selector ? resolveSelectorCandidates(state, selector, actorId) : null;
+  const selectorSet = selectorCandidates ? new Set(selectorCandidates) : null;
+
+  let requiredTargetCount = 0;
+  let targetKind: 'AVATAR' | 'CONSTRUCT' | 'CARD' = 'AVATAR';
+  let targetCandidatePool: string[] | null = null;
+
+  for (const effect of clause.effects) {
+    if (effect.kind === 'draw_self') {
+      const deckCount = (state.players[actorId]?.deck ?? []).filter(card => card.card.type !== 'Life').length;
+      if (deckCount < effect.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: `การ์ดใน Deck เหลือ ${deckCount} ใบ ไม่พอจั่ว ${effect.count} ใบ`
+        };
+      }
+      continue;
+    }
+    if (effect.kind === 'search_deck_to_hand') {
+      const deck = state.players[actorId]?.deck ?? [];
+      const matches = deck.filter(card => card.card.type === effect.cardType && matchesCardName(card.card.name, effect.name));
+      if (matches.length < effect.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: `ไม่พบการ์ด "${effect.name.value}" เพียงพอใน Deck`
+        };
+      }
+      if (matches.length > effect.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNSUPPORTED',
+          code: 'AMBIGUOUS_SEARCH_REQUIRES_PLAYER_CHOICE',
+          reason: `พบ "${effect.name.value}" หลายใบใน Deck — เปิดตัวแก้ผลด้วยมือเพื่อเลือก`
+        };
+      }
+      continue;
+    }
+    if (effect.kind === 'search_deck_or_hell_to_hand') {
+      const player = state.players[actorId];
+      const hasMatch = !!player && [...player.deck, ...player.hell].some(
+        card => card.card.type === effect.cardType && matchesCardName(card.card.name, effect.name)
+      );
+      if (!hasMatch) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: `ไม่พบ "${effect.name.value}" ใน Deck หรือนรก`
+        };
+      }
+      continue;
+    }
+    if (effect.kind === 'recover_from_hell') {
+      const hell = state.players[actorId]?.hell ?? [];
+      const references = effect.name ? [effect.name, ...(effect.alternateNames ?? [])] : [];
+      const matches = hell.filter(card => card.card.type === effect.cardType &&
+        (!effect.magicSubtype || card.card.subtype === effect.magicSubtype) &&
+        (references.length === 0 || references.some(reference => matchesCardName(card.card.name, reference))));
+      if (matches.length < effect.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: `มีการ์ดในนรกไม่ครบ ${effect.count} ใบสำหรับนำกลับมา`
+        };
+      }
+      continue;
+    }
+    if (effect.kind === 'summon_from_hell') {
+      const hell = state.players[actorId]?.hell ?? [];
+      const matches = hell.filter(card => card.card.type === 'Avatar' &&
+        (!effect.name || matchesCardName(card.card.name, effect.name)) &&
+        (!effect.symbol || (card.card.symbol ?? '').includes(effect.symbol)) &&
+        (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost));
+      if (matches.length < effect.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มี Avatar ในนรกที่ตรงเงื่อนไขสำหรับอัญเชิญ'
+        };
+      }
+      continue;
+    }
+    if (effect.kind === 'scout_cards') {
+      const deck = state.players[actorId]?.deck ?? [];
+      if (effect.destination && (effect.selectionMax ?? effect.count) > deck.length) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'การ์ดใน Deck ไม่พอสำหรับสอดแนม'
+        };
+      }
+      continue;
+    }
+
+    const needsSelectedAvatar =
+      ((effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'grant_keyword') &&
+        effect.target === 'selected_avatar') ||
+      ((effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar') &&
+        effect.target === 'selected_avatar') ||
+      effect.kind === 'change_control';
+
+    if (needsSelectedAvatar) {
+      const basePool = defaultAvatarCandidates(state);
+      const filtered = basePool.filter(id => {
+        if (selectorSet && !selectorSet.has(id)) return false;
+        if (effect.kind === 'change_control') {
+          const found = findFieldAvatar(state, id);
+          if (!found || found.avatar.controllerId === actorId) return false;
+        }
+        return true;
+      });
+      if (filtered.length === 0) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มี Avatar เป้าหมายที่ถูกต้องบนสนาม (All-or-Nothing)'
+        };
+      }
+      requiredTargetCount += 1;
+      targetKind = 'AVATAR';
+      targetCandidatePool = targetCandidatePool
+        ? targetCandidatePool.filter(id => filtered.includes(id))
+        : filtered;
+      continue;
+    }
+
+    if (effect.kind === 'destroy_construct') {
+      const basePool = defaultConstructCandidates(state);
+      const filtered = selectorSet ? basePool.filter(id => selectorSet.has(id)) : basePool;
+      if (filtered.length === 0) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มี Construct เป้าหมายที่ถูกต้องบนสนาม (All-or-Nothing)'
+        };
+      }
+      requiredTargetCount += 1;
+      targetKind = 'CONSTRUCT';
+      targetCandidatePool = targetCandidatePool
+        ? targetCandidatePool.filter(id => filtered.includes(id))
+        : filtered;
+      continue;
+    }
+
+    if (effect.kind === 'return_to_deck') {
+      const basePool = selectorCandidates ?? defaultFieldCardCandidates(state);
+      const filtered = basePool.filter(id => {
+        const card = findCardAnywhere(state, id);
+        return !!card && card.card.type !== 'Life';
+      });
+      if (filtered.length < effect.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: `มีการ์ดเป้าหมายไม่ครบ ${effect.count} ใบ (All-or-Nothing)`
+        };
+      }
+      requiredTargetCount += effect.count;
+      targetKind = 'CARD';
+      targetCandidatePool = targetCandidatePool
+        ? targetCandidatePool.filter(id => filtered.includes(id))
+        : filtered;
+    }
+  }
+
+  let targetPrompt: AstTargetPrompt | undefined;
+  if (requiredTargetCount > 0 && targetCandidatePool) {
+    const providedTargets = context.selectedTargetIds ?? [];
+    const candidateSet = new Set(targetCandidatePool);
+    const allProvidedLegal = providedTargets.length >= requiredTargetCount &&
+      providedTargets.slice(0, requiredTargetCount).every(id => candidateSet.has(id));
+    if (!allProvidedLegal) {
+      targetPrompt = {
+        requiredCount: requiredTargetCount,
+        targetKind,
+        candidateIds: targetCandidatePool,
+        label: targetKind === 'AVATAR'
+          ? `เลือก Avatar เป้าหมาย ${requiredTargetCount} ใบ`
+          : targetKind === 'CONSTRUCT'
+            ? `เลือก Construct เป้าหมาย ${requiredTargetCount} ใบ`
+            : `เลือกการ์ดเป้าหมาย ${requiredTargetCount} ใบ`
+      };
+    }
+  }
+
+  return {
+    clauseIndex,
+    sourceText: clause.sourceText,
+    isActivated,
+    isOncePerTurn,
+    usedThisTurn,
+    status: costPrompt || targetPrompt ? 'NEEDS_INPUT' : 'READY',
+    ...(costPrompt ? { costPrompt } : {}),
+    ...(targetPrompt ? { targetPrompt } : {})
+  };
+}
+
+/**
+ * Phase 10: Compiles a single validated AST clause (including ACTIVATED and
+ * ONCE_PER_TURN clauses) into an `EffectPlan`.
+ */
+export function compileAstClauseToEffectPlan(
+  state: GameState,
+  ast: AiEffectAst,
+  clauseIndex: number,
+  context: AstAdapterContext
+): AstAdapterResult {
+  const req = analyzeAstClauseRequirements(state, ast, clauseIndex, context);
+  if (req.status === 'UNSUPPORTED' || req.status === 'UNAVAILABLE') {
+    return fail(req.code ?? 'ENGINE_REJECTED', req.reason ?? 'ความสามารถไม่สามารถทำงานได้');
+  }
+  if (req.status === 'NEEDS_INPUT') {
+    if (req.costPrompt) {
+      return fail('MISSING_COST_BINDING', req.costPrompt.label);
+    }
+    return fail('MISSING_TARGET_BINDING', req.targetPrompt?.label ?? 'ต้องเลือกเป้าหมายก่อนสั่งใช้');
+  }
+
+  const clause = ast.clauses[clauseIndex];
+  const actorId = context.actorId;
+  const targetQueue = [...(context.selectedTargetIds ?? [])];
+  const costQueue = [...(context.costInstanceIds ?? [])];
+  const conditions: EffectCondition[] = [];
+  const costs: EffectCost[] = [];
+  const effects: EffectDefinition[] = [];
+  const sequence: NonNullable<EffectPlan['sequence']> = [];
+  let pendingChoiceRequired = false;
+
+  const compiledConditions = compileConditions(state, clause, actorId);
+  if (compiledConditions.ok === false) return compiledConditions;
+  conditions.push(...compiledConditions.conditions);
+
+  const selector = clause.selector ?? null;
+  const candidates = selector ? resolveSelectorCandidates(state, selector, actorId) : null;
+
+  if (clause.cost) {
+    const compiledCosts = compileCostStep(state, clause, actorId, costQueue, context.sourceInstanceId);
+    if (compiledCosts.ok === false) return compiledCosts;
+    for (const cost of compiledCosts.costs) {
+      costs.push(cost);
+      sequence.push({ kind: 'cost', cost });
+    }
+  }
+
+  for (const effect of clause.effects) {
+    const compiled = compileEffectStep(state, clause, effect, actorId, context, targetQueue, candidates);
+    if (compiled.ok === false) return compiled;
+    if (compiled.pendingChoice) {
+      if (clause.effects.length !== 1) {
+        return fail('PENDING_CHOICE_MUST_BE_FINAL_STEP', `Clause "${clause.sourceText}" opens a player choice and must be a single-effect clause`);
+      }
+      pendingChoiceRequired = true;
+    }
+    effects.push(compiled.effect);
+    sequence.push({ kind: 'effect', effect: compiled.effect });
+  }
+
+  if (effects.length === 0) {
+    return fail('EMPTY_PLAN', 'The clause compiles to no engine effect steps');
+  }
+  return {
+    ok: true,
+    pendingChoiceRequired,
+    plan: {
+      actorId,
+      ...(context.sourceCardType ? { sourceCardType: context.sourceCardType } : {}),
+      ...(conditions.length ? { conditions } : {}),
+      ...(costs.length ? { costs } : {}),
+      effects,
+      sequence
+    }
+  };
+}
+
+function markClauseActivatedOnField(
+  state: GameState,
+  sourceInstanceId: string,
+  clauseIndex: number
+): GameState {
+  const patchCard = (card: CardInstance): CardInstance => {
+    if (card.instanceId !== sourceInstanceId) return card;
+    const prev = card.aiActivatedClausesThisTurn ?? [];
+    if (prev.includes(clauseIndex)) return card;
+    return { ...card, aiActivatedClausesThisTurn: [...prev, clauseIndex] };
+  };
+  let found = false;
+  const players = Object.fromEntries(
+    Object.entries(state.players).map(([pid, player]) => {
+      const hasInZone =
+        player.avatarZone.some(c => c.instanceId === sourceInstanceId) ||
+        player.constructZone.some(c => c.instanceId === sourceInstanceId) ||
+        player.magicZone.some(c => c.instanceId === sourceInstanceId);
+      if (!hasInZone) return [pid, player];
+      found = true;
+      return [pid, {
+        ...player,
+        avatarZone: player.avatarZone.map(patchCard),
+        constructZone: player.constructZone.map(patchCard),
+        magicZone: player.magicZone.map(patchCard)
+      }];
+    })
+  );
+  const landMagicZone = state.landMagicZone?.instanceId === sourceInstanceId
+    ? (() => { found = true; return patchCard(state.landMagicZone!); })()
+    : state.landMagicZone;
+  return found ? { ...state, players, landMagicZone } : state;
+}
+
+/**
+ * Phase 10: Executes one validated AST clause (including ACTIVATED and
+ * ONCE_PER_TURN abilities on Avatar, Construct, or Land Magic) atomically via
+ * `resolveEffectPlan()`, recording per-turn usage only on success and
+ * recomputing continuous auras afterwards.
+ */
+export function executeAstClause(
+  state: GameState,
+  ast: AiEffectAst,
+  clauseIndex: number,
+  context: AstAdapterContext
+): AstExecutionResult {
+  const compiled = compileAstClauseToEffectPlan(state, ast, clauseIndex, context);
+  if (compiled.ok === false) return { ok: false, state, logs: [], reason: compiled.reason, code: compiled.code };
+  const result = resolveEffectPlan(state, compiled.plan);
+  if (!result.ok) return { ...result, code: 'ENGINE_REJECTED' };
+
+  const clause = ast.clauses[clauseIndex];
+  let nextState = result.state;
+  if (clause?.timing?.frequency === 'ONCE_PER_TURN' && context.sourceInstanceId) {
+    nextState = markClauseActivatedOnField(nextState, context.sourceInstanceId, clauseIndex);
+  }
+  nextState = recomputeContinuousEffects(nextState);
+  return { ok: true, state: nextState, logs: result.logs };
 }
 
 // ---------------------------------------------------------------------------

@@ -30,7 +30,8 @@ export type EffectCondition =
 
 export type EffectCost =
   | { kind: 'discard_from_hand'; playerId: string; instanceIds: string[] }
-  | { kind: 'sacrifice_avatar'; playerId: string; instanceId: string };
+  | { kind: 'sacrifice_avatar'; playerId: string; instanceId: string }
+  | { kind: 'pay_gem'; playerId: string; instanceIds: string[]; requiredAmount: number };
 
 export type EffectDefinition =
   | { kind: 'draw'; playerId: string; count: number }
@@ -160,6 +161,24 @@ function applyCost(state: GameState, cost: EffectCost): GameState | null {
       if (!card) return null;
       const moved = moveCardBetweenZones(next, {
         instanceId, actorId: cost.playerId, destination: 'hell', destinationPlayerId: getOriginalOwnerId(card), effectMove: true
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    return next;
+  }
+  if (cost.kind === 'pay_gem') {
+    if (!Number.isSafeInteger(cost.requiredAmount) || cost.requiredAmount < 1 ||
+      cost.instanceIds.length === 0 || new Set(cost.instanceIds).size !== cost.instanceIds.length) return null;
+    const selected = cost.instanceIds.map(id => player.hand.find(card => card.instanceId === id));
+    if (selected.some(card => !card || (card.card.gem ?? 0) <= 0)) return null;
+    const totalGem = (selected as CardInstance[]).reduce((sum, card) => sum + (card.card.gem ?? 0), 0);
+    const minGem = Math.min(...(selected as CardInstance[]).map(card => card.card.gem ?? 0));
+    if (totalGem < cost.requiredAmount || totalGem - minGem >= cost.requiredAmount) return null;
+    let next = state;
+    for (const card of selected as CardInstance[]) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: card.instanceId, actorId: cost.playerId, destination: 'hell', destinationPlayerId: getOriginalOwnerId(card), effectMove: true
       });
       if (!moved.ok) return null;
       next = moved.state;

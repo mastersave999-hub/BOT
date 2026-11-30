@@ -1,0 +1,338 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import { Check, Coins, Crosshair, Flame, Layers, ShieldAlert, Wrench, X } from 'lucide-react';
+import type { CardInstance, GameState } from '../../engine/types';
+import type { AiEffectAst } from '../../engine/ai/effectAst';
+import {
+  findActiveFieldSource,
+  survivingPlayerIds,
+  type AstClauseRequirements
+} from '../../engine/ai/astEngineAdapter';
+import { validateGenericGemPayment } from '../../engine/gemPayment';
+import { calculateNetPower } from '../../engine/layers';
+
+export interface PendingAiInteractivePrompt {
+  sourceCard: CardInstance;
+  ast: AiEffectAst;
+  requirements: AstClauseRequirements;
+  mode: 'ACTIVATE' | 'PLACEMENT';
+  logType: string;
+  baseState: GameState;
+  preLogs?: string[];
+}
+
+interface AiInteractivePromptModalProps {
+  prompt: PendingAiInteractivePrompt;
+  actorId: string;
+  onConfirm: (selection: { costInstanceIds: string[]; selectedTargetIds: string[] }) => void;
+  onCancel: () => void;
+  onFallbackManual?: () => void;
+}
+
+function findCardForPrompt(
+  state: GameState,
+  actorId: string,
+  instanceId: string
+): { card: CardInstance; ownerName: string; zoneLabel: string } | undefined {
+  const active = findActiveFieldSource(state, instanceId);
+  if (active) {
+    const ownerName = active.playerId
+      ? (active.playerId === actorId ? 'ฝ่ายเรา' : state.players[active.playerId]?.name ?? active.playerId)
+      : (active.instance.controllerId === actorId ? 'ฝ่ายเรา' : state.players[active.instance.controllerId]?.name ?? active.instance.controllerId);
+    const zoneLabel = active.zone === 'avatarZone'
+      ? 'Avatar Zone'
+      : active.zone === 'constructZone'
+        ? 'Construct Zone'
+        : active.zone === 'landMagicZone'
+          ? 'Land Zone'
+          : 'Magic Zone';
+    return { card: active.instance, ownerName, zoneLabel };
+  }
+  for (const playerId of survivingPlayerIds(state)) {
+    const player = state.players[playerId];
+    if (!player) continue;
+    const ownerName = playerId === actorId ? 'ฝ่ายเรา' : player.name;
+    const handCard = player.hand.find(c => c.instanceId === instanceId);
+    if (handCard) return { card: handCard, ownerName, zoneLabel: 'บนมือ' };
+    const hellCard = player.hell.find(c => c.instanceId === instanceId);
+    if (hellCard) return { card: hellCard, ownerName, zoneLabel: 'นรก' };
+    const deckCard = player.deck.find(c => c.instanceId === instanceId);
+    if (deckCard) return { card: deckCard, ownerName, zoneLabel: 'Deck' };
+  }
+  return undefined;
+}
+
+/**
+ * Phase 10: Interactive Cost & Target bridging modal for AI-compiled abilities.
+ * Displays ONLY deterministic legal candidates computed by `analyzeAstClauseRequirements()`.
+ * Cancelling returns cleanly with zero Cost paid and zero GameState mutations.
+ */
+export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> = ({
+  prompt,
+  actorId,
+  onConfirm,
+  onCancel,
+  onFallbackManual
+}) => {
+  const { costPrompt, targetPrompt, sourceText } = prompt.requirements;
+  const [selectedCosts, setSelectedCosts] = useState<string[]>([]);
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+
+  const actorHand = prompt.baseState.players[actorId]?.hand ?? [];
+
+  const costValidation = useMemo(() => {
+    if (!costPrompt) return { ready: true, effectiveIds: [] as string[], gemTotal: 0 };
+    if (costPrompt.kind === 'pay_gem') {
+      const check = validateGenericGemPayment(
+        actorHand,
+        selectedCosts,
+        costPrompt.requiredCount,
+        new Set(costPrompt.candidateIds)
+      );
+      return {
+        ready: check.valid,
+        effectiveIds: check.effectiveSelectedIds ?? [],
+        gemTotal: check.total
+      };
+    }
+    return {
+      ready: selectedCosts.length === costPrompt.requiredCount,
+      effectiveIds: selectedCosts,
+      gemTotal: 0
+    };
+  }, [actorHand, costPrompt, selectedCosts]);
+
+  const targetsReady = !targetPrompt || selectedTargets.length === targetPrompt.requiredCount;
+  const canConfirm = costValidation.ready && targetsReady;
+
+  const toggleCost = (id: string) => {
+    if (!costPrompt) return;
+    setSelectedCosts(prev => {
+      if (prev.includes(id)) return prev.filter(item => item !== id);
+      if (costPrompt.kind !== 'pay_gem' && prev.length >= costPrompt.requiredCount) {
+        return costPrompt.requiredCount === 1 ? [id] : prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const toggleTarget = (id: string) => {
+    if (!targetPrompt) return;
+    setSelectedTargets(prev => {
+      if (prev.includes(id)) return prev.filter(item => item !== id);
+      if (prev.length >= targetPrompt.requiredCount) {
+        return targetPrompt.requiredCount === 1 ? [id] : prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const costCards = useMemo(
+    () => (costPrompt?.candidateIds ?? [])
+      .map(id => ({ id, info: findCardForPrompt(prompt.baseState, actorId, id) }))
+      .filter((entry): entry is { id: string; info: NonNullable<ReturnType<typeof findCardForPrompt>> } => !!entry.info),
+    [actorId, costPrompt, prompt.baseState]
+  );
+
+  const targetCards = useMemo(
+    () => (targetPrompt?.candidateIds ?? [])
+      .map(id => ({ id, info: findCardForPrompt(prompt.baseState, actorId, id) }))
+      .filter((entry): entry is { id: string; info: NonNullable<ReturnType<typeof findCardForPrompt>> } => !!entry.info),
+    [actorId, prompt.baseState, targetPrompt]
+  );
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`เลือก Cost และเป้าหมายสำหรับ ${prompt.sourceCard.card.name}`}
+      className="fixed inset-0 z-[55] flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-3 sm:p-4"
+    >
+      <div className="bot-modal-in w-full max-w-lg rounded-2xl border border-amber-500/60 bg-slate-900 p-4 shadow-2xl space-y-3 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-start justify-between gap-2 border-b border-amber-500/20 pb-2">
+          <div className="min-w-0">
+            <h3 className="text-sm font-black text-amber-300 flex items-center gap-1.5">
+              <Crosshair className="w-4 h-4 shrink-0" />
+              เลือกเงื่อนไขความสามารถ — {prompt.sourceCard.card.name}
+            </h3>
+            <p className="mt-1 text-[11px] text-slate-300 leading-relaxed whitespace-pre-line">
+              {sourceText}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="ยกเลิกการใช้ความสามารถ"
+            className="shrink-0 rounded-full p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Step 1: Cost Selection */}
+        {costPrompt && (
+          <div className="rounded-xl border border-amber-500/40 bg-slate-950/70 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                {costPrompt.kind === 'pay_gem' ? <Coins className="w-3.5 h-3.5 text-emerald-400" /> : <Layers className="w-3.5 h-3.5 text-amber-400" />}
+                {costPrompt.label}
+              </p>
+              <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                costValidation.ready
+                  ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-200'
+                  : 'border-amber-500/40 bg-amber-950/50 text-amber-200'
+              }`}>
+                {costPrompt.kind === 'pay_gem'
+                  ? `GEM ${costValidation.gemTotal}/${costPrompt.requiredCount}`
+                  : `เลือกแล้ว ${selectedCosts.length}/${costPrompt.requiredCount}`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+              {costCards.map(({ id, info }) => {
+                const isSelected = selectedCosts.includes(id);
+                const isEffective = costPrompt.kind !== 'pay_gem' || costValidation.effectiveIds.includes(id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => toggleCost(id)}
+                    aria-pressed={isSelected}
+                    className={`rounded-lg border p-2 text-left transition ${
+                      isSelected
+                        ? isEffective
+                          ? 'border-emerald-400 bg-emerald-950/60 text-white'
+                          : 'border-amber-400 bg-amber-950/50 text-amber-100'
+                        : 'border-slate-700 bg-slate-900/90 text-slate-200 hover:border-amber-500/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <img
+                        src={info.card.card.imageUrl}
+                        alt={info.card.card.name}
+                        crossOrigin="anonymous"
+                        referrerPolicy="no-referrer"
+                        className="h-10 w-7 shrink-0 rounded object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11px] font-bold">{info.card.card.name}</p>
+                        <p className="text-[10px] text-slate-400">
+                          {costPrompt.kind === 'pay_gem'
+                            ? `GEM ${info.card.card.gem ?? 0} · ${info.card.card.color}`
+                            : `${info.card.card.type} · ${info.zoneLabel}`}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {costPrompt.kind === 'pay_gem' && selectedCosts.length > costValidation.effectiveIds.length && (
+              <p className="text-[10px] text-amber-300">
+                GEM ครบตามจำนวนแล้ว — การ์ดส่วนเกินที่ไม่ได้ใช้จะยังคงอยู่บนมือตามกฎ Rulebook 3.2
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Step 2: Target Selection */}
+        {targetPrompt && (
+          <div className="rounded-xl border border-sky-500/40 bg-slate-950/70 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-sky-200 flex items-center gap-1.5">
+                <Flame className="w-3.5 h-3.5 text-sky-400" />
+                {targetPrompt.label}
+              </p>
+              <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                targetsReady
+                  ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-200'
+                  : 'border-sky-500/40 bg-sky-950/50 text-sky-200'
+              }`}>
+                เลือกแล้ว {selectedTargets.length}/{targetPrompt.requiredCount}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
+              {targetCards.map(({ id, info }) => {
+                const isSelected = selectedTargets.includes(id);
+                const netPower = info.card.card.type === 'Avatar' ? calculateNetPower(info.card) : null;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => toggleTarget(id)}
+                    aria-pressed={isSelected}
+                    className={`rounded-lg border p-2 text-left transition ${
+                      isSelected
+                        ? 'border-sky-400 bg-sky-950/70 text-white shadow-[0_0_12px_rgba(56,189,248,0.25)]'
+                        : 'border-slate-700 bg-slate-900/90 text-slate-200 hover:border-sky-500/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={info.card.card.imageUrl}
+                        alt={info.card.card.name}
+                        crossOrigin="anonymous"
+                        referrerPolicy="no-referrer"
+                        className="h-11 w-8 shrink-0 rounded object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11px] font-bold">{info.card.card.name}</p>
+                        <p className="text-[10px] text-slate-400">
+                          {info.ownerName} · {info.zoneLabel}
+                        </p>
+                        <p className="text-[10px] text-amber-300">
+                          {netPower !== null ? `PWR ${netPower} · ` : ''}Cost {info.card.card.cost}
+                          {info.card.isRested ? ' · นอน' : ''}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-1.5 text-[10px] text-slate-400 flex items-center gap-1.5">
+          <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          ระบบจะจ่าย Cost และแก้ผลพร้อมกันแบบ All-or-Nothing ตาม Rulebook v3.2 หากกดยกเลิกจะไม่เสียทรัพยากรใดๆ
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={!canConfirm}
+            onClick={() => onConfirm({
+              costInstanceIds: costValidation.effectiveIds,
+              selectedTargetIds: selectedTargets
+            })}
+            className="flex-1 min-w-[140px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 px-3 py-2 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
+          >
+            <Check className="w-4 h-4" />
+            ยืนยันสั่งใช้ความสามารถ
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-bold text-slate-200 transition"
+          >
+            ยกเลิก
+          </button>
+          {onFallbackManual && (
+            <button
+              type="button"
+              onClick={onFallbackManual}
+              title="เปิดตัวแก้ผลด้วยมือ (Manual Override)"
+              className="rounded-xl border border-amber-500/40 bg-amber-950/30 hover:bg-amber-900/40 px-2.5 py-2 text-[11px] font-bold text-amber-200 flex items-center gap-1 transition"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              แก้ผลด้วยมือ
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

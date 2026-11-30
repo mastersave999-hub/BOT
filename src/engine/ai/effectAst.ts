@@ -121,6 +121,7 @@ const conditionSchema = z.discriminatedUnion('kind', [
 const costSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('discard_from_hand'), count: z.number().int().min(1).max(10), selector: selectorSchema.optional() }),
   z.object({ kind: z.literal('sacrifice_avatar'), count: z.number().int().min(1).max(10), selector: selectorSchema.optional() }),
+  z.object({ kind: z.literal('pay_gem'), amount: z.number().int().min(1).max(20), selector: selectorSchema.optional() }),
   z.object({ kind: z.literal('mill'), count: z.number().int().min(1).max(20) }),
   z.object({ kind: z.literal('banish'), count: z.number().int().min(1).max(10), selector: selectorSchema.optional() }),
   z.object({ kind: z.literal('flip_life'), face: z.enum(['up', 'down']), count: z.number().int().min(1).max(20) }),

@@ -60,7 +60,18 @@ import {
   shouldOfferManualResolution,
   type CardClassification
 } from '../../engine/hybridMode';
-import { attemptRuntimeCardResolution } from '../../engine/ai/runtimeFallback';
+import {
+  attemptActivatedClauseExecution,
+  attemptInteractivePlacementResolution,
+  compileCardAstForRuntime,
+  inspectCompiledActivatedClauses,
+  peekRuntimeCompileStatus,
+  shouldAttemptAiResolution,
+  type ActivatedClauseInspectorEntry
+} from '../../engine/ai/runtimeFallback';
+import type { AiEffectAst } from '../../engine/ai/effectAst';
+import { executeAstClause, findActiveFieldSource } from '../../engine/ai/astEngineAdapter';
+import { AiInteractivePromptModal, type PendingAiInteractivePrompt } from './AiInteractivePromptModal';
 import { deriveLegalAvatarActions, deriveLegalHandActions, deriveLegalSummonSlots, describeBlockedHandReason, type HandActionKind } from '../../engine/legalActions';
 import { applyMulligan } from '../../engine/mulligan';
 import { pileTopCard, pileTopToBottom } from '../../engine/zoneOrder';
@@ -670,6 +681,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
   // Phase 9.5: non-blocking indicator while the AI runtime fallback compiles/resolves.
   const [aiResolvingInstanceId, setAiResolvingInstanceId] = useState<string | null>(null);
+  // Phase 10: interactive Cost/Target prompt and field activated ability inspector.
+  const [pendingAiPrompt, setPendingAiPrompt] = useState<PendingAiInteractivePrompt | null>(null);
+  const [inspectedAiAst, setInspectedAiAst] = useState<{ instanceId: string; ast: AiEffectAst } | null>(null);
+  const [inspectedAiCompiling, setInspectedAiCompiling] = useState<boolean>(false);
+  const [inspectedAiMessage, setInspectedAiMessage] = useState<string | null>(null);
   const activeRuleMode = gameState.ruleMode ?? 'HYBRID';
   // Phase 6 tap-first hand: first tap selects/previews, the action dock executes.
   const [selectedHandCardId, setSelectedHandCardId] = useState<string | null>(null);
@@ -704,6 +720,78 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // Derived (not stored): the selection self-clears when the card leaves the hand.
   const selectedHandCard = (selectedHandCardId && me?.hand.find(card => card.instanceId === selectedHandCardId)) || null;
   const isMyTurn = gameState.playerOrder[gameState.currentTurnPlayerIndex] === meId;
+  const liveInspectedCard = useMemo(() => {
+    if (!inspectedCard) return null;
+    const active = findActiveFieldSource(gameState, inspectedCard.instanceId);
+    if (active) return active.instance;
+    return me?.hand.find(c => c.instanceId === inspectedCard.instanceId) ?? inspectedCard;
+  }, [gameState, inspectedCard, me]);
+
+  const inspectedFieldSource = useMemo(() => {
+    if (!liveInspectedCard) return undefined;
+    const found = findActiveFieldSource(gameState, liveInspectedCard.instanceId);
+    if (!found) return undefined;
+    const isFieldCard =
+      found.zone === 'avatarZone' ||
+      found.zone === 'constructZone' ||
+      found.zone === 'landMagicZone';
+    if (!isFieldCard || found.instance.controllerId !== meId) return undefined;
+    return found;
+  }, [gameState, liveInspectedCard, meId]);
+
+  useEffect(() => {
+    if (!liveInspectedCard || !inspectedFieldSource || activeRuleMode !== 'HYBRID' || !shouldAttemptAiResolution(liveInspectedCard.card)) {
+      setInspectedAiAst(null);
+      setInspectedAiCompiling(false);
+      setInspectedAiMessage(null);
+      return;
+    }
+    const targetInstanceId = liveInspectedCard.instanceId;
+    const peek = peekRuntimeCompileStatus(liveInspectedCard.card);
+    if (peek.ast) {
+      setInspectedAiAst({ instanceId: targetInstanceId, ast: peek.ast });
+      setInspectedAiCompiling(false);
+      setInspectedAiMessage(null);
+      return;
+    }
+    if (peek.status === 'NEEDS_MANUAL' || peek.status === 'COMPILED_UNVERIFIED') {
+      setInspectedAiAst(null);
+      setInspectedAiCompiling(false);
+      setInspectedAiMessage('ความสามารถนี้ยังไม่รองรับการสั่งใช้ผ่าน AI — ใช้ปุ่มแก้ผลด้วยมือได้ตลอดเวลา');
+      return;
+    }
+    if (!isMyTurn || gameState.currentPhase !== 'MAIN') {
+      setInspectedAiAst(null);
+      setInspectedAiCompiling(false);
+      setInspectedAiMessage('แตะตรวจการ์ดอีกครั้งใน Main Phase ของคุณเพื่อวิเคราะห์ความสามารถสั่งใช้');
+      return;
+    }
+    let cancelled = false;
+    setInspectedAiAst(null);
+    setInspectedAiCompiling(true);
+    setInspectedAiMessage(null);
+    void compileCardAstForRuntime(liveInspectedCard.card).then(result => {
+      if (cancelled) return;
+      setInspectedAiCompiling(false);
+      if (result.ok) {
+        setInspectedAiAst({ instanceId: targetInstanceId, ast: result.ast });
+        setInspectedAiMessage(null);
+      } else {
+        setInspectedAiAst(null);
+        setInspectedAiMessage((result as { reason?: string }).reason ?? 'ไม่สามารถคอมไพล์ความสามารถนี้ได้');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRuleMode, gameState.currentPhase, inspectedFieldSource, isMyTurn, liveInspectedCard]);
+
+  const inspectedActivatedClauses = useMemo<ActivatedClauseInspectorEntry[]>(() => {
+    if (!liveInspectedCard || !inspectedFieldSource || !inspectedAiAst || inspectedAiAst.instanceId !== liveInspectedCard.instanceId) {
+      return [];
+    }
+    return inspectCompiledActivatedClauses(gameState, liveInspectedCard, meId, inspectedAiAst.ast);
+  }, [gameState, inspectedAiAst, inspectedFieldSource, liveInspectedCard, meId]);
   const isSubmittingEndPhaseDiscard = submittedDiscardRevision !== null && submittedDiscardRevision === gameState.pendingEndPhaseDiscardRevision;
   // Rule Book 3.2 Board Area 1: 4 Avatar slots, expanding to 6 while Tokens exist.
   // While a paid summon awaits placement these on-mat slots are the tappable chooser.
@@ -1295,28 +1383,161 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     };
   };
 
-  // Phase 9.5: before offering the Universal Manual Resolver, unverified cards get
-  // one bounded AI runtime-fallback attempt (cache -> /api/ai/resolve-card ->
-  // astEngineAdapter). The attempt is atomic: on any failure the snapshot state is
-  // returned untouched (zero Cost paid, zero partial mutations) and the manual
-  // resolver opens with a concise Thai reason.
+  // Phase 9.5 + Phase 10: unverified cards attempt the interactive AI runtime
+  // fallback first (cache -> /api/ai/resolve-card -> continuous registration +
+  // immediate one-shot / interactive target & cost bridging). Falls back to
+  // Universal Manual Resolver only when genuinely uncompilable/unsupported.
   const offerAiResolutionOrManual = (source: CardInstance, snapshot: GameState, classification: CardClassification, logType = 'MAGIC') => {
     setAiResolvingInstanceId(source.instanceId);
     showNotification('กำลังแปลความสามารถด้วย AI...');
-    void attemptRuntimeCardResolution(snapshot, source, { actorId: meId }).then(outcome => {
+    void attemptInteractivePlacementResolution(snapshot, source, { actorId: meId }).then(outcome => {
       setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
       if (outcome.outcome === 'EXECUTED') {
-        // Apply only if the board has not moved on since the snapshot was taken.
         setGameState(current => current === snapshot ? appendLogs(outcome.state, outcome.logs, logType) : current);
         showNotification(`AI แก้ผล "${source.card.name}" สำเร็จ`);
         return;
       }
+      if (outcome.outcome === 'NEEDS_INPUT') {
+        const baseState = outcome.state;
+        if (baseState !== snapshot) {
+          setGameState(current => current === snapshot ? baseState : current);
+        }
+        setPendingAiPrompt({
+          sourceCard: source,
+          ast: outcome.ast,
+          requirements: outcome.requirements,
+          mode: 'PLACEMENT',
+          logType,
+          baseState,
+          preLogs: outcome.logs
+        });
+        showNotification(`กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`);
+        return;
+      }
+      if (outcome.outcome === 'UNAVAILABLE') {
+        if (outcome.state !== snapshot) {
+          setGameState(current => current === snapshot ? appendLogs(outcome.state, [`${source.card.name}: ${outcome.reason}`], logType) : current);
+        }
+        showNotification(outcome.reason);
+        return;
+      }
+      if (outcome.outcome === 'SKIPPED') return;
       if (outcome.outcome === 'MANUAL') showNotification(outcome.reason);
       setManualResolution({
         instanceId: source.instanceId,
         card: source.card,
         status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
       });
+    });
+  };
+
+  const executeAiActivatedAction = (
+    source: CardInstance,
+    ast: AiEffectAst,
+    clauseIndex: number,
+    selection?: { costInstanceIds: string[]; selectedTargetIds: string[] }
+  ) => {
+    const logType = source.card.type === 'Construct' ? 'CONSTRUCT' : source.card.type === 'Magic' ? 'MAGIC_LAND' : 'ABILITY';
+    void attemptActivatedClauseExecution(gameState, source, clauseIndex, {
+      actorId: meId,
+      ast,
+      ...(selection?.costInstanceIds.length ? { costInstanceIds: selection.costInstanceIds } : {}),
+      ...(selection?.selectedTargetIds.length ? { selectedTargetIds: selection.selectedTargetIds } : {})
+    }).then(outcome => {
+      if (outcome.outcome === 'NEEDS_INPUT') {
+        setInspectedCard(null);
+        setPendingAiPrompt({
+          sourceCard: source,
+          ast: outcome.ast,
+          requirements: outcome.requirements,
+          mode: 'ACTIVATE',
+          logType,
+          baseState: outcome.state
+        });
+        showNotification(`กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`);
+        return;
+      }
+      if (outcome.outcome === 'UNAVAILABLE') {
+        showNotification(outcome.reason);
+        return;
+      }
+      if (outcome.outcome === 'MANUAL') {
+        showNotification(outcome.reason);
+        openManualOverrideEscapeHatch(source);
+        return;
+      }
+      if (outcome.outcome === 'EXECUTED') {
+        const abilityWindow = openReactionWindow(
+          gameState,
+          {
+            type: 'ABILITY_USED',
+            actorId: meId,
+            sourceCardName: source.card.name,
+            sourceInstanceId: source.instanceId
+          },
+          {
+            type: 'RESOLVE_ABILITY',
+            actorId: meId,
+            sourceCard: source,
+            abilityTrigger: 'AI_ACTIVATE',
+            abilityIndex: clauseIndex,
+            ...(selection?.costInstanceIds.length ? { costInstanceIds: selection.costInstanceIds } : {}),
+            ...(selection?.selectedTargetIds.length ? { targetInstanceIds: selection.selectedTargetIds } : {})
+          }
+        );
+        if (abilityWindow !== gameState) {
+          setInspectedCard(null);
+          setGameState(abilityWindow);
+          showNotification(`สั่งใช้ความสามารถ "${source.card.name}" — เปิด Reaction Window`);
+          return;
+        }
+        setGameState(appendLogs(outcome.state, outcome.logs, logType));
+        showNotification(`สั่งใช้ความสามารถ "${source.card.name}" สำเร็จ`);
+      }
+    });
+  };
+
+  const handleActivateAiClause = (clauseIndex: number) => {
+    if (!liveInspectedCard || !inspectedAiAst || inspectedAiAst.instanceId !== liveInspectedCard.instanceId) return;
+    executeAiActivatedAction(liveInspectedCard, inspectedAiAst.ast, clauseIndex);
+  };
+
+  const handleConfirmAiInteractivePrompt = (selection: { costInstanceIds: string[]; selectedTargetIds: string[] }) => {
+    if (!pendingAiPrompt) return;
+    const prompt = pendingAiPrompt;
+    setPendingAiPrompt(null);
+    if (prompt.mode === 'ACTIVATE') {
+      executeAiActivatedAction(prompt.sourceCard, prompt.ast, prompt.requirements.clauseIndex, selection);
+      return;
+    }
+    void attemptInteractivePlacementResolution(prompt.baseState, prompt.sourceCard, {
+      actorId: meId,
+      ast: prompt.ast,
+      costInstanceIds: selection.costInstanceIds,
+      selectedTargetIds: selection.selectedTargetIds
+    }).then(outcome => {
+      if (outcome.outcome === 'EXECUTED') {
+        setGameState(appendLogs(outcome.state, [...(prompt.preLogs ?? []), ...outcome.logs], prompt.logType));
+        showNotification(`AI แก้ผล "${prompt.sourceCard.card.name}" สำเร็จ`);
+        return;
+      }
+      if (outcome.outcome === 'NEEDS_INPUT') {
+        setPendingAiPrompt({
+          ...prompt,
+          requirements: outcome.requirements,
+          baseState: outcome.state,
+          preLogs: [...(prompt.preLogs ?? []), ...(outcome.logs ?? [])]
+        });
+        return;
+      }
+      if (outcome.outcome === 'UNAVAILABLE') {
+        showNotification(outcome.reason);
+        return;
+      }
+      if (outcome.outcome === 'MANUAL') {
+        showNotification(outcome.reason);
+        openManualOverrideEscapeHatch(prompt.sourceCard);
+      }
     });
   };
 
@@ -1477,9 +1698,49 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
       noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
     } else if (action?.type === 'RESOLVE_ABILITY') {
-      const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, action.abilityTrigger);
-      nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
-      noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
+      if (action.abilityTrigger === 'AI_ACTIVATE') {
+        const peek = peekRuntimeCompileStatus(action.sourceCard.card);
+        if (peek.ast) {
+          const exec = executeAstClause(nextState, peek.ast, action.abilityIndex ?? 0, {
+            actorId: action.actorId,
+            sourceInstanceId: action.sourceCard.instanceId,
+            sourceCardType: action.sourceCard.card.type,
+            ...(action.costInstanceIds?.length ? { costInstanceIds: action.costInstanceIds } : {}),
+            ...(action.targetInstanceIds?.length ? { selectedTargetIds: action.targetInstanceIds } : {})
+          });
+          if (exec.ok) {
+            nextState = appendLogs(exec.state, [`AI สั่งใช้ความสามารถของ "${action.sourceCard.card.name}" สำเร็จตาม Rule Book 3.2`], 'ABILITY', action.actorId);
+          } else {
+            showNotification(exec.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้ (All-or-Nothing)');
+          }
+        } else {
+          setGameState(nextState);
+          void attemptActivatedClauseExecution(nextState, action.sourceCard, action.abilityIndex ?? 0, {
+            actorId: action.actorId,
+            costInstanceIds: action.costInstanceIds,
+            selectedTargetIds: action.targetInstanceIds
+          }).then(outcome => {
+            if (outcome.outcome === 'EXECUTED') {
+              setGameState(current => appendLogs(outcome.state, outcome.logs, 'ABILITY', action.actorId));
+              showNotification(`AI แก้ผล "${action.sourceCard.card.name}" สำเร็จ`);
+            } else if (outcome.outcome === 'UNAVAILABLE') {
+              showNotification(outcome.reason);
+            } else if (outcome.outcome === 'MANUAL') {
+              showNotification(outcome.reason);
+              setManualResolution({
+                instanceId: action.sourceCard.instanceId,
+                card: action.sourceCard.card,
+                status: classifyCard(action.sourceCard.card).status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
+              });
+            }
+          });
+          return;
+        }
+      } else {
+        const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, action.abilityTrigger);
+        nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
+        noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
+      }
     } else if (action?.type === 'RESOLVE_COMBAT') {
       const result = resolveCombatAction(
         nextState,
@@ -2206,7 +2467,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       nextState = recomputeContinuousAuras(nextState);
       nextState = appendLogs(nextState, [`${me.name} วาง Construct "${handCard.card.name}" ลงใน Construct Zone`], 'CONSTRUCT');
       setGameState(nextState);
-      showNotification(`วาง Construct "${handCard.card.name}" สำเร็จ!`);
+      const placedConstruct = nextState.players[meId]?.constructZone.find(c => c.instanceId === handCard.instanceId);
+      const constructClassification = classifyCard(handCard.card);
+      if (activeRuleMode === 'HYBRID' && placedConstruct && shouldAttemptAiResolution(handCard.card)) {
+        offerAiResolutionOrManual(placedConstruct, nextState, constructClassification, 'CONSTRUCT');
+      } else {
+        showNotification(`วาง Construct "${handCard.card.name}" สำเร็จ!`);
+      }
       return;
     }
 
@@ -2228,17 +2495,25 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       }
 
       if (subtype === 'Land') {
-        // Replace previous Land Magic
+        // Replace previous Land Magic and strip transient field/AI flags before returning to Hell.
         if (nextState.landMagicZone) {
           const prevOwner = nextState.players[nextState.landMagicZone.ownerId];
           if (prevOwner) {
+            const retiredLand: CardInstance = {
+              ...nextState.landMagicZone,
+              controllerId: prevOwner.id,
+              isRested: false,
+              layerModifiers: [],
+              aiCompiledContinuousEffects: undefined,
+              aiActivatedClausesThisTurn: undefined
+            };
             nextState.players = {
               ...nextState.players,
-              [prevOwner.id]: { ...prevOwner, hell: [...prevOwner.hell, nextState.landMagicZone] }
+              [prevOwner.id]: { ...prevOwner, hell: [...prevOwner.hell, retiredLand] }
             };
           }
         }
-        const landInstance: CardInstance = { ...handCard, isFaceUp: true };
+        const landInstance: CardInstance = { ...handCard, controllerId: meId, isFaceUp: true };
         nextState.landMagicZone = landInstance;
         nextState.players = { ...nextState.players, [meId]: updatedMe };
         nextState = recomputeContinuousAuras(nextState);
@@ -2706,10 +2981,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     setFocusedOpponentId(current => (current === pod.playerId ? null : pod.playerId));
   };
 
-  // Toggle Construct Activation
+  // Toggle Construct Activation / Open Detail Inspector for AI Activated Constructs
   const handleConstructClick = (cons: CardInstance) => {
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
     if (gameState.reactionWindow || !isMyTurn || gameState.currentPhase !== 'MAIN') {
+      setInspectedCard(cons);
+      return;
+    }
+    if (activeRuleMode === 'HYBRID' && shouldAttemptAiResolution(cons.card)) {
       setInspectedCard(cons);
       return;
     }
@@ -4538,16 +4817,40 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         />
       )}
 
+      {/* Phase 10: Interactive Cost & Target bridging modal for AI-compiled abilities */}
+      {pendingAiPrompt && (
+        <AiInteractivePromptModal
+          prompt={pendingAiPrompt}
+          actorId={meId}
+          onConfirm={handleConfirmAiInteractivePrompt}
+          onCancel={() => {
+            setPendingAiPrompt(null);
+            showNotification('ยกเลิกการใช้ความสามารถ (ไม่มีการจ่าย Cost)');
+          }}
+          onFallbackManual={canUseManualEscapeHatch
+            ? () => {
+                const source = pendingAiPrompt.sourceCard;
+                setPendingAiPrompt(null);
+                openManualOverrideEscapeHatch(source);
+              }
+            : undefined}
+        />
+      )}
+
       {/* Card Detail Inspection Modal */}
       <CardDetailModal
-        cardInstance={inspectedCard}
+        cardInstance={liveInspectedCard}
         onClose={() => setInspectedCard(null)}
-        effectiveCost={inspectedCard && me.hand.some(card => card.instanceId === inspectedCard.instanceId)
-          ? getEffectiveCost(gameState, meId, inspectedCard)
+        effectiveCost={liveInspectedCard && me.hand.some(card => card.instanceId === liveInspectedCard.instanceId)
+          ? getEffectiveCost(gameState, meId, liveInspectedCard)
           : undefined}
-        onManualOverride={inspectedCard && canUseManualEscapeHatch
-          ? () => openManualOverrideEscapeHatch(inspectedCard)
+        onManualOverride={liveInspectedCard && canUseManualEscapeHatch
+          ? () => openManualOverrideEscapeHatch(liveInspectedCard)
           : undefined}
+        activatedClauses={inspectedActivatedClauses}
+        aiCompiling={inspectedAiCompiling}
+        aiActivationMessage={inspectedAiMessage}
+        onActivateAiClause={handleActivateAiClause}
       />
 
       {showOpeningRoll && gameState.openingRolls && (

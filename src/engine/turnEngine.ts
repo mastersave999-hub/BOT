@@ -8,6 +8,40 @@ export function isFirstPlayerFirstTurn(state: GameState, playerId: string): bool
   return state.turnNumber === 1 && state.playerOrder[0] === playerId && state.playerOrder[state.currentTurnPlayerIndex] === playerId;
 }
 
+function clearInstanceAiActivatedClauses(card: CardInstance): CardInstance {
+  const clearedAttachments = card.attachedInstances.some(att => att.aiActivatedClausesThisTurn?.length)
+    ? card.attachedInstances.map(clearInstanceAiActivatedClauses)
+    : card.attachedInstances;
+  if (!card.aiActivatedClausesThisTurn && clearedAttachments === card.attachedInstances) return card;
+  return {
+    ...card,
+    aiActivatedClausesThisTurn: undefined,
+    attachedInstances: clearedAttachments
+  };
+}
+
+/** Phase 10: clears per-turn AI activated clause usage across every active field zone. */
+export function clearAiActivatedClausesForTurn(state: GameState): GameState {
+  let changed = false;
+  const players = Object.fromEntries(
+    Object.entries(state.players).map(([pid, player]) => {
+      const avatarZone = player.avatarZone.map(clearInstanceAiActivatedClauses);
+      const constructZone = player.constructZone.map(clearInstanceAiActivatedClauses);
+      const magicZone = player.magicZone.map(clearInstanceAiActivatedClauses);
+      const playerChanged =
+        avatarZone.some((c, i) => c !== player.avatarZone[i]) ||
+        constructZone.some((c, i) => c !== player.constructZone[i]) ||
+        magicZone.some((c, i) => c !== player.magicZone[i]);
+      if (!playerChanged) return [pid, player];
+      changed = true;
+      return [pid, { ...player, avatarZone, constructZone, magicZone }];
+    })
+  );
+  const landMagicZone = state.landMagicZone ? clearInstanceAiActivatedClauses(state.landMagicZone) : state.landMagicZone;
+  if (landMagicZone !== state.landMagicZone) changed = true;
+  return changed ? { ...state, players, landMagicZone } : state;
+}
+
 export function nextPhaseAfterMain(state: GameState, playerId: string): 'BATTLE' | 'END' {
   return isFirstPlayerFirstTurn(state, playerId) ? 'END' : 'BATTLE';
 }
@@ -40,7 +74,7 @@ export function executeDrawPhase(inputState: GameState): GameState {
   }
 
   const transaction = runGameTransaction(inputState, draft => {
-    const expiredState = expireModifiersAt(draft, 'DRAW_PHASE', currentTurnPlayerId);
+    const expiredState = clearAiActivatedClausesForTurn(expireModifiersAt(draft, 'DRAW_PHASE', currentTurnPlayerId));
     const state: GameState = {
       ...expiredState,
       players: Object.fromEntries(Object.entries(expiredState.players).map(([playerId, player]) => [playerId, {
@@ -315,13 +349,14 @@ export function finishEndPhaseTurn(state: GameState): GameState {
         };
       }
     }
-    const nextPlayer = nextState.players[nextPlayerId];
+    const clearedActivatedState = clearAiActivatedClausesForTurn(nextState);
+    const nextPlayer = clearedActivatedState.players[nextPlayerId];
     // A round completes when the turn rotation returns to the player who opened
     // it (Ad-Mua: the round counter drives the Global Round 1 no-battle window).
     const roundStartId = state.roundStartPlayerId ?? state.playerOrder[0];
     const wrapsRound = nextPlayerId === roundStartId;
     return {
-      ...nextState,
+      ...clearedActivatedState,
       currentTurnPlayerIndex: nextIndex,
       currentPhase: 'DRAW',
       turnNumber,
@@ -329,7 +364,7 @@ export function finishEndPhaseTurn(state: GameState): GameState {
       roundStartPlayerId: roundStartId,
       stateRevision: (prepared.stateRevision ?? 0) + 1,
       eventLog: [
-        ...nextState.eventLog,
+        ...clearedActivatedState.eventLog,
         { timestamp: Date.now(), type: 'TURN_ENDED', description: `${state.players[activePlayerId]?.name ?? activePlayerId} ended the turn.`, actorId: activePlayerId },
         { timestamp: Date.now(), type: 'TURN_STARTED', description: `${nextPlayer?.name ?? nextPlayerId} started turn ${turnNumber}.`, actorId: nextPlayerId },
         ...(wrapsRound ? [{

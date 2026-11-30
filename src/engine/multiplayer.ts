@@ -199,8 +199,24 @@ export function areAiContinuousEffectsWellFormed(effects: unknown): boolean {
   });
 }
 
+const MAX_AI_ACTIVATED_CLAUSES = 12;
+
+/** Phase 10: per-turn AI activated clause indices must be unique integers in 0..11. */
+export function areAiActivatedClausesWellFormed(clauses: unknown): boolean {
+  if (!Array.isArray(clauses) || clauses.length > MAX_AI_ACTIVATED_CLAUSES) return false;
+  const seen = new Set<number>();
+  for (const idx of clauses) {
+    if (!Number.isSafeInteger(idx) || (idx as number) < 0 || (idx as number) >= MAX_AI_ACTIVATED_CLAUSES || seen.has(idx as number)) {
+      return false;
+    }
+    seen.add(idx as number);
+  }
+  return true;
+}
+
 function instanceAiRegistrationsWellFormed(card: CardInstance): boolean {
   return areAiContinuousEffectsWellFormed(card.aiCompiledContinuousEffects ?? []) &&
+    areAiActivatedClausesWellFormed(card.aiActivatedClausesThisTurn ?? []) &&
     card.attachedInstances.every(instanceAiRegistrationsWellFormed);
 }
 
@@ -264,8 +280,11 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
   // dark dimension) has no legal source and must fail closed.
   for (const player of Object.values(incoming.players)) {
     for (const zone of ['deck', 'hand', 'lifeDeck', 'hell', 'darkDimension'] as const) {
-      if (player[zone].some(card => card.aiCompiledContinuousEffects?.length ||
-        card.attachedInstances.some(attached => attached.aiCompiledContinuousEffects?.length))) return false;
+      if (player[zone].some(card =>
+        card.aiCompiledContinuousEffects?.length ||
+        card.aiActivatedClausesThisTurn?.length ||
+        card.attachedInstances.some(attached =>
+          attached.aiCompiledContinuousEffects?.length || attached.aiActivatedClausesThisTurn?.length))) return false;
     }
   }
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];

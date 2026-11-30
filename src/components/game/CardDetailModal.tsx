@@ -3,8 +3,8 @@
 import React from 'react';
 import { CardInstance } from '../../engine/types';
 import { ClassificationBadge, OrnamentDivider, getCardClassification } from './botTheme';
-import { peekRuntimeCompileStatus } from '../../engine/ai/runtimeFallback';
-import { X, Sparkles } from 'lucide-react';
+import { peekRuntimeCompileStatus, type ActivatedClauseInspectorEntry } from '../../engine/ai/runtimeFallback';
+import { Loader2, Play, Sparkles, X, Zap } from 'lucide-react';
 
 interface CardDetailModalProps {
   cardInstance: CardInstance | null;
@@ -13,6 +13,14 @@ interface CardDetailModalProps {
   effectiveCost?: number;
   /** Always-available escape hatch into the Phase 8 Universal Manual Effect Resolver. */
   onManualOverride?: () => void;
+  /** Phase 10: AI-compiled activated clauses on this field card during Main Phase. */
+  activatedClauses?: ActivatedClauseInspectorEntry[];
+  /** True while compiling/analyzing the card's AST on inspect. */
+  aiCompiling?: boolean;
+  /** Optional status/error note for AI activated ability inspection. */
+  aiActivationMessage?: string | null;
+  /** Triggered when the player clicks "สั่งใช้ความสามารถ" for a specific clause. */
+  onActivateAiClause?: (clauseIndex: number) => void;
 }
 
 /**
@@ -20,7 +28,16 @@ interface CardDetailModalProps {
  * classifyCard() resolution status. Tap-first: opened by tapping the info
  * corner of any visible card.
  */
-export const CardDetailModal: React.FC<CardDetailModalProps> = ({ cardInstance, onClose, effectiveCost, onManualOverride }) => {
+export const CardDetailModal: React.FC<CardDetailModalProps> = ({
+  cardInstance,
+  onClose,
+  effectiveCost,
+  onManualOverride,
+  activatedClauses,
+  aiCompiling,
+  aiActivationMessage,
+  onActivateAiClause
+}) => {
   if (!cardInstance) return null;
   const { card } = cardInstance;
   const classification = getCardClassification(card);
@@ -122,6 +139,63 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ cardInstance, 
           {card.favorText && (
             <div className="text-[11px] italic text-slate-400 border-l-2 border-amber-500/40 pl-2">
               &ldquo;{card.favorText}&rdquo;
+            </div>
+          )}
+
+          {/* Phase 10: AI Activated Abilities ("สั่งใช้" / "เทิร์นละครั้ง") on Field Cards */}
+          {(aiCompiling || (activatedClauses && activatedClauses.length > 0) || aiActivationMessage) && (
+            <div className="rounded-lg border border-sky-500/40 bg-sky-950/30 p-2.5 space-y-2 text-[11px]">
+              <p className="font-bold text-sky-200 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+                ความสามารถสั่งใช้บนสนาม (Activated Abilities)
+              </p>
+              {aiCompiling && (
+                <p className="flex items-center gap-1.5 text-[11px] text-sky-300">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  กำลังวิเคราะห์ความสามารถสั่งใช้ด้วย AI...
+                </p>
+              )}
+              {aiActivationMessage && !aiCompiling && (
+                <p className="text-[10px] text-amber-200">{aiActivationMessage}</p>
+              )}
+              {activatedClauses && activatedClauses.length > 0 && (
+                <div className="space-y-2">
+                  {activatedClauses.map(entry => (
+                    <div
+                      key={entry.clauseIndex}
+                      className="rounded-lg border border-slate-700/80 bg-slate-950/70 p-2 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1">
+                        {entry.isOncePerTurn && (
+                          <span className="rounded border border-amber-400/60 bg-amber-950/60 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                            เทิร์นละครั้ง
+                          </span>
+                        )}
+                        {entry.usedThisTurn && (
+                          <span className="rounded border border-red-400/60 bg-red-950/70 px-1.5 py-0.5 text-[9px] font-bold text-red-200">
+                            ใช้แล้วเทิร์นนี้
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-200 leading-relaxed">{entry.sourceText}</p>
+                      <button
+                        type="button"
+                        disabled={!entry.canActivate || !onActivateAiClause}
+                        onClick={() => onActivateAiClause?.(entry.clauseIndex)}
+                        className="w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-400 disabled:border disabled:border-slate-700 px-3 py-1.5 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        {entry.usedThisTurn
+                          ? 'สั่งใช้ความสามารถ (ใช้แล้วเทิร์นนี้)'
+                          : 'สั่งใช้ความสามารถ'}
+                      </button>
+                      {!entry.canActivate && entry.disabledReason && !entry.usedThisTurn && (
+                        <p className="text-[10px] text-amber-300/90">{entry.disabledReason}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

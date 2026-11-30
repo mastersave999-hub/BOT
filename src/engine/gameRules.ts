@@ -610,7 +610,9 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       basePowerMod: undefined,
       abilitiesBlankedUntilTurnNumber: undefined,
       placedOnMagicZoneTurn: undefined,
-      readySuppressTurn: undefined
+      readySuppressTurn: undefined,
+      aiCompiledContinuousEffects: undefined,
+      aiActivatedClausesThisTurn: undefined
     } : {}),
     // The hand is always a face-up zone for its owner: cards arriving from the
     // Deck (face-down) must not stay face-down once they enter a hand.
@@ -626,7 +628,15 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   if (replacedLand) {
     const landOwner = players[getOriginalOwnerId(replacedLand)];
     if (!landOwner) return { ok: false, state, reason: 'Land Magic owner does not exist' };
-    players[landOwner.id] = { ...landOwner, hell: [...landOwner.hell, replacedLand] };
+    const clearedReplacedLand: CardInstance = {
+      ...replacedLand,
+      controllerId: landOwner.id,
+      isRested: false,
+      layerModifiers: [],
+      aiCompiledContinuousEffects: undefined,
+      aiActivatedClausesThisTurn: undefined
+    };
+    players[landOwner.id] = { ...landOwner, hell: [...landOwner.hell, clearedReplacedLand] };
     events.push({
       type: 'CARD_MOVED', instanceId: replacedLand.instanceId, ownerId: replacedLand.ownerId,
       controllerId: replacedLand.controllerId, from: 'landMagicZone', to: `${landOwner.id}:hell`,
