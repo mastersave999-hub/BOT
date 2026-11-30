@@ -4984,7 +4984,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             const target = inspectedCard;
             setInspectedCard(null);
             if (target.registeredActivatedAbilities?.length) {
-              const res = activateRegisteredCardTextAbility(gameState, meId, target.instanceId, 0);
+              const res = activateRegisteredCardTextAbility(gameState, target.instanceId, 0);
               if (res.ok) {
                 setGameState(appendLogs(res.state, [`⚡ ใช้ความสามารถ "${target.card.name}"`], 'ABILITY'));
                 showNotification(`ใช้ความสามารถ "${target.card.name}" สำเร็จ!`);

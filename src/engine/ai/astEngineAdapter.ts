@@ -1151,8 +1151,7 @@ export function inspectAstInputRequirement(
     const selector = clause.selector ?? null;
     for (const effect of clause.effects) {
       const needsSelectedTarget =
-        ('target' in effect && (effect.target === 'selected_avatar' || effect.target === 'selected_construct' || effect.target === 'selected_card')) ||
-        effect.kind === 'bounce_from_magic_zone';
+        ('target' in effect && (effect.target === 'selected_avatar' || effect.target === 'selected_construct' || effect.target === 'selected_card'));
       if (!needsSelectedTarget) continue;
 
       const controller = selector?.controller ?? 'either';
