@@ -91,6 +91,34 @@ function getMockCollection<TSchema extends Document>(name: string): Collection<T
       }
       return null
     },
+    find(filter: Record<string, unknown> = {}) {
+      return {
+        async toArray() {
+          const results: Record<string, unknown>[] = []
+          for (const doc of store!.values()) {
+            if (matchesFilter(doc, filter)) {
+              results.push(structuredClone(doc))
+            }
+          }
+          return results
+        },
+      }
+    },
+    async insertOne(doc: Record<string, unknown>) {
+      const id = String(doc._id ?? crypto.randomUUID())
+      const copy = structuredClone({ ...doc, _id: id })
+      store!.set(id, copy)
+      return { acknowledged: true, insertedId: id }
+    },
+    async deleteOne(filter: Record<string, unknown>) {
+      for (const [id, doc] of store!.entries()) {
+        if (matchesFilter(doc, filter)) {
+          store!.delete(id)
+          return { acknowledged: true, deletedCount: 1 }
+        }
+      }
+      return { acknowledged: true, deletedCount: 0 }
+    },
     async updateOne(
       filter: Record<string, unknown>,
       update: Record<string, unknown>,
