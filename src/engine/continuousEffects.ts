@@ -1,5 +1,5 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
-import { calculateEffectiveSymbol, getEffectiveName } from './layers';
+import { calculateEffectiveSymbol } from './layers';
 import { hasControlChangeImmunityText, parseCardText, parseProtectionShields, toTriggerAbility } from './cardTextAdapter';
 import { appendGameEvents, type GameEvent } from './gameEvents';
 import { checkModificationEquip } from './equipLegality';
@@ -8,7 +8,12 @@ function flattenFieldCard(card: CardInstance): CardInstance[] {
   return [card, ...card.attachedInstances.flatMap(flattenFieldCard)];
 }
 
-/** Avatars sitting in a Magic Zone cannot use printed/continuous abilities unless explicitly stated (Rule Book 3.2 p.9). */
+export function isCardAbilitiesBlanked(card: CardInstance, turnNumber: number): boolean {
+  return card.card.type === 'Avatar' &&
+    card.abilitiesBlankedUntilTurnNumber !== undefined &&
+    card.abilitiesBlankedUntilTurnNumber >= turnNumber;
+}
+
 function activeFieldCards(state: GameState): CardInstance[] {
   return [
     ...state.playerOrder.flatMap(playerId => {
@@ -16,15 +21,11 @@ function activeFieldCards(state: GameState): CardInstance[] {
       return player ? [
         ...player.avatarZone.flatMap(flattenFieldCard),
         ...player.constructZone.flatMap(flattenFieldCard),
-        ...player.magicZone.filter(card => card.card.type !== 'Avatar').flatMap(flattenFieldCard)
+        ...player.magicZone.flatMap(flattenFieldCard)
       ] : [];
     }),
     ...(state.landMagicZone ? flattenFieldCard(state.landMagicZone) : [])
   ];
-}
-
-function isAbilityBlankedOnField(card: CardInstance, state: GameState): boolean {
-  return card.card.type === 'Avatar' && card.abilitiesBlankedUntilTurn === state.turnNumber;
 }
 
 /**
@@ -54,12 +55,12 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
   // Symbol); filtering on it would make the aura self-defeating.
   if (!effect.symbolAdd && !effect.perSymbolCountPower &&
     targetSymbols.length > 0 && !targetSymbols.some(symbol => calculateEffectiveSymbol(target)?.includes(symbol))) return false;
-  if (effect.targetNameIncludes && !getEffectiveName(target).includes(effect.targetNameIncludes)) return false;
+  if (effect.targetNameIncludes && !(target.nameOverride ?? target.card.name).includes(effect.targetNameIncludes)) return false;
   // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี "X"": the aura lives only while that named
   // ally is on the source controller's Avatar Zone (คุณเก่งพลังช้าง / ทนายกิ๊บ / ทนายเตะปาก).
   if (effect.requiresAllyNamed) {
     const allyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
-      state.players[playerId]?.avatarZone.some(ally => getEffectiveName(ally).includes(effect.requiresAllyNamed!)));
+      state.players[playerId]?.avatarZone.some(ally => (ally.nameOverride ?? ally.card.name).includes(effect.requiresAllyNamed!)));
     if (!allyPresent) return false;
   }
   return true;
@@ -75,7 +76,7 @@ function effectiveSymbolWithActiveAdds(
   state: GameState, sources: CardInstance[], target: CardInstance
 ): string | null {
   const base = calculateEffectiveSymbol(target);
-  const adds = [...new Set(sources.filter(source => !isAbilityBlankedOnField(source, state)).flatMap(source => [
+  const adds = [...new Set(sources.flatMap(source => [
     ...(source.continuousEffects ?? []),
     ...(source.cardTextContinuousEffects ?? []),
     ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
@@ -100,22 +101,14 @@ function dynamicPowerMod(
         effectiveSymbolWithActiveAdds(state, sources, avatar)?.includes(effect.perSymbolCountPower!.symbol)).length ?? 0), 0);
     return effect.perSymbolCountPower.amount * count;
   }
-  if (effect.perFieldAvatarNamedPower !== undefined) {
-    const spec = effect.perFieldAvatarNamedPower;
-    const relation = spec.controller ?? 'SOURCE_CONTROLLER';
-    const matchingPlayers = state.playerOrder.filter(playerId =>
-      relation === 'ANY' ? true : relation === 'SOURCE_CONTROLLER' ? playerId === source.controllerId : playerId !== source.controllerId
-    );
-    const count = matchingPlayers.reduce((total, playerId) => {
-      const player = state.players[playerId];
-      if (!player) return total;
-      const fieldAvatars = [
-        ...player.avatarZone.filter(card => card.card.type === 'Avatar'),
-        ...player.magicZone.filter(card => card.card.type === 'Avatar')
-      ];
-      return total + fieldAvatars.filter(avatar => getEffectiveName(avatar).includes(spec.nameIncludes)).length;
-    }, 0);
-    return spec.amount * count;
+  if (effect.perFieldNamedCountPower !== undefined) {
+    const controller = state.players[source.controllerId];
+    const targetName = effect.perFieldNamedCountPower.name;
+    const fieldAvatars = controller
+      ? [...controller.avatarZone, ...controller.magicZone.filter(card => card.card.type === 'Avatar')]
+      : [];
+    const count = fieldAvatars.filter(avatar => (avatar.nameOverride ?? avatar.card.name).includes(targetName)).length;
+    return effect.perFieldNamedCountPower.amount * count;
   }
   return effect.powerMod;
 }
@@ -141,7 +134,6 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     }
   }
   for (const source of sources) {
-    if (isAbilityBlankedOnField(source, state)) continue;
     const text = source.card.mainEffect ?? '';
     // A source whose continuous text is already covered by the parser or by a
     // Phase 9.3 AI registration must not ALSO contribute a legacy heuristic
@@ -178,23 +170,20 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
 }
 
 function recalculatePlayer(state: GameState, player: PlayerState, sources: CardInstance[]): PlayerState {
-  const activeSources = sources.filter(source => !isAbilityBlankedOnField(source, state));
   const recalculate = (target: CardInstance): CardInstance => {
-    const blankGranted = target.blankGrantedAbilitiesUntilTurn === state.turnNumber;
     const retained = target.layerModifiers.filter(modifier =>
       !modifier.sourceCardId.startsWith('continuous:') && !modifier.sourceCardId.startsWith('card-text-continuous:') &&
-      !modifier.sourceCardId.startsWith('ai-continuous:') && !modifier.sourceCardId.startsWith('aura-') &&
-      !(blankGranted && modifier.layer === 1 && !modifier.sourceCardId.startsWith('aura-mod-'))
+      !modifier.sourceCardId.startsWith('ai-continuous:') && !modifier.sourceCardId.startsWith('aura-')
     );
-    const typed = activeSources.flatMap(source => [
+    const typed = sources.flatMap(source => [
       ...(source.continuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
-        layer: effect.layer, powerMod: dynamicPowerMod(state, activeSources, source, effect),
+        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
         ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
         ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `continuous:${source.instanceId}:${index}`
       }] : []),
       ...(source.cardTextContinuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
-        layer: effect.layer, powerMod: dynamicPowerMod(state, activeSources, source, effect),
+        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
         ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
         ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `card-text-continuous:${source.instanceId}:${index}`
@@ -205,7 +194,7 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       // legacy modifier ids.
       ...(source.aiCompiledContinuousEffects ?? []).flatMap((effect, index) =>
         isApplicableAiContinuousEffect(source, effect) && isEffectTarget(state, source, effect, target) ? [{
-          layer: effect.layer, powerMod: dynamicPowerMod(state, activeSources, source, effect),
+          layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
           ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
           ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
           sourceCardId: `ai-continuous:${source.instanceId}:${index}`
@@ -213,14 +202,15 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
     ]);
     // Continuous keyword grants ("ได้รับ สามัคคี / เตะไข่ / ลูกฮึด") are recomputed
     // alongside the stat auras so combat keyword checks see them immediately.
-    const grantedKeywords = blankGranted ? [] : [...new Set(activeSources.flatMap(source => [
-      ...(source.continuousEffects ?? []),
-      ...(source.cardTextContinuousEffects ?? []),
-      ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
-    ].flatMap(effect => effect.grantKeyword && isEffectTarget(state, source, effect, target)
-      ? [effect.grantKeyword] : [])))];
-    const derived = [...legacyAuras(state, activeSources, target), ...typed]
-      .filter(modifier => !(blankGranted && modifier.layer === 1 && !modifier.sourceCardId.startsWith('aura-mod-')))
+    const grantedKeywords = isCardAbilitiesBlanked(target, state.turnNumber)
+      ? []
+      : [...new Set(sources.flatMap(source => [
+          ...(source.continuousEffects ?? []),
+          ...(source.cardTextContinuousEffects ?? []),
+          ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
+        ].flatMap(effect => effect.grantKeyword && isEffectTarget(state, source, effect, target)
+          ? [effect.grantKeyword] : [])))];
+    const derived = [...legacyAuras(state, sources, target), ...typed]
       .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
     return {
       ...target,
@@ -285,38 +275,36 @@ function enforceModificationEquipLegality(state: GameState): GameState {
 export function recomputeContinuousEffects(state: GameState): GameState {
   const legallyEquippedState = enforceModificationEquipLegality(state);
   const activeCards = activeFieldCards(legallyEquippedState);
-  const sources = activeCards.filter(card => card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
-  const activeSourceIds = new Set(activeCards.map(card => card.instanceId));
+  const activeSourceIds = new Set(activeCards.filter(card => !isCardAbilitiesBlanked(card, legallyEquippedState.turnNumber)).map(card => card.instanceId));
   const cleanShields = (card: CardInstance): CardInstance => {
     const { registeredActivatedAbilities: _oldActivated, registeredContinuousAbilities: _oldContinuous,
       cardTextContinuousEffects: _oldTextEffects, ...base } = card;
-    const blanked = isAbilityBlankedOnField(card, legallyEquippedState);
-    const active = !blanked && activeSourceIds.has(card.instanceId) &&
+    const blanked = isCardAbilitiesBlanked(card, legallyEquippedState.turnNumber);
+    const active = activeSourceIds.has(card.instanceId) &&
       (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
-    const parsed = active ? parseCardText(card.card) : undefined;
+    const parsed = active && !blanked ? parseCardText(card.card) : undefined;
     // Printed continuous protections ("สว นาโนแมชชีน") register typed DESTRUCTION
     // shields scoped to their printed condition while the source stays on the field.
-    const printedShields = active && parsed?.status === 'PARSED_READY' ? parseProtectionShields(card.card) : [];
+    const printedShields = active && !blanked && parsed?.status === 'PARSED_READY' ? parseProtectionShields(card.card) : [];
     const shieldInstances: PreventionShield[] = printedShields.map((condition, index) => ({
       id: `printed-protection:${card.instanceId}:${index}`,
       kind: 'DESTRUCTION' as const,
       ...(Object.keys(condition).length ? { condition } : {})
     }));
-    const controlImmune = active && parsed?.status === 'PARSED_READY' ? hasControlChangeImmunityText(card.card) : false;
-    const filteredShields = card.preventionShields?.filter(shield => !shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId));
+    const controlImmune = active && !blanked && parsed?.status === 'PARSED_READY' ? hasControlChangeImmunityText(card.card) : false;
+    const filteredShields = blanked
+      ? []
+      : card.preventionShields?.filter(shield => !shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId));
     return {
       ...base,
-      ...(shieldInstances.length || filteredShields ? { preventionShields: [...(filteredShields ?? []), ...shieldInstances] } : {}),
-      ...(controlImmune ? { controlChangeImmune: true } : {}),
-      ...(blanked ? {} : parsed ? {
-        // Activated abilities and event triggers register per clause: a clause the
-        // adapter fully parsed stays usable even when a sibling clause keeps the
-        // card status UNSUPPORTED (each clause fails closed on its own unresolved list).
+      ...(shieldInstances.length || (filteredShields && filteredShields.length)
+        ? { preventionShields: [...(filteredShields ?? []), ...shieldInstances] }
+        : { preventionShields: undefined }),
+      ...(controlImmune ? { controlChangeImmune: true } : { controlChangeImmune: undefined }),
+      ...(parsed?.status === 'PARSED_READY' && !blanked ? {
         registeredActivatedAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED'),
-        ...(parsed.status === 'PARSED_READY' ? {
-          registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),
-          cardTextContinuousEffects: parsed.continuousEffects
-        } : {}),
+        registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),
+        cardTextContinuousEffects: parsed.continuousEffects,
         // Event clauses ("จุติ : …", "คำสั่งเสีย : …") register as typed triggers
         // so dispatchTriggersForEvent can queue them into the Reaction Window.
         // Explicitly-registered triggerAbilities on the instance are preserved:
@@ -346,12 +334,16 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   const cleanedPlayers = Object.fromEntries(Object.entries(legallyEquippedState.players).map(([id, player]) => [id, cleanPlayer(player)]));
   const cleanedLand = legallyEquippedState.landMagicZone ? cleanShields(legallyEquippedState.landMagicZone) : null;
   const cleanedState = { ...legallyEquippedState, players: cleanedPlayers, landMagicZone: cleanedLand };
-  const cleanedSources = activeFieldCards(cleanedState).filter(card => card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
+  const cleanedSources = activeFieldCards(cleanedState).filter(card =>
+    !isCardAbilitiesBlanked(card, cleanedState.turnNumber) &&
+    (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land'));
   const firstPass = Object.fromEntries(Object.entries(cleanedState.players).map(([id, player]) => [id, recalculatePlayer(cleanedState, player, cleanedSources)]));
   // A second pass lets count-driven auras (e.g. BT03-032 "+1 per Insect Avatar")
   // see the Symbol additions applied in the same recompute.
   const onceState = { ...cleanedState, players: firstPass };
-  const onceSources = activeFieldCards(onceState).filter(card => card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
+  const onceSources = activeFieldCards(onceState).filter(card =>
+    !isCardAbilitiesBlanked(card, onceState.turnNumber) &&
+    (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land'));
   const players = Object.fromEntries(Object.entries(onceState.players).map(([id, player]) => [id, recalculatePlayer(onceState, player, onceSources)]));
   return { ...onceState, players };
 }

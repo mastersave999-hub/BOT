@@ -1,6 +1,9 @@
-import { executeCardAbility, getUnsupportedEffectReason, parseCardAbility } from './abilityEngine';
+import { executeCardAbility, getUnsupportedEffectReason, hasCompleteCardTextExecution, parseCardAbility } from './abilityEngine';
+import { parseCardText } from './cardTextAdapter';
+import { battlePower } from './combatKeywords';
 import { resolveEffectPlan } from './effectResolver';
-import { canUseMagicTypeThisTurn, resolveExitPreventionChainEntry } from './gameRules';
+import { canUseMagicTypeThisTurn, isHospitalRestrictedThisTurn, resolveExitPreventionChainEntry } from './gameRules';
+import { calculateNetPower } from './layers';
 import type {
   Card,
   CardInstance,
@@ -27,10 +30,65 @@ export interface ReactionEligibility {
   treatedAsReact: boolean;
 }
 
-function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: string): boolean {
+function isRepeatReactExemptCard(card: Card): boolean {
+  return card.name === 'อย่าให้มีครั้งที่ 2' || card.printId === 'BT05-058' || card.printId === 'KD02-017';
+}
+
+function getBattleAvatars(state: GameState): { attacker?: CardInstance; defender?: CardInstance } {
+  const battle = state.battleContext;
+  if (!battle) return {};
+  const findOnField = (id?: string) => id
+    ? state.playerOrder.map(pid => state.players[pid]?.avatarZone.find(a => a.instanceId === id)).find(Boolean)
+    : undefined;
+  return {
+    attacker: findOnField(battle.attackerInstanceId),
+    defender: battle.targetType === 'AVATAR' ? findOnField(battle.targetInstanceId) : undefined
+  };
+}
+
+function getReactionTargetRequirement(card: Card): {
+  requiresAvatarTarget: boolean;
+  targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'NONE';
+  defaultSourceTarget?: boolean;
+  autoPickOwnBattlePower8?: boolean;
+} {
+  const textParsed = parseCardText(card);
+  if (textParsed.status === 'PARSED_READY') {
+    const effects = textParsed.clauses
+      .filter(clause => clause.timing.mode !== 'ACTIVATED')
+      .flatMap(clause => clause.effects);
+    if (effects.some(effect => effect.kind === 'bt09_061_watch_battle_win')) {
+      return { requiresAvatarTarget: true, targetScope: 'OWN_AVATAR', autoPickOwnBattlePower8: true };
+    }
+    if (effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.target === 'selected_avatar')) {
+      return { requiresAvatarTarget: true, targetScope: 'OPPONENT_AVATAR', defaultSourceTarget: true };
+    }
+    if (effects.some(effect => effect.kind === 'kd04_020_battle_mod_recover') ||
+      effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.target === 'all_avatars')) {
+      return { requiresAvatarTarget: false, targetScope: 'NONE' };
+    }
+  }
+  const parsed = parseCardAbility(card);
+  const requiresAvatarTarget = parsed.needsTargetAvatar || parsed.destroysTarget || parsed.bouncesTarget || parsed.resetsPower || parsed.powerMod !== 0;
+  return { requiresAvatarTarget, targetScope: parsed.targetScope };
+}
+
+function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: string, state?: GameState): boolean {
   const effect = card.mainEffect ?? '';
   const condition = effect.split(/[：:]/, 1)[0].trim();
   const normalized = condition.replace(/\s+/g, ' ');
+
+  if (/เมื่อเข้าสู่\s*Battle\s*Phase/i.test(normalized)) {
+    return trigger.type === 'BEFORE_PHASE_CHANGE' && (trigger.nextPhase === undefined || trigger.nextPhase === 'BATTLE');
+  }
+  if (/กำลังต่อสู้อยู่/.test(normalized)) {
+    return !!state?.battleContext && state.battleContext.targetType !== 'PENDING';
+  }
+  if (/เมื่อ\s*Avatar\s*ฝ่ายเราต่อสู้/.test(normalized)) {
+    if (!state?.battleContext || state.battleContext.targetType !== 'AVATAR' || !state.battleContext.targetInstanceId) return false;
+    const { attacker, defender } = getBattleAvatars(state);
+    return attacker?.controllerId === playerId || defender?.controllerId === playerId;
+  }
 
   const specificType: ReactionTriggerType | null =
     /ประกาศโจมตี|สั่งโจมตี/.test(normalized)
@@ -58,6 +116,13 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
   }
   if (specificType !== trigger.type) return false;
   if (/ฝ่ายตรงข้าม|อีกฝ่าย/.test(normalized) && trigger.actorId === playerId) return false;
+  if (/ความสามารถของ\s*Avatar\s*บน\s*Avatar Zone/.test(normalized) && state) {
+    const actor = state.players[trigger.actorId];
+    const sourceId = trigger.sourceInstanceId ?? trigger.targetInstanceId;
+    if (sourceId && !actor?.avatarZone.some(avatar => avatar.instanceId === sourceId)) {
+      return false;
+    }
+  }
 
   const namedAvatar = normalized.match(/Avatar\s*["“]([^"”]+)["”]/)?.[1];
   if (namedAvatar && trigger.targetCardName && !trigger.targetCardName.includes(namedAvatar)) {
@@ -71,6 +136,23 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
   const effect = card.mainEffect ?? '';
   const player = state.players[playerId];
   if (!player) return false;
+
+  if (/POWER\s*ตั้งแต่\s*8\s*ขึ้นไป.*กำลังต่อสู้อยู่/.test(effect)) {
+    const battle = state.battleContext;
+    if (!battle) return false;
+    const { attacker, defender } = getBattleAvatars(state);
+    const attackerOk = attacker?.controllerId === playerId && battlePower(battle.snapshotPower, attacker) >= 8;
+    const defenderOk = defender?.controllerId === playerId && calculateNetPower(defender) >= 8;
+    if (!attackerOk && !defenderOk) return false;
+  }
+
+  if (/เลือก\s*Modification\s*Magic\s*จากในนรกฝ่ายเรา/.test(effect)) {
+    const battle = state.battleContext;
+    if (!battle || battle.targetType !== 'AVATAR' || !battle.targetInstanceId) return false;
+    const { attacker, defender } = getBattleAvatars(state);
+    if (attacker?.controllerId !== playerId && defender?.controllerId !== playerId) return false;
+    if (!player.hell.some(item => item.card.type === 'Magic' && item.card.subtype === 'Modification')) return false;
+  }
 
   const requiredAvatar = effect.match(/(?:หาก|ถ้า)บน Avatar Zone ฝ่ายเรามี\s*["“]([^"”]+)["”]/)?.[1];
   if (requiredAvatar && !player.avatarZone.some(avatar => avatar.card.name.includes(requiredAvatar))) {
@@ -95,6 +177,10 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
 }
 
 export function isReactionEffectExecutable(card: Card): boolean {
+  const textParsed = parseCardText(card);
+  if (textParsed.status === 'PARSED_READY' && hasCompleteCardTextExecution(textParsed)) {
+    return true;
+  }
   const effect = card.mainEffect ?? '';
   const parsed = parseCardAbility(card);
   if (getUnsupportedEffectReason(card)) return false;
@@ -192,12 +278,20 @@ export function getReactionEligibility(
     return { eligible: false, reason: 'Priority belongs to another player.', treatedAsReact: false };
   }
   const player = state.players[playerId];
-  const ownTurnUse = window.turnOwnerId === playerId;
-  // "อย่าให้มีครั้งที่ 2" (BT05-058): usable even when React Magic was already used
-  // this turn; its own once-per-turn limit is tracked through triggerUsage instead.
-  const reactQuotaExempt = card.printId === 'BT05-058';
+  if (state.battleContext?.blockOpponentReactMagic) {
+    const { attacker } = getBattleAvatars(state);
+    if (attacker && attacker.controllerId !== playerId) {
+      return { eligible: false, reason: 'อีกฝ่ายไม่สามารถใช้งาน React Magic ได้จนจบการต่อสู้นี้', treatedAsReact: false };
+    }
+  }
+  if (isHospitalRestrictedThisTurn(state, playerId, card.name)) {
+    return { eligible: false, reason: `"${card.name}" ขึ้นมือจาก "โรงบาล" — ไม่สามารถใช้งานได้ในเทิร์นนี้`, treatedAsReact: false };
+  }
+  // "อย่าให้มีครั้งที่ 2" (BT05-058 / KD02-017): usable even when React Magic was already used
+  // this turn; its own shared once-per-turn limit is tracked through triggerUsage instead.
+  const reactQuotaExempt = isRepeatReactExemptCard(card);
   if (reactQuotaExempt) {
-    const usageKey = `${state.turnNumber}:${playerId}:react-exempt:${card.printId}`;
+    const usageKey = `${state.turnNumber}:${playerId}:react-exempt:อย่าให้มีครั้งที่ 2`;
     if (state.triggerUsage?.includes(usageKey)) {
       return { eligible: false, reason: 'This card has already been used this turn.', treatedAsReact: false };
     }
@@ -233,7 +327,7 @@ export function getReactionEligibility(
     return { eligible: true, treatedAsReact: true };
   }
 
-  if (!triggerMatchesCardText(card, trigger, playerId)) {
+  if (!triggerMatchesCardText(card, trigger, playerId, state)) {
     return { eligible: false, reason: 'This card text does not match the pending action.', treatedAsReact: false };
   }
 
@@ -315,27 +409,51 @@ export function queueReactionCard(
   const eligibility = getReactionEligibility(state, playerId, sourceCard.card);
   if (!eligibility.eligible) return { ok: false, state, reason: eligibility.reason ?? 'This card is not eligible.' };
 
-  const parsed = parseCardAbility(sourceCard.card);
-  const requiresAvatarTarget = parsed.needsTargetAvatar || parsed.destroysTarget || parsed.bouncesTarget || parsed.resetsPower || parsed.powerMod !== 0;
-  const selectedTargetId = parsed.needsTargetAvatar ? targetAvatarId : targetAvatarId ?? window.trigger.targetInstanceId;
-  if (requiresAvatarTarget && !selectedTargetId) {
+  const req = getReactionTargetRequirement(sourceCard.card);
+  let selectedTargetId = req.defaultSourceTarget
+    ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
+    : req.autoPickOwnBattlePower8
+      ? targetAvatarId
+      : (targetAvatarId ?? window.trigger.targetInstanceId);
+  if (req.autoPickOwnBattlePower8 && !selectedTargetId && state.battleContext) {
+    const { attacker, defender } = getBattleAvatars(state);
+    if (attacker?.controllerId === playerId && battlePower(state.battleContext.snapshotPower, attacker) >= 8) {
+      selectedTargetId = attacker.instanceId;
+    } else if (defender?.controllerId === playerId && calculateNetPower(defender) >= 8) {
+      selectedTargetId = defender.instanceId;
+    }
+  }
+  if (req.requiresAvatarTarget && !selectedTargetId) {
     return { ok: false, state, reason: 'This React Magic requires a legal target.' };
   }
-  if (selectedTargetId && requiresAvatarTarget) {
+  if (selectedTargetId && req.requiresAvatarTarget) {
     const targetOwnerId = state.playerOrder.find(id =>
       state.players[id]?.avatarZone.some(avatar => avatar.instanceId === selectedTargetId)
     );
     if (!targetOwnerId) return { ok: false, state, reason: 'The selected Avatar is not on the field.' };
-    if (parsed.targetScope === 'OWN_AVATAR' && targetOwnerId !== playerId) {
+    if (req.targetScope === 'OWN_AVATAR' && targetOwnerId !== playerId) {
       return { ok: false, state, reason: 'The selected Avatar must be controlled by the reacting player.' };
     }
-    if (parsed.targetScope === 'OPPONENT_AVATAR' && targetOwnerId === playerId) {
+    if (req.targetScope === 'OPPONENT_AVATAR' && targetOwnerId === playerId) {
       return { ok: false, state, reason: 'The selected Avatar must be controlled by an opponent.' };
+    }
+    if (req.autoPickOwnBattlePower8 && state.battleContext) {
+      const { attacker, defender } = getBattleAvatars(state);
+      const isAttacker = attacker?.instanceId === selectedTargetId;
+      const isDefender = defender?.instanceId === selectedTargetId;
+      const combatPow = isAttacker && attacker
+        ? battlePower(state.battleContext.snapshotPower, attacker)
+        : isDefender && defender
+          ? calculateNetPower(defender)
+          : 0;
+      if ((!isAttacker && !isDefender) || combatPow < 8) {
+        return { ok: false, state, reason: 'ต้องเลือก Avatar ของเราที่กำลังต่อสู้และมี POWER ตั้งแต่ 8 ขึ้นไป' };
+      }
     }
   }
 
   const ownTurnUse = window.turnOwnerId === playerId;
-  const exemptUsageKey = `${state.turnNumber}:${playerId}:react-exempt:${sourceCard.card.printId}`;
+  const exemptUsageKey = `${state.turnNumber}:${playerId}:react-exempt:อย่าให้มีครั้งที่ 2`;
   const updatedPlayer = {
     ...player,
     hand: player.hand.filter(card => card.instanceId !== cardInstanceId),
@@ -362,7 +480,7 @@ export function queueReactionCard(
     state: {
       ...state,
       players: { ...state.players, [playerId]: updatedPlayer },
-      triggerUsage: sourceCard.card.printId === 'BT05-058' && !state.triggerUsage?.includes(exemptUsageKey)
+      triggerUsage: isRepeatReactExemptCard(sourceCard.card) && !state.triggerUsage?.includes(exemptUsageKey)
         ? [...(state.triggerUsage ?? []), exemptUsageKey]
         : state.triggerUsage,
       reactionWindow: {
@@ -387,6 +505,10 @@ export type ReactionPassResult =
   | { ok: false; state: GameState; reason: string }
   | { ok: true; state: GameState; pendingAction?: ReactionWindow['pendingAction']; logs?: string[]; resolvedCard?: string };
 
+export function isPlacedOnMagicZoneAfterResolve(card: Card): boolean {
+  return card.printId === 'CC02-042' || /นำการ์ดใบนี้\s*วางไว้บน\s*Magic Zone/.test(card.mainEffect ?? '');
+}
+
 /** Rulebook "Normal Magic": after its effect resolves, the card leaves the Magic Zone for Hell.
  *  Exported so the direct Main-Phase cast path in the Playmat reuses the exact same rule. */
 export function sendResolvedMagicToHell(state: GameState, playerId: string, instance: CardInstance): GameState {
@@ -405,6 +527,29 @@ export function sendResolvedMagicToHell(state: GameState, playerId: string, inst
       }
     }
   };
+}
+
+/** Finalizes a resolved Magic card: keeps Magic-Zone persistent cards (e.g. CC02-042) in Magic Zone, otherwise moves to Hell. */
+export function finalizeResolvedMagic(state: GameState, playerId: string, instance: CardInstance): GameState {
+  if (isPlacedOnMagicZoneAfterResolve(instance.card)) {
+    const player = state.players[playerId];
+    if (!player) return state;
+    return {
+      ...state,
+      players: {
+        ...state.players,
+        [playerId]: {
+          ...player,
+          magicZone: player.magicZone.map(card =>
+            card.instanceId === instance.instanceId
+              ? { ...card, isFaceUp: true, placedOnMagicZoneTurn: state.turnNumber }
+              : card
+          )
+        }
+      }
+    };
+  }
+  return sendResolvedMagicToHell(state, playerId, instance);
 }
 
 export type CancellationTargetKind = 'MAGIC_PLAY' | 'ABILITY' | 'CHAIN_ENTRY';
@@ -487,14 +632,13 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
     if (!resolved.ok) return { state, logs: [`${entry.triggerId}: trigger failed and was rolled back (${resolved.reason ?? 'invalid effect'})`] };
     return { state: resolved.state, logs: [`${entry.triggerId}: trigger resolved`] };
   }
-  const parsed = parseCardAbility(entry.sourceCard.card);
-  const requiresAvatarTarget = parsed.needsTargetAvatar || parsed.destroysTarget || parsed.bouncesTarget || parsed.resetsPower || parsed.powerMod !== 0;
+  const req = getReactionTargetRequirement(entry.sourceCard.card);
   const targetOwnerId = entry.targetAvatarId
     ? state.playerOrder.find(id => state.players[id]?.avatarZone.some(avatar => avatar.instanceId === entry.targetAvatarId))
     : undefined;
-  const targetIsLegal = !requiresAvatarTarget || (!!targetOwnerId &&
-    (parsed.targetScope !== 'OWN_AVATAR' || targetOwnerId === entry.playerId) &&
-    (parsed.targetScope !== 'OPPONENT_AVATAR' || targetOwnerId !== entry.playerId));
+  const targetIsLegal = !req.requiresAvatarTarget || (!!targetOwnerId &&
+    (req.targetScope !== 'OWN_AVATAR' || targetOwnerId === entry.playerId) &&
+    (req.targetScope !== 'OPPONENT_AVATAR' || targetOwnerId !== entry.playerId));
   if (!targetIsLegal) {
     return {
       state: sendResolvedMagicToHell(state, entry.playerId, entry.sourceCard),
@@ -558,7 +702,7 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
 
   const result = executeCardAbility(nextState, entry.playerId, entry.sourceCard, 'MAGIC_CAST', entry.targetAvatarId);
   return {
-    state: sendResolvedMagicToHell(result.state, entry.playerId, entry.sourceCard),
+    state: finalizeResolvedMagic(result.state, entry.playerId, entry.sourceCard),
     logs: result.logs,
     chain,
     pendingAction
@@ -586,7 +730,7 @@ export function beginReactionCard(
   if (!eligibility.eligible) return { ok: false, state, reason: eligibility.reason ?? 'This card is not eligible.' };
 
   const isOwnTurnUse = window.turnOwnerId === playerId;
-  const exemptUsageKey = `${state.turnNumber}:${playerId}:react-exempt:${sourceCard.card.printId}`;
+  const exemptUsageKey = `${state.turnNumber}:${playerId}:react-exempt:อย่าให้มีครั้งที่ 2`;
   const reactMagicBudget = {
     ...player.reactMagicBudget,
     ownTurnRemaining: Math.max(0, player.reactMagicBudget.ownTurnRemaining - Number(isOwnTurnUse)),
@@ -606,7 +750,7 @@ export function beginReactionCard(
     state: {
       ...state,
       players: { ...state.players, [playerId]: updatedPlayer },
-      triggerUsage: sourceCard.card.printId === 'BT05-058' && !state.triggerUsage?.includes(exemptUsageKey)
+      triggerUsage: isRepeatReactExemptCard(sourceCard.card) && !state.triggerUsage?.includes(exemptUsageKey)
         ? [...(state.triggerUsage ?? []), exemptUsageKey]
         : state.triggerUsage,
       reactionWindow: {
@@ -625,20 +769,32 @@ export function resolveReactionCard(
   const pendingReaction = window?.pendingReaction;
   if (!window || !pendingReaction) return { ok: false, state, reason: 'No reaction card is awaiting resolution.' };
 
-  const parsed = parseCardAbility(pendingReaction.sourceCard.card);
-  const targetId = targetAvatarId ?? window.trigger.targetInstanceId;
-  if (parsed.needsTargetAvatar && !targetId) {
+  const req = getReactionTargetRequirement(pendingReaction.sourceCard.card);
+  let targetId = req.defaultSourceTarget
+    ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
+    : req.autoPickOwnBattlePower8
+      ? targetAvatarId
+      : (targetAvatarId ?? window.trigger.targetInstanceId);
+  if (req.autoPickOwnBattlePower8 && !targetId && state.battleContext) {
+    const { attacker, defender } = getBattleAvatars(state);
+    if (attacker?.controllerId === pendingReaction.playerId && battlePower(state.battleContext.snapshotPower, attacker) >= 8) {
+      targetId = attacker.instanceId;
+    } else if (defender?.controllerId === pendingReaction.playerId && calculateNetPower(defender) >= 8) {
+      targetId = defender.instanceId;
+    }
+  }
+  if (req.requiresAvatarTarget && !targetId) {
     return { ok: false, state, reason: 'This React Magic requires a legal target.' };
   }
-  if (parsed.needsTargetAvatar && targetId) {
+  if (req.requiresAvatarTarget && targetId) {
     const targetOwnerId = state.playerOrder.find(id =>
       state.players[id]?.avatarZone.some(avatar => avatar.instanceId === targetId)
     );
     if (!targetOwnerId) return { ok: false, state, reason: 'The selected Avatar is no longer on the field.' };
-    if (parsed.targetScope === 'OWN_AVATAR' && targetOwnerId !== pendingReaction.playerId) {
+    if (req.targetScope === 'OWN_AVATAR' && targetOwnerId !== pendingReaction.playerId) {
       return { ok: false, state, reason: 'The selected Avatar must be controlled by the reacting player.' };
     }
-    if (parsed.targetScope === 'OPPONENT_AVATAR' && targetOwnerId === pendingReaction.playerId) {
+    if (req.targetScope === 'OPPONENT_AVATAR' && targetOwnerId === pendingReaction.playerId) {
       return { ok: false, state, reason: 'The selected Avatar must be controlled by an opponent.' };
     }
   }
@@ -658,7 +814,7 @@ export function resolveReactionCard(
       targetKind: 'MAGIC_PLAY', eventId: `${state.id}:${state.gameEvents?.length ?? 0}:cancel:MAGIC_PLAY:${canceled.instanceId}:${pendingReaction.playerId}`
     }]);
   }
-  const resolvedState = sendResolvedMagicToHell(staged, pendingReaction.playerId, pendingReaction.sourceCard);
+  const resolvedState = finalizeResolvedMagic(staged, pendingReaction.playerId, pendingReaction.sourceCard);
   const { reactionWindow: _reactionWindow, ...closedState } = resolvedState;
   return {
     ok: true,

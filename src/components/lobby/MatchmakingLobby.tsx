@@ -1,10 +1,9 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import useSWR from 'swr';
-import { BellRing, Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes, Link2, Library } from 'lucide-react';
+import { Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes, Link2, Library } from 'lucide-react';
 import type { GameState, RoomRuleMode } from '../../engine/types';
-import type { RoomInvite, SavedDeck } from '../../engine/authTypes';
+import type { SavedDeck } from '../../engine/authTypes';
 import {
   buildRoomInviteUrl,
   hostRoom,
@@ -18,20 +17,7 @@ import {
   type RoomMode
 } from '../../engine/multiplayer';
 import { deckViolatesAutoStrict } from '../../engine/hybridMode';
-import {
-  dismissRoomInvite,
-  fetchRoomInvites,
-  registerActiveRoom,
-  unregisterActiveRoom
-} from '../../engine/friendsService';
 import { LobbyMusicToggle } from './LobbyMusicToggle';
-import { RoomInviteStrip } from './RoomInviteStrip';
-
-export interface LobbyUser {
-  id: string;
-  username: string;
-  avatarUrl: string | null;
-}
 
 interface MatchmakingLobbyProps {
   onBack: () => void;
@@ -43,8 +29,6 @@ interface MatchmakingLobbyProps {
   initialRoomCode?: string;
   buildState: (mode: RoomMode, setups: PlayerSetup[]) => GameState;
   onMatchReady: (session: MatchSession) => void;
-  /** Signed-in account; null for guests (friends + invites are disabled). */
-  user?: LobbyUser | null;
 }
 
 export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
@@ -56,8 +40,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   onSelectDeck,
   initialRoomCode = '',
   buildState,
-  onMatchReady,
-  user = null
+  onMatchReady
 }) => {
   const [playerName, setPlayerName] = useState<string>(defaultPlayerName);
   const [roomCodeInput, setRoomCodeInput] = useState<string>(initialRoomCode);
@@ -73,21 +56,9 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   const [capacity, setCapacity] = useState<number>(2);
   const controllerRef = useRef<RoomController | HostController | null>(null);
   const hostControllerRef = useRef<HostController | null>(null);
-  const registeredRoomRef = useRef<string | null>(null);
-
-  // Incoming room invites only exist for signed-in players.
-  const { data: invites = [], mutate: mutateInvites } = useSWR<RoomInvite[], Error>(
-    user ? 'room-invites' : null,
-    fetchRoomInvites,
-    { refreshInterval: 8000, keepPreviousData: true }
-  );
-  const latestInvite = invites[0] ?? null;
 
   useEffect(() => {
-    return () => {
-      controllerRef.current?.cancel();
-      if (registeredRoomRef.current) void unregisterActiveRoom(registeredRoomRef.current);
-    };
+    return () => controllerRef.current?.cancel();
   }, []);
 
   const localSetup = (): PlayerSetup => ({
@@ -100,10 +71,6 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
     controllerRef.current?.cancel();
     controllerRef.current = null;
     hostControllerRef.current = null;
-    if (registeredRoomRef.current) {
-      void unregisterActiveRoom(registeredRoomRef.current);
-      registeredRoomRef.current = null;
-    }
     setGeneratedRoomCode(null);
     setBusy(null);
     setStatus('');
@@ -129,14 +96,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
     setBusy('HOST');
     setStatus('กำลังสร้างห้อง...');
     const controller = hostRoom(mode, localSetup(), setups => buildState(mode, setups), {
-      onCode: code => {
-        setGeneratedRoomCode(code);
-        // Register the room so friends can be invited into it by name.
-        if (user) {
-          registeredRoomRef.current = code;
-          void registerActiveRoom(code, mode);
-        }
-      },
+      onCode: setGeneratedRoomCode,
       onPlayers: handleRoster,
       onStatus: setStatus,
       onError: message => {
@@ -149,8 +109,8 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
     hostControllerRef.current = controller;
   };
 
-  const handleJoinRoom = (codeOverride?: string) => {
-    const code = normalizeRoomCode(codeOverride ?? roomCodeInput);
+  const handleJoinRoom = () => {
+    const code = normalizeRoomCode(roomCodeInput);
     if (!code) return;
     resetRoom();
     setError(null);
@@ -197,9 +157,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
           <ArrowLeft className="w-4 h-4" /> ย้อนกลับ
         </button>
         <h1 className="text-center text-base sm:text-lg font-bold text-amber-400">ระบบจับคู่ & เล่นกับเพื่อนออนไลน์</h1>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <LobbyMusicToggle compact />
-        </div>
+        <LobbyMusicToggle compact />
       </header>
 
       {/* Main Form Box */}
@@ -254,36 +212,6 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
           </div>
         )}
 
-        {latestInvite && !busy && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-3.5 py-2.5 text-xs text-emerald-200">
-            <BellRing className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-            <span className="min-w-0 flex-1">
-              <strong className="text-emerald-300">{latestInvite.fromName}</strong> ชวนคุณเข้าห้อง{' '}
-              <strong className="font-mono text-emerald-300">{latestInvite.roomCode}</strong>
-              {' '}({latestInvite.mode === 'DUEL' ? 'Duel 2 คน' : 'อัดมั่ว 3-4 คน'})
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void dismissRoomInvite(latestInvite.id).then(() => void mutateInvites());
-                handleJoinRoom(latestInvite.roomCode);
-              }}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white transition hover:bg-emerald-500"
-            >
-              เข้าร่วม
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void dismissRoomInvite(latestInvite.id).then(() => void mutateInvites());
-              }}
-              className="rounded-lg bg-slate-800 px-3 py-1.5 text-slate-300 transition hover:bg-slate-700"
-            >
-              ปัดทิ้ง
-            </button>
-          </div>
-        )}
-
         {error && (
           <div role="alert" className="flex items-start gap-2 p-3 rounded-xl bg-red-950/50 border border-red-500/40 text-xs text-red-300">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -330,8 +258,6 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                 </p>
 
                 <RosterList names={roster} capacity={capacity} />
-
-                <RoomInviteStrip key={generatedRoomCode} user={user} roomCode={generatedRoomCode} mode={hostMode} />
               </>
             ) : null}
 
@@ -449,7 +375,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                 />
                 <button
                   disabled={!roomCodeInput.trim() || busy !== null}
-                  onClick={() => handleJoinRoom()}
+                  onClick={handleJoinRoom}
                   className="px-6 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs transition flex items-center gap-1.5"
                 >
                   {busy === 'JOIN' ? (

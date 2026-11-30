@@ -1,6 +1,7 @@
 import type { EffectCondition, EffectCost, EffectDefinition } from './effectResolver';
 import { resolveEffectPlan } from './effectResolver';
 import { parseCardText, toTriggerAbility } from './cardTextAdapter';
+import { isCardAbilitiesBlanked } from './continuousEffects';
 import type { GameEvent } from './gameEvents';
 import type { CardInstance, GameState, ReactionTrigger } from './types';
 
@@ -74,9 +75,7 @@ function eventSubjectId(event: GameEvent): string | undefined {
 function triggerAbilitiesOf(source: CardInstance): TriggerAbility[] {
   if (source.triggerAbilities) return source.triggerAbilities;
   const parsed = parseCardText(source.card);
-  // Per-clause fail-closed: toTriggerAbility returns null for any clause the engine
-  // cannot fully bind, so a card with one unsupported clause keeps its other
-  // verified triggers (e.g. คำสั่งเสีย) live.
+  if (parsed.status !== 'PARSED_READY') return [];
   return parsed.clauses.flatMap((clause, index) => {
     const ability = toTriggerAbility(clause, `card-text:${source.instanceId}:${index}`, source.controllerId,
       { sourceInstanceId: source.instanceId });
@@ -95,14 +94,18 @@ export function collectTriggers(state: GameState, event: GameEvent): TriggerMatc
       if (destroyed && !sources.some(card => card.instanceId === destroyed.instanceId)) sources.push(destroyed);
     }
   }
-  return sources.flatMap(source => triggerAbilitiesOf(source)
-    .filter(ability => ability.eventType === event.type && (!ability.sourceInstanceId || ability.sourceInstanceId === source.instanceId))
-    .filter(ability => !ability.actorRelation || (actorId !== undefined && (ability.actorRelation === 'SELF'
-      ? actorId === source.controllerId : actorId !== source.controllerId)))
-    .filter(ability => ability.eventSubject !== 'SOURCE' || subjectId === source.instanceId)
-    .filter(ability => !ability.requiresExactGemPaid || (event.type === 'AVATAR_SUMMONED' && event.exactGemPaid === true))
-    .filter(ability => !ability.phase || ((event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') && event.phase === ability.phase))
-    .map(ability => ({ ability, source, controllerId: source.controllerId, event })));
+  return sources.flatMap(source => {
+    if (isCardAbilitiesBlanked(source, state.turnNumber)) return [];
+    if (event.type === 'AVATAR_DESTROYED' && event.instanceId === source.instanceId && event.wasAbilitiesBlanked) return [];
+    return triggerAbilitiesOf(source)
+      .filter(ability => ability.eventType === event.type && (!ability.sourceInstanceId || ability.sourceInstanceId === source.instanceId))
+      .filter(ability => !ability.actorRelation || (actorId !== undefined && (ability.actorRelation === 'SELF'
+        ? actorId === source.controllerId : actorId !== source.controllerId)))
+      .filter(ability => ability.eventSubject !== 'SOURCE' || subjectId === source.instanceId)
+      .filter(ability => !ability.requiresExactGemPaid || (event.type === 'AVATAR_SUMMONED' && event.exactGemPaid === true))
+      .filter(ability => !ability.phase || ((event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') && event.phase === ability.phase))
+      .map(ability => ({ ability, source, controllerId: source.controllerId, event }));
+  });
 }
 
 function reactionTriggerForEvent(state: GameState, event: GameEvent): ReactionTrigger | undefined {
@@ -114,7 +117,9 @@ function reactionTriggerForEvent(state: GameState, event: GameEvent): ReactionTr
   if (event.type === 'ATTACK_DECLARED') return { type: 'ATTACK_DECLARED', actorId, targetInstanceId: event.targetId };
   if (event.type === 'MAGIC_PLAYED') return { type: 'MAGIC_PLAYED', actorId, sourceInstanceId: event.instanceId };
   if (event.type === 'AVATAR_DESTROYED') return { type: 'AVATAR_DESTROYED', actorId, targetInstanceId: event.instanceId };
-  if (event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') return { type: 'BEFORE_PHASE_CHANGE', actorId };
+  if (event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') {
+    return { type: 'BEFORE_PHASE_CHANGE', actorId, ...(event.type === 'PHASE_STARTED' ? { nextPhase: event.phase } : {}) };
+  }
   return { type: 'ABILITY_USED', actorId };
 }
 

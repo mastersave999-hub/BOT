@@ -1,9 +1,9 @@
 import type { Card, CardInstance, GameState, PendingExitPrevention, PlayerState } from './types';
 import { appendGameEvents, type GameEvent } from './gameEvents';
-import { recomputeContinuousEffects } from './continuousEffects';
+import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
-import { calculateEffectiveSymbol, getEffectiveName } from './layers';
+import { calculateEffectiveSymbol } from './layers';
 
 /**
  * Registered continuous Land Magic auras the engine fully implements. A Land Magic
@@ -43,45 +43,76 @@ export function isTalkShowCostZero(state: Pick<GameState, 'players' | 'playerOrd
     !!state.players[playerId]?.avatarZone.some(avatar => avatar.card.name.includes('พี่หน่วง'));
 }
 
-/** Validates emblem/name-lock summon restrictions (BT09-018, CC01-059 โรงบาล). */
-export function validateSummonLegality(
-  state: Pick<GameState, 'players' | 'playerOrder'>,
+/** Effective field name (e.g. "ข้ารับใช้ของ มนุษย์ดาว R18" override when relocated). */
+export function getEffectiveCardName(card: Pick<CardInstance, 'card' | 'nameOverride'>): string {
+  return card.nameOverride ?? card.card.name;
+}
+
+/** Normalizes known Thai spelling variants in printed card text (สักอย่าง <-> ซักอย่าง). */
+export function normalizeCardNameText(text: string): string {
+  return text.replace(/ซักอย่าง/g, 'สักอย่าง');
+}
+
+/** Checks whether "โรงบาล" (CC01-059) blocks using/summoning/attacking with this card name this turn. */
+export function isHospitalRestrictedThisTurn(
+  state: Pick<GameState, 'players' | 'turnNumber'>,
   playerId: string,
-  card: CardInstance
+  cardName: string
+): boolean {
+  const map = state.players[playerId]?.hospitalRestrictedCardNamesThisTurn;
+  if (!map) return false;
+  const normalized = normalizeCardNameText(cardName);
+  return map[cardName] === state.turnNumber || map[normalized] === state.turnNumber;
+}
+
+/** Validates player-level summon restrictions (e.g. BT09-018 emblem & CC01-059 โรงบาล turn lock). */
+export function validateAvatarSummonRules(
+  state: Pick<GameState, 'players' | 'turnNumber'>,
+  playerId: string,
+  card: Pick<CardInstance, 'card' | 'nameOverride' | 'symbolOverride' | 'layerModifiers'>
 ): string | null {
   const player = state.players[playerId];
   if (!player) return 'Player does not exist';
-  const effectiveName = getEffectiveName(card);
-  if (player.blockedCardNamesThisTurn?.includes(effectiveName)) {
-    return `ไม่สามารถอัญเชิญ "${effectiveName}" ในเทิร์นนี้ได้ (ผลของ โรงบาล)`;
+  if (card.card.type === 'Avatar' && isHospitalRestrictedThisTurn(state, playerId, card.card.name)) {
+    return `"${card.card.name}" ขึ้นมือจาก "โรงบาล" — ไม่สามารถอัญเชิญได้ในเทิร์นนี้`;
   }
-  if (player.bt09018EmblemActive && card.card.type === 'Avatar') {
-    const symbol = calculateEffectiveSymbol(card);
-    if (card.card.color !== 'ฟ้า' || !symbol?.includes('เอเลี่ยน')) {
-      return 'สามารถอัญเชิญได้เฉพาะ Avatar {symbol เอเลี่ยน} สีฟ้า เท่านั้น (ผลของ ตัวอะไรสักอย่างที่เป็นมิตรและพูดมาก)';
+  const restriction = player.summonRestriction;
+  if (restriction && card.card.type === 'Avatar') {
+    const symbol = calculateEffectiveSymbol(card as CardInstance) ?? '';
+    if (card.card.color !== restriction.color || !symbol.includes(restriction.symbol)) {
+      return `ความสามารถ "คำสั่งเสีย" จำกัดให้อัญเชิญได้แค่ Avatar {symbol ${restriction.symbol}} สี${restriction.color} เท่านั้น`;
     }
   }
   return null;
 }
 
-/** Effective summon Cost of a hand card, applying active continuous Land Magic and emblem auras. */
+/** Effective summon Cost of a hand card, applying active continuous Land Magic auras and emblem cost reductions. */
 export function getEffectiveCost(
   state: Pick<GameState, 'landMagicZone' | 'players' | 'playerOrder'>,
   playerId: string,
-  card: CardInstance
+  card: CardInstance,
+  options: { magicZoneDiscount?: number } = {}
 ): number {
   const baseCost = card.card.cost ?? 0;
-  if (isTalkShowCostZero(state, playerId, card)) {
-    return 0;
-  }
   let cost = baseCost;
   if (isBankCouncilActive(state, playerId) && isBankCouncilDiscountedAvatar(card.card)) {
     cost = Math.max(0, cost - 1);
   }
-  const player = state.players[playerId];
-  if (player?.bt09018EmblemActive && card.card.type === 'Avatar' && /ตัวอะไร[สซ]ักอย่าง/.test(card.card.name)) {
-    const reduced = Math.max(2, cost - 2);
-    cost = Math.min(cost, reduced);
+  if (isTalkShowCostZero(state, playerId, card)) {
+    cost = 0;
+  }
+  const rules = state.players[playerId]?.costReductionRules ?? [];
+  if (card.card.type === 'Avatar') {
+    const normalizedName = normalizeCardNameText(card.card.name);
+    for (const rule of rules) {
+      if (normalizedName.includes(normalizeCardNameText(rule.nameMatch))) {
+        const floor = Math.min(cost, rule.minCost);
+        cost = Math.max(floor, cost - rule.amount);
+      }
+    }
+  }
+  if (options.magicZoneDiscount && options.magicZoneDiscount > 0) {
+    cost = Math.max(0, cost - options.magicZoneDiscount);
   }
   return cost;
 }
@@ -330,27 +361,25 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingHellChoice) {
     const pending = state.pendingHellChoice;
     const player = state.players[pending.playerId];
-    const sourceCards = pending.sourceZone === 'magicZone' ? player?.magicZone : player?.hell;
-    if (!player || !sourceCards || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['recover_from_hell', 'summon_from_hell', 'relocate_to_magic_zone', 'discard_from_magic_zone', 'summon_from_magic_zone'].includes(pending.effectKind) ||
+    if (!player || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
+      !['recover_from_hell', 'summon_from_hell'].includes(pending.effectKind) ||
       !['Avatar', 'Construct', 'Magic'].includes(pending.cardType) ||
-      !['deck_top', 'deck_bottom', 'hand', 'banish', 'avatarZone', 'magicZone', 'owner_hell'].includes(pending.destination) ||
-      (pending.destination === 'avatarZone' && (!['summon_from_hell', 'summon_from_magic_zone'].includes(pending.effectKind) || pending.cardType !== 'Avatar')) ||
-      (['summon_from_hell', 'summon_from_magic_zone'].includes(pending.effectKind) && pending.destination !== 'avatarZone') ||
-      (pending.effectKind === 'relocate_to_magic_zone' && pending.destination !== 'magicZone') ||
-      (pending.effectKind === 'discard_from_magic_zone' && pending.destination !== 'owner_hell') ||
+      !['deck_top', 'deck_bottom', 'hand', 'banish', 'avatarZone', 'magicZone'].includes(pending.destination) ||
+      (pending.destinationPlayerId !== undefined && !state.players[pending.destinationPlayerId]) ||
+      (pending.destination === 'avatarZone' && (pending.effectKind !== 'summon_from_hell' || pending.cardType !== 'Avatar')) ||
+      (pending.effectKind === 'summon_from_hell' && pending.destination !== 'avatarZone') ||
       !Array.isArray(pending.candidateInstanceIds) || !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       !Number.isSafeInteger(pending.minSelect) || !Number.isSafeInteger(pending.maxSelect) || pending.minSelect < 0 ||
       pending.maxSelect < pending.minSelect || pending.maxSelect > pending.candidateInstanceIds.length ||
       new Set(pending.candidateInstanceIds).size !== pending.candidateInstanceIds.length ||
-      pending.candidateInstanceIds.some(id => typeof id !== 'string' || !sourceCards.some(card => card.instanceId === id && card.card.type === pending.cardType)) ||
+      pending.candidateInstanceIds.some(id => typeof id !== 'string' || !player.hell.some(card => card.instanceId === id && card.card.type === pending.cardType)) ||
       (pending.names !== undefined && (!Array.isArray(pending.names) || pending.names.some(name => !name.value ||
         !['DELIMITED_WORD_SEQUENCE', 'EXACT_CARD_NAME'].includes(name.matching)))) ||
       (pending.symbol !== undefined && !pending.symbol.trim()) ||
       (pending.powerAtMost !== undefined && (!Number.isFinite(pending.powerAtMost) || pending.powerAtMost < 0)) ||
-      (pending.costAtMost !== undefined && (!Number.isFinite(pending.costAtMost) || pending.costAtMost < 0)) ||
+      (pending.gemAtLeast !== undefined && (!Number.isFinite(pending.gemAtLeast) || pending.gemAtLeast < 0)) ||
       (pending.costAtLeast !== undefined && (!Number.isFinite(pending.costAtLeast) || pending.costAtLeast < 0)) ||
-      (pending.gemAtLeast !== undefined && (!Number.isFinite(pending.gemAtLeast) || pending.gemAtLeast < 0))) {
+      (pending.costAtMost !== undefined && (!Number.isFinite(pending.costAtMost) || pending.costAtMost < 0))) {
       return 'Invalid pending Hell choice';
     }
   }
@@ -382,6 +411,9 @@ export function validateGameState(state: GameState): string | null {
       !Array.isArray(pending.candidateInstanceIds) || !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       !Number.isSafeInteger(pending.minSelect) || !Number.isSafeInteger(pending.maxSelect) ||
       pending.minSelect < 0 || pending.maxSelect < pending.minSelect || pending.maxSelect > pending.candidateInstanceIds.length ||
+      (pending.selectableInstanceIds !== undefined && (!Array.isArray(pending.selectableInstanceIds) ||
+        pending.selectableInstanceIds.some(id => typeof id !== 'string' || !pending.candidateInstanceIds.includes(id)) ||
+        pending.maxSelect > pending.selectableInstanceIds.length)) ||
       new Set(pending.candidateInstanceIds).size !== pending.candidateInstanceIds.length ||
       pending.candidateInstanceIds.some(id => typeof id !== 'string' || !owner.deck.some(card => card.instanceId === id))) {
       return 'Invalid pending Deck operation choice';
@@ -493,9 +525,13 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   if (request.destination === 'hand' && card.card.type === 'Life') return { ok: false, state, reason: 'LIFE cards cannot enter a hand' };
   if (request.destination === 'magicZone' && card.card.type !== 'Magic' && card.card.type !== 'Avatar') return { ok: false, state, reason: 'Only Magic cards or relocated Avatars may enter Magic Zone' };
   // Effect-driven field exits use the same protection pipeline even when a producer omits a destruction cause.
+  // Rule Book 3.2 p.9: moving an Avatar between Avatar Zone and Magic Zone is NOT leaving the field.
+  const betweenAvatarAndMagicZone =
+    (sourceZone === 'avatarZone' && request.destination === 'magicZone') ||
+    (sourceZone === 'magicZone' && request.destination === 'avatarZone');
   const exitCause = request.cause ?? (request.effectMove ? 'EFFECT' : undefined);
   // Rule Book 3.2 p.10: an effect-mandated player choice bypasses every exit shield.
-  if (!request.playerMandated && (exitCause === 'EFFECT' || exitCause === 'COMBAT')) {
+  if (!request.playerMandated && !betweenAvatarAndMagicZone && (exitCause === 'EFFECT' || exitCause === 'COMBAT')) {
     const prevention = preventDestruction(state, request.actorId, card.instanceId, exitCause, request.preventionContext ?? {});
     if (prevention.prevented) return { ok: true, state: prevention.state, reason: 'Destruction was prevented automatically' };
     if (!request.skipExitPrevention && (sourceZone === 'avatarZone' || sourceZone === 'constructZone') &&
@@ -523,14 +559,11 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   if ((request.destination === 'hell' || request.destination === 'hand' || request.destination === 'deck' || request.destination === 'darkDimension') && destinationPlayerId !== originalOwnerId) {
     return { ok: false, state, reason: 'Card must return to its original owner’s destination zone' };
   }
-  if (request.destination === 'avatarZone' && card.card.type === 'Avatar' && sourceZone !== 'avatarZone') {
-    const summonError = validateSummonLegality(state, destinationPlayerId, card);
-    if (summonError) return { ok: false, state, reason: summonError };
-  }
   const players = { ...state.players };
   const events: GameEvent[] = [];
-  // Rule Book 3.2 pp.9-10: an Avatar in Magic Zone cannot equip Modification cards; leaving Avatar Zone for ANY other zone detaches them to Hell.
+  // Rule Book 3.2 p.9: Avatars entering Magic Zone drop attached Modifications to owner's Hell.
   const attachmentsLeaveWithAvatar = sourceZone === 'avatarZone' && request.destination !== 'avatarZone';
+  const leavingFieldCompletely = ['hand', 'deck', 'hell', 'darkDimension', 'removedFromGame'].includes(request.destination);
   const detachedAttachments: CardInstance[] = [];
   const collectAttachments = (attachments: CardInstance[]) => {
     for (const attached of attachments) {
@@ -539,10 +572,6 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     }
   };
   if (attachmentsLeaveWithAvatar) collectAttachments(card.attachedInstances);
-  const staysOnFieldSwitch = (sourceZone === 'avatarZone' && request.destination === 'magicZone') ||
-    (sourceZone === 'magicZone' && request.destination === 'avatarZone');
-  const leavesFieldCompletely = request.destination !== 'avatarZone' && request.destination !== 'magicZone' &&
-    request.destination !== 'constructZone' && request.destination !== 'landMagicZone';
   const destinationCard: CardInstance = {
     ...card,
     originalOwnerId,
@@ -552,46 +581,30 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         isFaceUp: true,
         isRested: false,
         layerModifiers: [],
-        basePowerAdd: undefined,
-        readySuppressTurn: undefined,
-        destroyAtEndPhase: undefined,
-        abilitiesBlankedUntilTurn: undefined,
-        blankGrantedAbilitiesUntilTurn: undefined,
-        keywordGrants: undefined,
-        placedInMagicZoneTurn: undefined
+        abilitiesBlankedUntilTurnNumber: undefined
       } : {})
     } : {}),
     ...(request.destination === 'magicZone' ? {
       controllerId: destinationPlayerId,
       isFaceUp: true,
-      ...(sourceZone !== 'magicZone' ? { placedInMagicZoneTurn: state.turnNumber } : {}),
-      ...(staysOnFieldSwitch ? {
-        isRested: false,
+      isRested: false,
+      ...(card.card.type === 'Avatar' ? {
         layerModifiers: [],
-        basePowerAdd: undefined,
-        readySuppressTurn: undefined,
-        destroyAtEndPhase: undefined,
-        abilitiesBlankedUntilTurn: undefined,
-        blankGrantedAbilitiesUntilTurn: undefined,
-        keywordGrants: undefined,
-        returnToMagicZoneAtEndPhaseTurn: undefined,
-        returnToMagicZoneControllerId: undefined
-      } : {})
+        abilitiesBlankedUntilTurnNumber: undefined
+      } : {
+        placedOnMagicZoneTurn: state.turnNumber
+      })
     } : {}),
-    ...(leavesFieldCompletely ? {
+    ...(leavingFieldCompletely ? {
+      controllerId: originalOwnerId,
       isRested: false,
       layerModifiers: [],
       nameOverride: undefined,
       symbolOverride: undefined,
-      basePowerAdd: undefined,
-      abilitiesBlankedUntilTurn: undefined,
-      blankGrantedAbilitiesUntilTurn: undefined,
-      placedInMagicZoneTurn: undefined,
-      returnToMagicZoneAtEndPhaseTurn: undefined,
-      returnToMagicZoneControllerId: undefined,
-      destroyAtEndPhase: undefined,
-      readySuppressTurn: undefined,
-      keywordGrants: undefined
+      basePowerMod: undefined,
+      abilitiesBlankedUntilTurnNumber: undefined,
+      placedOnMagicZoneTurn: undefined,
+      readySuppressTurn: undefined
     } : {}),
     // The hand is always a face-up zone for its owner: cards arriving from the
     // Deck (face-down) must not stay face-down once they enter a hand.
@@ -720,6 +733,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     (exitCause === 'EFFECT' || exitCause === 'COMBAT')) events.push({
     type: 'AVATAR_DESTROYED', instanceId: card.instanceId, ownerId: originalOwnerId,
     controllerId: card.controllerId, actorId: request.actorId,
+    ...(isCardAbilitiesBlanked(card, state.turnNumber) ? { wasAbilitiesBlanked: true } : {}),
     eventId: `${state.id}:${state.gameEvents?.length ?? 0}:avatar-destroyed:${card.instanceId}:${request.actorId}`
   });
   if (sourceZone === 'avatarZone' && card.card.type === 'Token' && request.destination === 'removedFromGame') events.push({
@@ -731,65 +745,6 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
 
 export interface GemPaidPlayResult extends ZoneMoveResult {
   exactGemPaid?: boolean;
-}
-
-/**
- * Applies cost-payment triggers attached to GEM cards spent to summon an Avatar:
- * - "ภาคีสะพานเหล็ก" (BT12-005): grants the combat keyword matching the summoned Avatar's Symbol.
- * - "บอสทุเรียน" (BT05-019): queues a Scout-1 trigger when used as Cost to summon a Blue (สีฟ้า) Avatar.
- */
-export function applySummonCostTriggers(
-  state: GameState,
-  actorId: string,
-  summonedAvatar: CardInstance | undefined,
-  paidCards: readonly CardInstance[]
-): GameState {
-  if (!summonedAvatar || summonedAvatar.card.type !== 'Avatar' || paidCards.length === 0) return state;
-  let nextState = state;
-
-  const bridgeCard = paidCards.find(card => card.card.printId === 'BT12-005');
-  const bridgeGrant = bridgeCard
-    ? [...(bridgeCard.card.mainEffect ?? '').matchAll(/เป็น\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*ได้รับ\s*(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)/g)]
-      .map(match => ({ symbol: match[1].trim(), keyword: match[2] }))
-    : [];
-  const effectiveSymbol = calculateEffectiveSymbol(summonedAvatar) ?? summonedAvatar.card.symbol ?? '';
-  const grantedKeyword = bridgeGrant.find(grant => effectiveSymbol.includes(grant.symbol))?.keyword;
-  if (grantedKeyword && bridgeCard) {
-    const player = nextState.players[actorId];
-    if (player) {
-      nextState = {
-        ...nextState,
-        players: {
-          ...nextState.players,
-          [actorId]: {
-            ...player,
-            avatarZone: player.avatarZone.map(avatar => avatar.instanceId === summonedAvatar.instanceId
-              ? { ...avatar, keywordGrants: [...(avatar.keywordGrants ?? []), { keyword: grantedKeyword, sourceCardId: `summon-cost:BT12-005:${bridgeCard.instanceId}` }] }
-              : avatar)
-          }
-        }
-      };
-    }
-  }
-
-  if (summonedAvatar.card.color === 'ฟ้า') {
-    const durianCards = paidCards.filter(card => card.card.printId === 'BT05-019');
-    if (durianCards.length > 0) {
-      nextState = {
-        ...nextState,
-        pendingCostScouts: [
-          ...(nextState.pendingCostScouts ?? []),
-          ...durianCards.map(() => ({
-            playerId: actorId,
-            summonedAvatarId: summonedAvatar.instanceId,
-            sourcePrintId: 'BT05-019'
-          }))
-        ]
-      };
-    }
-  }
-
-  return nextState;
 }
 
 /** Completes one Cost Step followed by one Avatar Summon or Construct Build (Rule Book 3.2 pp.6–7, 17). */
@@ -810,8 +765,8 @@ export function payGemAndPlayFromHand(
     return { ok: false, state, reason: 'GEM payment requires an Avatar or Construct in hand' };
   }
   if (target.card.type === 'Avatar') {
-    const summonError = validateSummonLegality(state, actorId, target);
-    if (summonError) return { ok: false, state, reason: summonError };
+    const summonRuleError = validateAvatarSummonRules(state, actorId, target);
+    if (summonRuleError) return { ok: false, state, reason: summonRuleError };
   }
   const cost = requiredCost ?? getEffectiveCost(state, actorId, target);
   // The engine command must apply the same Gem-color rules the legality layer
@@ -842,8 +797,102 @@ export function payGemAndPlayFromHand(
   const summonedAvatar = target.card.type === 'Avatar'
     ? result.state.players[actorId]?.avatarZone.find(card => card.instanceId === targetInstanceId)
     : undefined;
-  const triggeredState = applySummonCostTriggers(result.state, actorId, summonedAvatar, paidCards);
-  return { ...result, state: triggeredState, exactGemPaid: payment.exactGemPaid };
+  if (summonedAvatar) {
+    const hooked = applySummonCostHooks(result.state, actorId, paidCards, summonedAvatar);
+    return { ...result, state: hooked.state, exactGemPaid: payment.exactGemPaid };
+  }
+  return { ...result, exactGemPaid: payment.exactGemPaid };
+}
+
+/**
+ * Shared summon-cost trigger hooks fired whenever cards are discarded as GEM Cost
+ * to summon an Avatar from hand (BT12-005 ภาคีสะพานเหล็ก, BT05-019 บอสทุเรียน).
+ */
+export function applySummonCostHooks(
+  state: GameState,
+  actorId: string,
+  paidCards: readonly CardInstance[],
+  summonedAvatar: CardInstance
+): { state: GameState; logs: string[] } {
+  let nextState = state;
+  const logs: string[] = [];
+
+  // "ภาคีสะพานเหล็ก" (BT12-005): when this card is paid as Cost to summon an
+  // Avatar, the summoned Avatar gains the combat keyword printed for its Symbol.
+  const bridgeCard = paidCards.find(card => card.card.printId === 'BT12-005');
+  if (bridgeCard) {
+    const bridgeGrant = [...(bridgeCard.card.mainEffect ?? '').matchAll(/เป็น\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*ได้รับ\s*(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)/g)]
+      .map(match => ({ symbol: match[1].trim(), keyword: match[2] }));
+    const effectiveSymbol = calculateEffectiveSymbol(summonedAvatar) ?? '';
+    const grantedKeyword = bridgeGrant.find(grant => effectiveSymbol.includes(grant.symbol))?.keyword;
+    if (grantedKeyword) {
+      const player = nextState.players[actorId];
+      if (player) {
+        nextState = {
+          ...nextState,
+          players: {
+            ...nextState.players,
+            [actorId]: {
+              ...player,
+              avatarZone: player.avatarZone.map(avatar => avatar.instanceId === summonedAvatar.instanceId
+                ? { ...avatar, keywordGrants: [...(avatar.keywordGrants ?? []), { keyword: grantedKeyword, sourceCardId: `summon-cost:BT12-005:${bridgeCard.instanceId}` }] }
+                : avatar)
+            }
+          }
+        };
+        logs.push(`${bridgeCard.card.name}: "${summonedAvatar.card.name}" ได้รับ ${grantedKeyword}`);
+      }
+    }
+  }
+
+  // "บอสทุเรียน" (BT05-019): เมื่อการ์ดใบนี้ถูกใช้เป็นค่า Cost เพื่ออัญเชิญ Avatar สีฟ้า :
+  // สอดแนม 1 ใบ ถ้าการ์ดใบนั้นเป็น Avatar Symbol เดียวกับ Avatar ที่ถูกอัญเชิญ นำการ์ดใบนั้นขึ้นมือ ถ้าไม่ใช่นำการ์ดใบนั้นไว้ที่เดิม
+  const durianCards = paidCards.filter(card => card.card.printId === 'BT05-019' ||
+    /ถูกใช้เป็นค่า Cost เพื่ออัญเชิญ Avatar สีฟ้า\s*:\s*สอดแนม\s*1\s*ใบ/.test(card.card.mainEffect ?? ''));
+  if (durianCards.length > 0 && summonedAvatar.card.color === 'ฟ้า') {
+    const summonedSymbols = (calculateEffectiveSymbol(summonedAvatar) ?? '')
+      .split(/[\s,/]+/)
+      .map(token => token.trim())
+      .filter(Boolean);
+    for (const durian of durianCards) {
+      const player = nextState.players[actorId];
+      const top = player?.deck[0];
+      if (!player || !top) {
+        logs.push(`${durian.card.name}: Deck ว่าง — ไม่มีการ์ดให้สอดแนม`);
+        continue;
+      }
+      nextState = appendGameEvents(nextState, [{
+        type: 'DECK_SCOUTED',
+        deckOwnerId: actorId,
+        viewerId: actorId,
+        cardInstanceIds: [top.instanceId],
+        eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:durian-scout:${durian.instanceId}:${top.instanceId}`
+      }]);
+      const topSymbols = (top.card.symbol ?? '')
+        .split(/[\s,/]+/)
+        .map(token => token.trim())
+        .filter(Boolean);
+      const sharesSymbol = top.card.type === 'Avatar' &&
+        summonedSymbols.some(sym => topSymbols.includes(sym));
+      if (sharesSymbol) {
+        const moved = moveCardBetweenZones(nextState, {
+          instanceId: top.instanceId,
+          actorId,
+          destination: 'hand',
+          destinationPlayerId: actorId,
+          effectMove: true
+        });
+        if (moved.ok) {
+          nextState = moved.state;
+          logs.push(`${durian.card.name}: สอดแนมพบ Avatar Symbol เดียวกัน ("${top.card.name}") — นำขึ้นมือ`);
+        }
+      } else {
+        logs.push(`${durian.card.name}: สอดแนมใบบนสุด (${top.card.name}) ไม่ใช่ Avatar Symbol เดียวกัน — วางไว้ที่เดิม`);
+      }
+    }
+  }
+
+  return { state: nextState, logs };
 }
 
 export function resolveExitPreventionChainEntry(state: GameState, targetCardId: string, prevented: boolean): ZoneMoveResult {

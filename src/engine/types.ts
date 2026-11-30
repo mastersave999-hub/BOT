@@ -58,8 +58,8 @@ export interface ContinuousPowerEffect {
   perSymbolCountPower?: { symbol: string; amount: number };
   /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\"": aura only while that ally is present. */
   requiresAllyNamed?: string;
-  /** ต่อเนื่อง "เพิ่มขึ้นตามจำนวน Avatar \"X\" ในสนามฝ่ายเรา ใบละ N" (counts Avatar Zone + Magic Zone Avatars). */
-  perFieldAvatarNamedPower?: { nameIncludes: string; controller?: 'SOURCE_CONTROLLER' | 'OPPONENT' | 'ANY'; amount: number };
+  /** ต่อเนื่อง "เพิ่มขึ้นตามจำนวน Avatar \"X\" ในสนามฝ่ายเรา ใบละ N" (รวม Avatar ใน Magic Zone). */
+  perFieldNamedCountPower?: { name: string; amount: number };
 }
 
 export interface PreventionShield {
@@ -121,21 +121,15 @@ export interface CardInstance {
   /** Turn whose End Phase clears the post-attack "จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี" suppression. */
   readySuppressTurn?: number;
   destroyAtEndPhase?: { playerId: string; turnNumber: number };
-  /** Effective name override while on field zones (e.g. "ข้ารับใช้ของ มนุษย์ดาว R18"); cleared on exit. */
+  /** Temporary field identity overrides ("ข้ารับใช้ของ มนุษย์ดาว R18"); cleared upon leaving the field. */
   nameOverride?: string;
-  /** Effective symbol override while on field zones (e.g. "เอเลี่ยน"); cleared on exit. */
   symbolOverride?: string;
-  /** Additive permanent base POWER boost while on field zones (e.g. BT09-020 +3 per sacrifice). */
-  basePowerAdd?: number;
-  /** Turn number until which this Avatar's own printed abilities are blanked on field (KD03-017, BT09-062). */
-  abilitiesBlankedUntilTurn?: number;
-  /** Turn number until which granted abilities/keywords on this Avatar are also blanked (BT09-062). */
-  blankGrantedAbilitiesUntilTurn?: number;
-  /** Turn number when this card was placed in Magic Zone (CC02-042 next-turn activation gate). */
-  placedInMagicZoneTurn?: number;
-  /** Turn number & controller whose End Phase returns this Avatar from Avatar Zone to Magic Zone (BT06-016). */
-  returnToMagicZoneAtEndPhaseTurn?: number;
-  returnToMagicZoneControllerId?: string;
+  /** Permanent field base-POWER bonus ("กัล มนุษย์ดาว R18"); cleared upon leaving the field. */
+  basePowerMod?: number;
+  /** Turn through which this field Avatar's abilities are blanked ("เชาว์ปัญญาลิง" / "ตัดเน็ต"). */
+  abilitiesBlankedUntilTurnNumber?: number;
+  /** Turn number when this card was placed on the Magic Zone ("หนังสือเอาตัวรอดของกุ่ย"). */
+  placedOnMagicZoneTurn?: number;
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
@@ -172,9 +166,6 @@ export interface ReactionTrigger {
   sourceCardName?: string;
   sourceInstanceId?: string;
   nextPhase?: Phase;
-  sourceCardType?: Card['type'];
-  sourceMagicSubtype?: MagicSubtype;
-  sourceZone?: 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone';
 }
 
 export type DeferredReactionAction =
@@ -213,7 +204,10 @@ export type DeferredReactionAction =
       type: 'RESOLVE_ABILITY';
       actorId: string;
       sourceCard: CardInstance;
-      abilityTrigger: 'CONSTRUCT_ACTIVATE';
+      abilityTrigger: 'CONSTRUCT_ACTIVATE' | 'CARD_TEXT_ACTIVATE';
+      abilityIndex?: number;
+      costInstanceIds?: string[];
+      targetInstanceIds?: string[];
     };
 
 export interface PendingReactionCard {
@@ -289,10 +283,12 @@ export interface PlayerState {
   };
   usedMagicTypesThisTurn: Set<MagicSubtype>; // Max 1 per Magic Type per turn
   preventionShields?: PreventionShield[];
-  /** Permanent emblem from "ตัวอะไรสักอย่างที่เป็นมิตรและพูดมาก" (BT09-018) Last Words. */
-  bt09018EmblemActive?: boolean;
-  /** Exact card names forbidden to summon, activate/use abilities, or attack this turn (CC01-059 โรงบาล). */
-  blockedCardNamesThisTurn?: string[];
+  /** Emblem-style game-wide summon restriction ("ตัวอะไรสักอย่างที่เป็นมิตรและพูดมาก"). */
+  summonRestriction?: { color: string; symbol: string };
+  /** Game-wide hand Cost reduction rules (e.g. "ตัวอะไรซักอย่าง" -2 Cost, min 2). */
+  costReductionRules?: Array<{ nameMatch: string; amount: number; minCost: number }>;
+  /** Card names recovered by "โรงบาล" locked from summoning, abilities, and attacking this turn. */
+  hospitalRestrictedCardNamesThisTurn?: Record<string, number>;
 }
 
 export interface PendingExitPrevention {
@@ -384,7 +380,7 @@ export interface PendingDeckChoice {
   actorId: string;
   authorizedViewerId: string;
   candidateInstanceIds: string[];
-  /** Subset of candidateInstanceIds eligible to be picked; when omitted all candidates are selectable. */
+  /** Optional subset of candidateInstanceIds eligible for selection when scouting shows all cards. */
   selectableInstanceIds?: string[];
   minSelect: number;
   maxSelect: number;
@@ -392,18 +388,16 @@ export interface PendingDeckChoice {
   selectedDeckPosition?: 'top' | 'bottom';
   unselectedDeckPosition?: 'top' | 'bottom' | 'shuffle';
   topOrderAllowed?: boolean;
-  /** Allows player to order remaining unselected cards placed on the bottom of the Deck (KD02-023). */
   bottomOrderAllowed?: boolean;
   expectedRevision: number;
   commandId?: string;
 }
 
 export interface PendingHellChoice {
-  effectKind: 'recover_from_hell' | 'summon_from_hell' | 'relocate_to_magic_zone' | 'discard_from_magic_zone';
+  effectKind: 'recover_from_hell' | 'summon_from_hell';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
-  sourceZone?: 'hell' | 'magicZone';
   candidateInstanceIds: string[];
   minSelect: number;
   maxSelect: number;
@@ -413,20 +407,15 @@ export interface PendingHellChoice {
   magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
   symbol?: string;
   powerAtMost?: number;
-  costAtMost?: number;
-  costAtLeast?: number;
   gemAtLeast?: number;
+  costAtLeast?: number;
+  costAtMost?: number;
   excludeOnlyOne?: boolean;
-  relocateAsServant?: boolean;
-  blockCardNameOnResolve?: boolean;
-  followUpDeckSearch?: {
-    deckOwnerId: string;
-    cardType: 'Avatar' | 'Construct' | 'Magic';
-    costAtMost?: number;
-    excludeOnlyOne?: boolean;
-    destination: 'hand';
-  };
-  destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone' | 'magicZone' | 'owner_hell';
+  destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone' | 'magicZone';
+  destinationPlayerId?: string;
+  renameTo?: string;
+  setSymbolTo?: string;
+  hospitalRestrict?: boolean;
   rested?: boolean;
   expectedRevision: number;
   commandId?: string;
@@ -474,14 +463,11 @@ export interface GameState {
     snapshotPower: number;
     unityHelpers: string[];
     isDirectEggKick: boolean; // เตะไข่
-    /** Attacker instanceIds armed by "ทะลุบ้านทะลุโกศ" (BT09-061) to reveal top opponent LIFE on battle destruction. */
-    bt09061ArmedAvatars?: string[];
-    combatStepTriggersApplied?: boolean;
+    /** "กระบองแสง คทาวุธ" (BT05-065): opponent cannot use React Magic until end of this battle. */
+    blockOpponentReactMagic?: boolean;
+    /** "ทะลุบ้านทะลุโกศ" (BT09-061): flips opponent top LIFE when watched Avatar destroys an enemy Avatar in combat. */
+    battleWinLifeFlipWatchers?: Array<{ controllerId: string; watchedAvatarId: string; targetPlayerId: string }>;
   };
-  /** Deferred summon-cost Scout triggers (e.g. BT05-019) queued until any Reaction Window / choice clears. */
-  pendingCostScouts?: Array<{ playerId: string; summonedAvatarId: string; sourcePrintId: string }>;
-  /** Deferred ReactionWindow pendingAction waiting behind an interactive Deck/Hell choice. */
-  pendingDeferredActionAfterChoice?: DeferredReactionAction;
   eventLog: Array<{
     timestamp: number;
     type: string;
@@ -508,6 +494,11 @@ export interface GameState {
    * next Main Phase.
    */
   pendingDelayedSummons?: Array<{ instanceId: string; playerId: string; registeredTurnNumber: number }>;
+  /**
+   * "จอย มนุษย์ดาว R18" (BT06-016): Avatars summoned from Magic Zone that must
+   * return to their controller's Magic Zone during End Phase of that turn.
+   */
+  pendingMagicZoneReturns?: Array<{ instanceId: string; playerId: string; turnNumber: number }>;
   /**
    * Rule Book 3.2 Game Setup step 3 (p.19): the opening-hand Mulligan gate.
    * Set to the player who may still replace cards; cleared once every player

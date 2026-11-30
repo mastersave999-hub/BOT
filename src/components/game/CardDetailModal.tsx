@@ -11,8 +11,6 @@ interface CardDetailModalProps {
   onClose: () => void;
   /** Effective summon Cost after continuous Land Magic auras (hand cards only). */
   effectiveCost?: number;
-  /** Activate a field card's สั่งใช้ (Activated) ability. */
-  onActivateAbility?: () => void;
   /** Always-available escape hatch into the Phase 8 Universal Manual Effect Resolver. */
   onManualOverride?: () => void;
 }
@@ -22,7 +20,7 @@ interface CardDetailModalProps {
  * classifyCard() resolution status. Tap-first: opened by tapping the info
  * corner of any visible card.
  */
-export const CardDetailModal: React.FC<CardDetailModalProps> = ({ cardInstance, onClose, effectiveCost, onActivateAbility, onManualOverride }) => {
+export const CardDetailModal: React.FC<CardDetailModalProps> = ({ cardInstance, onClose, effectiveCost, onManualOverride }) => {
   if (!cardInstance) return null;
   const { card } = cardInstance;
   const classification = getCardClassification(card);
@@ -151,15 +149,6 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ cardInstance, 
                   ? ` — ${aiCompile.failureReasons.join(', ')}`
                   : ''}
               </p>
-            )}
-            {onActivateAbility && (
-              <button
-                type="button"
-                onClick={onActivateAbility}
-                className="mt-2 w-full rounded-lg border border-sky-400/70 bg-sky-500/20 px-3 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
-              >
-                ⚡ สั่งใช้งานความสามารถ (Activate)
-              </button>
             )}
             {onManualOverride && (
               <button

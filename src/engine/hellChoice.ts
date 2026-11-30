@@ -1,6 +1,6 @@
 import type { GameEvent } from './gameEvents';
 import { appendGameEvents } from './gameEvents';
-import { getOriginalOwnerId, moveCardBetweenZones } from './gameRules';
+import { getOriginalOwnerId, moveCardBetweenZones, normalizeCardNameText } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import type { GameState, PendingHellChoice } from './types';
 
@@ -20,8 +20,12 @@ function matchesName(name: string, reference: NonNullable<PendingHellChoice['nam
 
 export function beginHellChoice(state: GameState, request: HellChoiceRequest): HellChoiceResult {
   const player = state.players[request.playerId];
-  if (!player || !state.players[request.actorId] || !state.players[request.authorizedViewerId] || request.playerId !== request.actorId) {
+  if (!player || !state.players[request.actorId] || !state.players[request.authorizedViewerId] ||
+    (request.playerId !== request.actorId && request.destination !== 'magicZone')) {
     return { ok: false, state, reason: 'Hell choice player does not exist' };
+  }
+  if (request.destinationPlayerId !== undefined && !state.players[request.destinationPlayerId]) {
+    return { ok: false, state, reason: 'Hell choice destination player does not exist' };
   }
   if (!Number.isSafeInteger(request.count) || request.count < 1) {
     return { ok: false, state, reason: 'Hell choice count must be a positive integer' };
@@ -34,7 +38,11 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     (!request.names?.length || request.names.some(reference => matchesName(card.card.name, reference))) &&
     (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
     (!request.symbol || card.card.symbol?.includes(request.symbol)) &&
-    (request.powerAtMost === undefined || card.card.power <= request.powerAtMost)
+    (request.powerAtMost === undefined || card.card.power <= request.powerAtMost) &&
+    (request.gemAtLeast === undefined || (card.card.gem ?? 0) >= request.gemAtLeast) &&
+    (request.costAtLeast === undefined || (card.card.cost ?? 0) >= request.costAtLeast) &&
+    (request.costAtMost === undefined || (card.card.cost ?? 0) <= request.costAtMost) &&
+    (!request.excludeOnlyOne || !card.card.isOnlyOne)
   ).map(card => card.instanceId);
   if (candidates.length < request.count) return { ok: false, state, reason: 'Not enough matching cards in Hell' };
   const expectedRevision = (state.stateRevision ?? 0) + 1;
@@ -49,7 +57,17 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     cardType: request.cardType,
     ...(request.names?.length ? { names: request.names } : {}),
     ...(request.magicSubtype ? { magicSubtype: request.magicSubtype } : {}),
+    ...(request.symbol ? { symbol: request.symbol } : {}),
+    ...(request.powerAtMost !== undefined ? { powerAtMost: request.powerAtMost } : {}),
+    ...(request.gemAtLeast !== undefined ? { gemAtLeast: request.gemAtLeast } : {}),
+    ...(request.costAtLeast !== undefined ? { costAtLeast: request.costAtLeast } : {}),
+    ...(request.costAtMost !== undefined ? { costAtMost: request.costAtMost } : {}),
+    ...(request.excludeOnlyOne ? { excludeOnlyOne: true } : {}),
     destination: request.destination,
+    ...(request.destinationPlayerId ? { destinationPlayerId: request.destinationPlayerId } : {}),
+    ...(request.renameTo ? { renameTo: request.renameTo } : {}),
+    ...(request.setSymbolTo ? { setSymbolTo: request.setSymbolTo } : {}),
+    ...(request.hospitalRestrict ? { hospitalRestrict: true } : {}),
     ...(request.rested !== undefined ? { rested: request.rested } : {}),
     expectedRevision,
   };
@@ -92,14 +110,26 @@ export function resolveHellChoice(
       const card = next.players[pending.playerId].hell.find(item => item.instanceId === instanceId);
       if (!card || card.card.type !== pending.cardType ||
         (pending.magicSubtype && card.card.subtype !== pending.magicSubtype) ||
+        (pending.symbol && !card.card.symbol?.includes(pending.symbol)) ||
+        (pending.powerAtMost !== undefined && card.card.power > pending.powerAtMost) ||
+        (pending.gemAtLeast !== undefined && (card.card.gem ?? 0) < pending.gemAtLeast) ||
+        (pending.costAtLeast !== undefined && (card.card.cost ?? 0) < pending.costAtLeast) ||
+        (pending.costAtMost !== undefined && (card.card.cost ?? 0) > pending.costAtMost) ||
+        (pending.excludeOnlyOne && card.card.isOnlyOne) ||
         (pending.names?.length && !pending.names.some(name => matchesName(card.card.name, name)))) return null;
       const toDeck = pending.destination === 'deck_top' || pending.destination === 'deck_bottom';
+      const magicDestPlayerId = pending.destinationPlayerId ?? pending.actorId;
       const moved = moveCardBetweenZones(next, {
         instanceId,
         actorId: pending.actorId,
-        destination: toDeck ? 'deck' : pending.destination === 'banish' ? 'darkDimension'
-          : pending.destination === 'avatarZone' ? 'avatarZone' : 'hand',
-        destinationPlayerId: pending.destination === 'avatarZone' ? pending.playerId : getOriginalOwnerId(card),
+        destination: toDeck ? 'deck'
+          : pending.destination === 'banish' ? 'darkDimension'
+          : pending.destination === 'avatarZone' ? 'avatarZone'
+          : pending.destination === 'magicZone' ? 'magicZone'
+          : 'hand',
+        destinationPlayerId: pending.destination === 'avatarZone' ? pending.playerId
+          : pending.destination === 'magicZone' ? magicDestPlayerId
+          : getOriginalOwnerId(card),
         effectMove: true,
         ...(toDeck ? { deckPosition: pending.destination === 'deck_top' ? 'top' as const : 'bottom' as const } : {}),
       });
@@ -117,6 +147,37 @@ export function resolveHellChoice(
             ? { ...item, isFaceUp: true, isRested: pending.rested ?? false, layerModifiers: [] }
             : item)
         } } };
+      } else if (pending.destination === 'magicZone') {
+        const targetOwner = next.players[magicDestPlayerId];
+        next = { ...next, players: { ...next.players, [targetOwner.id]: {
+          ...targetOwner, magicZone: targetOwner.magicZone.map(item => item.instanceId === instanceId
+            ? {
+              ...item,
+              isFaceUp: true,
+              isRested: false,
+              layerModifiers: [],
+              ...(pending.renameTo ? { nameOverride: pending.renameTo } : {}),
+              ...(pending.setSymbolTo ? { symbolOverride: pending.setSymbolTo } : {})
+            }
+            : item)
+        } } };
+      } else if (pending.destination === 'hand' && pending.hospitalRestrict) {
+        const actor = next.players[pending.actorId];
+        if (actor) {
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [actor.id]: {
+                ...actor,
+                hospitalRestrictedCardNamesThisTurn: {
+                  ...(actor.hospitalRestrictedCardNamesThisTurn ?? {}),
+                  [normalizeCardNameText(card.card.name)]: next.turnNumber
+                }
+              }
+            }
+          };
+        }
       }
     }
     if (commandId) next = { ...next, processedCommandIds: [...(next.processedCommandIds ?? []), commandId].slice(-128) };

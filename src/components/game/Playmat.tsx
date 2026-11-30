@@ -50,7 +50,6 @@ import {
 } from '../../engine/gemPayment';
 import { resolveDeckChoice, type DeckOperationResult } from '../../engine/deckOperations';
 import { resolveHellChoice } from '../../engine/hellChoice';
-import { activateRegisteredCardTextAbility } from '../../engine/cardTextAdapter';
 import {
   approveManualOverride,
   autoApproveManualOverride,
@@ -61,8 +60,7 @@ import {
   shouldOfferManualResolution,
   type CardClassification
 } from '../../engine/hybridMode';
-import { attemptRuntimeCardResolution, ensurePrecompiledArtifactLoaded } from '../../engine/ai/runtimeFallback';
-import type { AstActivationTiming } from '../../engine/ai/astEngineAdapter';
+import { attemptRuntimeCardResolution } from '../../engine/ai/runtimeFallback';
 import { deriveLegalAvatarActions, deriveLegalHandActions, deriveLegalSummonSlots, describeBlockedHandReason, type HandActionKind } from '../../engine/legalActions';
 import { applyMulligan } from '../../engine/mulligan';
 import { pileTopCard, pileTopToBottom } from '../../engine/zoneOrder';
@@ -154,32 +152,12 @@ function preserveOwnLifeCardIdentities(
   };
 }
 
-interface PendingAiCost {
-  sourceCard: CardInstance;
-  costKind: 'discard_from_hand' | 'sacrifice_avatar';
-  count: number;
-  candidateIds: string[];
-  selectedIds: string[];
-  prompt: string;
-  activationTiming?: AstActivationTiming;
-  exactGemPaid?: boolean;
-  logType: string;
-  selectedTargetIds?: string[];
-}
-
 interface PendingAbilityAction {
   sourceCard: CardInstance;
   triggerType: 'SUMMON_JUTI' | 'MAGIC_CAST' | 'EQUIP_MODIFICATION';
-  targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'CONSTRUCT';
+  targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR';
   prompt: string;
   reaction?: boolean;
-  aiResolution?: {
-    activationTiming?: AstActivationTiming;
-    exactGemPaid?: boolean;
-    logType: string;
-    candidateIds: string[];
-    costInstanceIds?: string[];
-  };
 }
 
 interface PendingCostPayment {
@@ -195,45 +173,6 @@ interface PendingSummonSlot {
   paidCost: boolean;
 }
 
-// Online guests wait this long for the host's AI-resolution verdict before
-// falling back to the manual resolver UI.
-const AI_RESOLUTION_TIMEOUT_MS = 20000;
-
-/** Host-side lookup for an AI resolution request: search every player's zones (attached cards included). */
-const findCardInstanceAnywhere = (state: GameState, instanceId: string): CardInstance | null => {
-  for (const player of Object.values(state.players)) {
-    const zones = [player.avatarZone, player.constructZone, player.magicZone, player.hell, player.darkDimension, player.hand, player.deck, player.lifeDeck];
-    const pending = zones.flat();
-    while (pending.length > 0) {
-      const card = pending.pop()!;
-      if (card.instanceId === instanceId) return card;
-      pending.push(...card.attachedInstances);
-    }
-  }
-  if (state.landMagicZone?.instanceId === instanceId) return state.landMagicZone;
-  return null;
-};
-type CardAnimation = 'draw' | 'summon' | 'attack' | 'impact' | 'reveal' | 'destroy' | 'tap' | 'untap' | 'return';
-
-interface TrackedCard {
-  card: CardInstance;
-  zone: string;
-}
-
-function collectTrackedCards(state: GameState): Map<string, TrackedCard> {
-  const cards = new Map<string, TrackedCard>();
-  Object.values(state.players).forEach(player => {
-    [
-      ['deck', player.deck], ['hand', player.hand], ['life', player.lifeDeck],
-      ['avatar', player.avatarZone], ['construct', player.constructZone],
-      ['magic', player.magicZone], ['hell', player.hell], ['dark', player.darkDimension]
-    ].forEach(([zone, instances]) => {
-      (instances as CardInstance[]).forEach(card => cards.set(card.instanceId, { card, zone: zone as string }));
-    });
-  });
-  if (state.landMagicZone) cards.set(state.landMagicZone.instanceId, { card: state.landMagicZone, zone: 'land' });
-  return cards;
-}
 const PHASE_STEPS = [
   { phase: 'DRAW', label: 'DRAW', description: 'จั่ว' },
   { phase: 'MAIN', label: 'MAIN', description: 'หลัก' },
@@ -629,7 +568,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const notificationTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [pendingAbility, setPendingAbility] = useState<PendingAbilityAction | null>(null);
   const [pendingCost, setPendingCost] = useState<PendingCostPayment | null>(null);
-  const [pendingAiCost, setPendingAiCost] = useState<PendingAiCost | null>(null);
   // Rule Book 3.2: the summoning player chooses the Avatar Zone slot (1..4, or 1..6 with Tokens).
   const [pendingSummonSlot, setPendingSummonSlot] = useState<PendingSummonSlot | null>(null);
   const [pendingEndPhaseDiscards, setPendingEndPhaseDiscards] = useState<string[] | null>(null);
@@ -671,10 +609,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // PR3: every peer that dropped out of a 3-4 player room, so the banner can name each one.
   const [disconnectedPlayerIds, setDisconnectedPlayerIds] = useState<string[]>([]);
   const [showOpeningRoll, setShowOpeningRoll] = useState<boolean>(() => !!initialState.openingRolls);
-  const [cardAnimations, setCardAnimations] = useState<Record<string, { type: CardAnimation; token: number }>>({});
-  const [combatGhosts, setCombatGhosts] = useState<Array<{ card: CardInstance; type: 'destroy' | 'impact'; token: number }>>([]);
-  const previousAnimationStateRef = useRef<GameState>(gameState);
-  const animationTokenRef = useRef(0);
   const isOnline = !!link;
   // Last state that did not originate from a local action; it must not be echoed back to the peer.
   const baselineStateRef = useRef<GameState | null>(null);
@@ -736,31 +670,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
   // Phase 9.5: non-blocking indicator while the AI runtime fallback compiles/resolves.
   const [aiResolvingInstanceId, setAiResolvingInstanceId] = useState<string | null>(null);
-  // Online AI resolution routing: guests never resolve on their own (redacted)
-  // view — they ask the host, whose canonical state holds every hidden zone.
-  // The request is queued here and flushed by the effect AFTER the SYNC effect
-  // so the host has the card-play state before resolving.
-  const gameStateRef = useRef(gameState);
-  // Mirrors the two-step attack selection for the online SYNC handler, whose
-  // effect closure does not re-run on selection-only changes.
-  const attackSelectionRef = useRef<{ selectedAttackerId: string | null; attackCommittedId: string | null }>({
-    selectedAttackerId: null, attackCommittedId: null
-  });
-  const pendingAiRequestsRef = useRef<Array<{
-    requestId: string;
-    prevState: GameState;
-    source: { instanceId: string; card: Card };
-    status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING';
-    activationTiming?: AstActivationTiming;
-    exactGemPaid?: boolean;
-    selectedTargetIds?: string[];
-    costInstanceIds?: string[];
-  }>>([]);
-  const awaitingAiResultsRef = useRef<Map<string, {
-    source: { instanceId: string; card: Card };
-    status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING';
-    timeout: ReturnType<typeof setTimeout>;
-  }>>(new Map());
   const activeRuleMode = gameState.ruleMode ?? 'HYBRID';
   // Phase 6 tap-first hand: first tap selects/previews, the action dock executes.
   const [selectedHandCardId, setSelectedHandCardId] = useState<string | null>(null);
@@ -771,17 +680,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [isPaused, setIsPaused] = useState(false);
 
   useEffect(() => {
-    gameStateRef.current = gameState;
-  }, [gameState]);
-
-  useEffect(() => {
-    void ensurePrecompiledArtifactLoaded();
-  }, []);
-
-  useEffect(() => {
     setAttackCommittedId(current => (current !== null && current !== selectedAttackerId ? null : current));
-    attackSelectionRef.current = { selectedAttackerId, attackCommittedId };
-  }, [selectedAttackerId, attackCommittedId]);
+  }, [selectedAttackerId]);
 
   // The tapped helper only matters while the declared attacker stays selected;
   // any change to the attacker selection or its commitment clears it.
@@ -798,61 +698,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   useEffect(() => {
     if (window.matchMedia('(min-width: 1024px)').matches) setShowEventLog(true);
   }, []);
-
-  useEffect(() => {
-    const previous = previousAnimationStateRef.current;
-    previousAnimationStateRef.current = gameState;
-    const before = collectTrackedCards(previous);
-    const after = collectTrackedCards(gameState);
-    const combatEvent = gameState.eventLog.length > previous.eventLog.length
-      && gameState.eventLog.slice(previous.eventLog.length).some(event => event.type === 'COMBAT' || event.type === 'ATTACK_LIFE');
-    const animations: Array<[string, CardAnimation]> = [];
-
-    after.forEach(({ card, zone }, id) => {
-      const old = before.get(id);
-      if (!old) return;
-      if (old.zone !== zone) {
-        if (old.zone === 'deck' && zone === 'hand') animations.push([id, 'draw']);
-        else if (old.zone === 'hand' && ['avatar', 'construct', 'magic', 'land'].includes(zone)) animations.push([id, 'summon']);
-        else if (['avatar', 'construct', 'magic', 'land'].includes(old.zone) && zone === 'hand') animations.push([id, 'return']);
-        else if (zone === 'hell' || zone === 'dark') animations.push([id, 'destroy']);
-      } else if (old.card.isFaceUp !== card.isFaceUp && card.isFaceUp) {
-        animations.push([id, 'reveal']);
-      } else if (old.card.isRested !== card.isRested) {
-        animations.push([id, combatEvent && card.isRested ? 'attack' : card.isRested ? 'tap' : 'untap']);
-      }
-    });
-
-    if (combatEvent) {
-      before.forEach(({ zone }, id) => {
-        if (zone === 'avatar' && !after.has(id)) animations.push([id, 'impact']);
-      });
-    }
-    if (!animations.length) return;
-
-    const batch = Object.fromEntries(animations.map(([id, type]) => [id, { type, token: ++animationTokenRef.current }]));
-    setCardAnimations(current => ({ ...current, ...batch }));
-    const tokens = Object.values(batch).map(animation => animation.token);
-    window.setTimeout(() => {
-      setCardAnimations(current => Object.fromEntries(
-        Object.entries(current).filter(([, animation]) => !tokens.includes(animation.token))
-      ));
-    }, 760);
-
-    const destroyedCards = Array.from(before.entries()).flatMap(([id, tracked]) => {
-      const destination = after.get(id);
-      return tracked.zone === 'avatar' && destination && (destination.zone === 'hell' || destination.zone === 'dark')
-        ? [{ card: tracked.card, type: 'destroy' as const, token: ++animationTokenRef.current }]
-        : [];
-    });
-    if (destroyedCards.length) {
-      setCombatGhosts(current => [...current, ...destroyedCards]);
-      const ghostTokens = destroyedCards.map(effect => effect.token);
-      window.setTimeout(() => {
-        setCombatGhosts(current => current.filter(effect => !ghostTokens.includes(effect.token)));
-      }, 560);
-    }
-  }, [gameState]);
 
   const me = gameState.players[meId];
   const opponent = gameState.players[opponentId];
@@ -1023,71 +868,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         applyLocalRematchReset(restoredState);
         return;
       }
-      if (msg.type === 'AI_RESOLUTION_REQUEST') {
-        if (!isHost || !senderPlayerId || msg.actorId !== senderPlayerId) return;
-        const actorId = senderPlayerId;
-        const { requestId, sourceCardInstanceId, activationTiming, exactGemPaid, selectedTargetIds, costInstanceIds } = msg;
-        // The card-play SYNC may still be in flight; wait until the source card
-        // has left the actor's hand (bounded retries), then resolve on the
-        // canonical state, which holds every hidden zone in full.
-        let attempts = 0;
-        const attemptResolution = () => {
-          const state = gameStateRef.current;
-          if (state.players[actorId]?.hand.some(card => card.instanceId === sourceCardInstanceId)) {
-            if (++attempts <= 20) setTimeout(attemptResolution, 250);
-            return;
-          }
-          const source = findCardInstanceAnywhere(state, sourceCardInstanceId);
-          if (!source) {
-            link.send({ type: 'AI_RESOLUTION_RESULT', requestId, actorId, outcome: 'MANUAL', reason: 'ไม่พบการ์ดที่ต้องแก้ผลบนสนาม' });
-            return;
-          }
-          setAiResolvingInstanceId(source.instanceId);
-          void attemptRuntimeCardResolution(state, source, {
-            actorId,
-            ...(activationTiming ? { activationTiming: activationTiming as AstActivationTiming } : {}),
-            ...(exactGemPaid !== undefined ? { exactGemPaid } : {}),
-            ...(selectedTargetIds?.length ? { selectedTargetIds } : {}),
-            ...(costInstanceIds?.length ? { costInstanceIds } : {})
-          }).then(outcome => {
-            setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
-            if (outcome.outcome === 'EXECUTED') {
-              // Apply only if the canonical state has not moved on since.
-              setGameState(current => current === state ? appendLogs(outcome.state, outcome.logs, 'MAGIC', actorId) : current);
-              link.send({ type: 'AI_RESOLUTION_RESULT', requestId, actorId, outcome: 'EXECUTED' });
-            } else if (outcome.outcome === 'SKIPPED') {
-              link.send({ type: 'AI_RESOLUTION_RESULT', requestId, actorId, outcome: 'SKIPPED' });
-            } else {
-              const reason = outcome.outcome === 'MANUAL' ? outcome.reason : outcome.requirement.prompt;
-              link.send({ type: 'AI_RESOLUTION_RESULT', requestId, actorId, outcome: 'MANUAL', reason });
-            }
-          });
-        };
-        attemptResolution();
-        return;
-      }
-      if (msg.type === 'AI_RESOLUTION_RESULT') {
-        if (isHost || msg.actorId !== meId) return;
-        const awaiting = awaitingAiResultsRef.current.get(msg.requestId);
-        if (!awaiting) return;
-        awaitingAiResultsRef.current.delete(msg.requestId);
-        clearTimeout(awaiting.timeout);
-        setAiResolvingInstanceId(current => (current === awaiting.source.instanceId ? null : current));
-        if (msg.outcome === 'EXECUTED') {
-          // The resolved state arrives through the regular host SYNC broadcast.
-          showNotification(`AI แก้ผล "${awaiting.source.card.name}" สำเร็จ`);
-        } else if (msg.outcome === 'SKIPPED') {
-          return;
-        } else {
-          if (msg.reason) showNotification(msg.reason);
-          setManualResolution({
-            instanceId: awaiting.source.instanceId,
-            card: awaiting.source.card,
-            status: awaiting.status
-          });
-        }
-        return;
-      }
       if (msg.type !== 'SYNC') return;
       if (isHost && gameState.reactionWindow) return;
       if (!isGameStateValidForSync(msg.state) || (isHost && (!senderPlayerId || !isLegalGameStateSync(gameState, msg.state, senderPlayerId)))) return;
@@ -1126,22 +906,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return preserveOwnLifeCardIdentities(authoritativeView, current, meId);
       });
       setWinnerName(msg.winner);
-      // An online sync must not orphan a declared attack: the host echoes the
-      // guest's declaration back and broadcasts after every priority pass, and
-      // unconditionally wiping the committed selection left the rested attacker
-      // unable to aim — re-declaring is rejected by the engine ("เอนจินยังไม่อนุญาต").
-      const committedAttack = attackSelectionRef.current;
-      const incomingBattle = msg.state.battleContext;
-      const keepAttackSelection = !!committedAttack.attackCommittedId &&
-        committedAttack.attackCommittedId === committedAttack.selectedAttackerId &&
-        incomingBattle?.attackerInstanceId === committedAttack.attackCommittedId &&
-        incomingBattle.targetType === 'PENDING' &&
-        !!msg.state.players[meId]?.avatarZone.some(card => card.instanceId === committedAttack.attackCommittedId);
-      if (!keepAttackSelection) {
-        setSelectedAttackerId(null);
-        setAttackCommittedId(null);
-        setPendingHelperInstanceId(null);
-      }
+      setSelectedAttackerId(null);
+      setAttackCommittedId(null);
+      setPendingHelperInstanceId(null);
       setPendingAbility(null);
       setPendingCost(null);
       setManualResolution(null);
@@ -1192,45 +959,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (gameState === initialGameStateRef.current || gameState === baselineStateRef.current) return;
     link.send({ type: 'SYNC', state: gameState, winner: winnerName });
   }, [gameState, winnerName, link]);
-
-  // Online guest: flush queued AI-resolution requests. Declared AFTER the SYNC
-  // effect so the host receives the card-play state before the resolution
-  // request (effects run in declaration order within the same commit).
-  useEffect(() => {
-    const queued = pendingAiRequestsRef.current;
-    if (!link || isHost || queued.length === 0) return;
-    if (gameState === queued[0].prevState) return;
-    pendingAiRequestsRef.current = [];
-    queued.forEach(request => {
-      const timeout = setTimeout(() => {
-        const awaiting = awaitingAiResultsRef.current.get(request.requestId);
-        if (!awaiting) return;
-        awaitingAiResultsRef.current.delete(request.requestId);
-        setAiResolvingInstanceId(current => (current === request.source.instanceId ? null : current));
-        showNotification('AI ไม่ตอบกลับ — เปิดช่องทางแก้ผลด้วยมือแทน');
-        setManualResolution({
-          instanceId: request.source.instanceId,
-          card: request.source.card,
-          status: request.status
-        });
-      }, AI_RESOLUTION_TIMEOUT_MS);
-      awaitingAiResultsRef.current.set(request.requestId, {
-        source: request.source,
-        status: request.status,
-        timeout
-      });
-      link.send({
-        type: 'AI_RESOLUTION_REQUEST',
-        requestId: request.requestId,
-        actorId: meId,
-        sourceCardInstanceId: request.source.instanceId,
-        ...(request.activationTiming ? { activationTiming: request.activationTiming } : {}),
-        ...(request.exactGemPaid !== undefined ? { exactGemPaid: request.exactGemPaid } : {}),
-        ...(request.selectedTargetIds?.length ? { selectedTargetIds: request.selectedTargetIds } : {}),
-        ...(request.costInstanceIds?.length ? { costInstanceIds: request.costInstanceIds } : {})
-      });
-    });
-  }, [gameState, link, isHost, meId]);
 
   // Local matches autosave so a page reload can resume the unfinished match (see HomeShell).
   useEffect(() => {
@@ -1572,91 +1300,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // astEngineAdapter). The attempt is atomic: on any failure the snapshot state is
   // returned untouched (zero Cost paid, zero partial mutations) and the manual
   // resolver opens with a concise Thai reason.
-  const offerAiResolutionOrManual = (
-    source: CardInstance,
-    snapshot: GameState,
-    classification: CardClassification,
-    logType = 'MAGIC',
-    aiOptions?: {
-      activationTiming?: AstActivationTiming;
-      exactGemPaid?: boolean;
-      selectedTargetIds?: string[];
-      costInstanceIds?: string[];
-    }
-  ) => {
+  const offerAiResolutionOrManual = (source: CardInstance, snapshot: GameState, classification: CardClassification, logType = 'MAGIC') => {
     setAiResolvingInstanceId(source.instanceId);
     showNotification('กำลังแปลความสามารถด้วย AI...');
-    if (link && !isHost) {
-      // Online guest: the host owns the canonical (unredacted) state, so the AI
-      // runtime must resolve there. A guest-side result would be computed from a
-      // redacted snapshot and dropped by the host's SYNC echo anyway. The queued
-      // request is flushed by the effect below, after the play SYNC has been sent.
-      pendingAiRequestsRef.current = [...pendingAiRequestsRef.current, {
-        requestId: globalThis.crypto.randomUUID(),
-        prevState: gameState,
-        source: { instanceId: source.instanceId, card: source.card },
-        status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED',
-        ...(aiOptions?.activationTiming ? { activationTiming: aiOptions.activationTiming } : {}),
-        ...(aiOptions?.exactGemPaid !== undefined ? { exactGemPaid: aiOptions.exactGemPaid } : {}),
-        ...(aiOptions?.selectedTargetIds?.length ? { selectedTargetIds: aiOptions.selectedTargetIds } : {}),
-        ...(aiOptions?.costInstanceIds?.length ? { costInstanceIds: aiOptions.costInstanceIds } : {})
-      }];
-      return;
-    }
-    void attemptRuntimeCardResolution(snapshot, source, {
-      actorId: meId,
-      ...(aiOptions?.activationTiming ? { activationTiming: aiOptions.activationTiming } : {}),
-      ...(aiOptions?.exactGemPaid !== undefined ? { exactGemPaid: aiOptions.exactGemPaid } : {}),
-      ...(aiOptions?.selectedTargetIds?.length ? { selectedTargetIds: aiOptions.selectedTargetIds } : {}),
-      ...(aiOptions?.costInstanceIds?.length ? { costInstanceIds: aiOptions.costInstanceIds } : {})
-    }).then(outcome => {
+    void attemptRuntimeCardResolution(snapshot, source, { actorId: meId }).then(outcome => {
       setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
       if (outcome.outcome === 'EXECUTED') {
         // Apply only if the board has not moved on since the snapshot was taken.
         setGameState(current => current === snapshot ? appendLogs(outcome.state, outcome.logs, logType) : current);
         showNotification(`AI แก้ผล "${source.card.name}" สำเร็จ`);
-        return;
-      }
-      if (outcome.outcome === 'SKIPPED') {
-        return;
-      }
-      if (outcome.outcome === 'NEEDS_INPUT' && outcome.requirement.kind === 'COST' &&
-        (outcome.requirement.costKind === 'discard_from_hand' || outcome.requirement.costKind === 'sacrifice_avatar')) {
-        setGameState(current => current === snapshot ? outcome.state : current);
-        setPendingAiCost({
-          sourceCard: source,
-          costKind: outcome.requirement.costKind,
-          count: outcome.requirement.count,
-          candidateIds: outcome.requirement.candidateIds,
-          selectedIds: [],
-          prompt: outcome.requirement.prompt,
-          activationTiming: aiOptions?.activationTiming,
-          exactGemPaid: aiOptions?.exactGemPaid,
-          logType,
-          selectedTargetIds: aiOptions?.selectedTargetIds
-        });
-        showNotification(outcome.requirement.prompt);
-        return;
-      }
-      if (outcome.outcome === 'NEEDS_INPUT' && outcome.requirement.kind === 'TARGET' &&
-        (outcome.requirement.targetScope === 'OWN_AVATAR' || outcome.requirement.targetScope === 'OPPONENT_AVATAR' ||
-          outcome.requirement.targetScope === 'ANY_AVATAR' || outcome.requirement.targetScope === 'CONSTRUCT')) {
-        // Apply any continuous registration already performed on `outcome.state`, then ask the player to click the target.
-        setGameState(current => current === snapshot ? outcome.state : current);
-        setPendingAbility({
-          sourceCard: source,
-          triggerType: aiOptions?.activationTiming === 'SUMMON_JUTI' ? 'SUMMON_JUTI' : 'MAGIC_CAST',
-          targetScope: outcome.requirement.targetScope,
-          prompt: `${source.card.name}: ${outcome.requirement.prompt}`,
-          aiResolution: {
-            activationTiming: aiOptions?.activationTiming,
-            exactGemPaid: aiOptions?.exactGemPaid,
-            logType,
-            candidateIds: outcome.requirement.candidateIds,
-            costInstanceIds: aiOptions?.costInstanceIds
-          }
-        });
-        showNotification(outcome.requirement.prompt);
         return;
       }
       if (outcome.outcome === 'MANUAL') showNotification(outcome.reason);
@@ -1671,16 +1323,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // Phase 6: manual resolution is granular. The manual fallback is offered only when
   // the engine itself ran the card's resolution pipeline and reported that it could
   // not resolve the printed effect — a MANUAL badge alone never triggers it.
-  const noteManualResolutionFromLogs = (
-    source: CardInstance,
-    logs: readonly string[],
-    snapshot: GameState,
-    aiOptions?: { activationTiming?: AstActivationTiming; exactGemPaid?: boolean }
-  ) => {
+  const noteManualResolutionFromLogs = (source: CardInstance, logs: readonly string[], snapshot: GameState) => {
     if (activeRuleMode !== 'HYBRID') return;
     const classification = classifyCard(source.card);
     if (!shouldOfferManualResolution(classification, logs)) return;
-    offerAiResolutionOrManual(source, snapshot, classification, 'MAGIC', aiOptions);
+    offerAiResolutionOrManual(source, snapshot, classification);
   };
 
   // Always-available escape hatch: any card (AUTO included) can be resolved through
@@ -1853,18 +1500,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         if (parsed.hasOnAttack) {
           const ability = executeCardAbility(nextState, action.actorId, attacker, 'ON_ATTACK');
           nextState = appendLogs(ability.state, ability.logs, 'ABILITY');
-          if (action.actorId === meId) {
-            noteManualResolutionFromLogs(attacker, ability.logs, nextState, { activationTiming: 'ON_ATTACK' });
-          }
-        } else if (action.actorId === meId && activeRuleMode === 'HYBRID' && attacker.card.mainEffect?.includes('เมื่อโจมตี')) {
-          const attackClassification = classifyCard(attacker.card);
-          if (attackClassification.status !== 'VERIFIED_WORKING') {
-            setSelectedAttackerId(attacker.instanceId);
-            setGameState(nextState);
-            offerAiResolutionOrManual(attacker, nextState, attackClassification, 'ABILITY', { activationTiming: 'ON_ATTACK' });
-            showNotification(`ประกาศโจมตีด้วย "${attacker.card.name}" — กำลังแก้ผลเมื่อโจมตี`);
-            return;
-          }
         }
         setSelectedAttackerId(attacker.instanceId);
         setGameState(nextState);
@@ -2476,17 +2111,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       } else {
         const res = executeCardAbility(nextState, meId, summoned, 'SUMMON_JUTI');
         nextState = appendLogs(res.state, res.logs, 'ABILITY');
-        noteManualResolutionFromLogs(summoned, res.logs, nextState, { activationTiming: 'SUMMON_JUTI', exactGemPaid: paidCost });
-      }
-    } else if (activeRuleMode === 'HYBRID' && summoned.card.mainEffect?.trim()) {
-      const summonClassification = classifyCard(summoned.card);
-      if (summonClassification.status !== 'VERIFIED_WORKING') {
-        setGameState(nextState);
-        offerAiResolutionOrManual(summoned, nextState, summonClassification, 'ABILITY', {
-          activationTiming: 'SUMMON_JUTI',
-          exactGemPaid: paidCost
-        });
-        return;
+        noteManualResolutionFromLogs(summoned, res.logs, nextState);
       }
     }
 
@@ -2578,15 +2203,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       };
       nextState = recomputeContinuousAuras(nextState);
       nextState = appendLogs(nextState, [`${me.name} วาง Construct "${handCard.card.name}" ลงใน Construct Zone`], 'CONSTRUCT');
-      const placedConstruct = nextState.players[meId]?.constructZone.find(c => c.instanceId === handCard.instanceId);
-      const constructClassification = classifyCard(handCard.card);
-      if (activeRuleMode === 'HYBRID' && placedConstruct && handCard.card.mainEffect?.trim() && constructClassification.status !== 'VERIFIED_WORKING') {
-        setGameState(nextState);
-        offerAiResolutionOrManual(placedConstruct, nextState, constructClassification, 'CONSTRUCT', {
-          activationTiming: 'CONSTRUCT_BUILD'
-        });
-        return;
-      }
       setGameState(nextState);
       showNotification(`วาง Construct "${handCard.card.name}" สำเร็จ!`);
       return;
@@ -2644,9 +2260,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           `🏔️ ${me.name} ร่าย Land Magic "${handCard.card.name}" — กำลังลองแก้ผลด้วย AI ก่อนเปิดช่องทางแก้ผลด้วยมือ`
         ], 'MAGIC_LAND');
         setGameState(nextState);
-        offerAiResolutionOrManual(landInstance, nextState, landClassification, 'MAGIC_LAND', {
-          activationTiming: 'LAND_MAGIC'
-        });
+        offerAiResolutionOrManual(landInstance, nextState, landClassification, 'MAGIC_LAND');
         return;
       }
 
@@ -2701,7 +2315,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         // Magic Zone for Hell (the reaction pipeline already does this; the
         // direct cast path must too, or resolved Magic lingers on the board).
         nextState = sendResolvedMagicToHell(nextState, meId, handCard);
-        noteManualResolutionFromLogs(handCard, res.logs, nextState, { activationTiming: 'MAGIC_CAST' });
+        noteManualResolutionFromLogs(handCard, res.logs, nextState);
         setGameState(nextState);
         showNotification(res.logs[0] || `ร่าย "${handCard.card.name}" สำเร็จ!`);
         return;
@@ -2755,15 +2369,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (parsed.hasOnAttack) {
       const res = executeCardAbility(nextState, meId, avatar, 'ON_ATTACK');
       nextState = appendLogs(res.state, res.logs, 'ABILITY');
-      noteManualResolutionFromLogs(avatar, res.logs, nextState, { activationTiming: 'ON_ATTACK' });
-    } else if (activeRuleMode === 'HYBRID' && avatar.card.mainEffect?.includes('เมื่อโจมตี')) {
-      const attackClassification = classifyCard(avatar.card);
-      if (attackClassification.status !== 'VERIFIED_WORKING') {
-        setGameState(nextState);
-        offerAiResolutionOrManual(avatar, nextState, attackClassification, 'ABILITY', { activationTiming: 'ON_ATTACK' });
-        showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" แล้ว — กำลังแก้ผลเมื่อโจมตี`);
-        return;
-      }
     }
     setGameState(nextState);
     showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" แล้ว — Avatar เข้าสภาพนอน คลิกเป้าหมายฝ่ายตรงข้ามหรือ LIFE`);
@@ -2773,32 +2378,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
     // 1. Resolve Pending Ability / Modification Equip Target
     if (pendingAbility) {
-      if (pendingAbility.targetScope === 'CONSTRUCT') {
-        showNotification('กรุณาเลือก Construct เป้าหมายบนสนาม');
-        return;
-      }
       if (pendingAbility.targetScope === 'OWN_AVATAR' && !isMyAvatar) {
         showNotification('กรุณาเลือก Avatar ฝ่ายเราเท่านั้น');
         return;
       }
       if (pendingAbility.targetScope === 'OPPONENT_AVATAR' && isMyAvatar) {
         showNotification('กรุณาเลือก Avatar ฝ่ายตรงข้ามเท่านั้น');
-        return;
-      }
-      if (pendingAbility.aiResolution) {
-        if (!pendingAbility.aiResolution.candidateIds.includes(avatar.instanceId)) {
-          showNotification('เป้าหมายนี้ไม่ตรงเงื่อนไขของความสามารถ');
-          return;
-        }
-        const aiMeta = pendingAbility.aiResolution;
-        const sourceCard = pendingAbility.sourceCard;
-        setPendingAbility(null);
-        offerAiResolutionOrManual(sourceCard, gameState, classifyCard(sourceCard.card), aiMeta.logType, {
-          activationTiming: aiMeta.activationTiming,
-          exactGemPaid: aiMeta.exactGemPaid,
-          selectedTargetIds: [avatar.instanceId],
-          ...(aiMeta.costInstanceIds?.length ? { costInstanceIds: aiMeta.costInstanceIds } : {})
-        });
         return;
       }
       if (pendingAbility.reaction) {
@@ -2958,19 +2543,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         } else {
           setInspectedCard(avatar);
         }
-        return;
-      }
-
-      // Online resilience: a sync can land between the declaration and the target
-      // pick (the host echoes every state change). When the engine still holds
-      // this Avatar's declared battle, re-attach the commitment instead of
-      // forcing a re-declaration the engine would reject.
-      const declaredBattle = gameState.battleContext;
-      if (declaredBattle?.attackerInstanceId === avatar.instanceId && declaredBattle.targetType === 'PENDING' &&
-        attackCommittedId !== avatar.instanceId && !gameState.reactionWindow && isMyTurn) {
-        setSelectedAttackerId(avatar.instanceId);
-        setAttackCommittedId(avatar.instanceId);
-        showNotification(`กลับสู่การโจมตีของ "${avatar.card.name}" — คลิกเป้าหมายฝ่ายตรงข้ามหรือ LIFE`);
         return;
       }
 
@@ -3135,34 +2707,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // Toggle Construct Activation
   const handleConstructClick = (cons: CardInstance) => {
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
-    if (pendingAbility?.aiResolution && pendingAbility.targetScope === 'CONSTRUCT') {
-      if (!pendingAbility.aiResolution.candidateIds.includes(cons.instanceId)) {
-        showNotification('Construct นี้ไม่ตรงเงื่อนไขเป้าหมาย');
-        return;
-      }
-      const aiMeta = pendingAbility.aiResolution;
-      const sourceCard = pendingAbility.sourceCard;
-      setPendingAbility(null);
-      offerAiResolutionOrManual(sourceCard, gameState, classifyCard(sourceCard.card), aiMeta.logType, {
-        activationTiming: aiMeta.activationTiming,
-        exactGemPaid: aiMeta.exactGemPaid,
-        selectedTargetIds: [cons.instanceId],
-        ...(aiMeta.costInstanceIds?.length ? { costInstanceIds: aiMeta.costInstanceIds } : {})
-      });
-      return;
-    }
     if (gameState.reactionWindow || !isMyTurn || gameState.currentPhase !== 'MAIN') {
-      setInspectedCard(cons);
-      return;
-    }
-    const consClassification = classifyCard(cons.card);
-    if (activeRuleMode === 'HYBRID' && consClassification.status !== 'VERIFIED_WORKING') {
-      if (cons.card.mainEffect?.includes('สั่งใช้')) {
-        offerAiResolutionOrManual(cons, gameState, consClassification, 'CONSTRUCT', {
-          activationTiming: 'ACTIVATED'
-        });
-        return;
-      }
       setInspectedCard(cons);
       return;
     }
@@ -3180,7 +2725,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (res.logs.length > 0) {
       const loggedState = appendLogs(res.state, res.logs, 'CONSTRUCT');
       setGameState(loggedState);
-      noteManualResolutionFromLogs(cons, res.logs, loggedState, { activationTiming: 'ACTIVATED' });
+      noteManualResolutionFromLogs(cons, res.logs, loggedState);
       showNotification(res.logs[0]);
     } else {
       setInspectedCard(cons);
@@ -3268,7 +2813,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <div key={avatar.instanceId} className="relative flex flex-col items-center">
                     <CardView
                       cardInstance={avatar}
-                      animation={cardAnimations[avatar.instanceId]}
                       size="xs"
                       isRested={avatar.isRested}
                       isOpponent
@@ -3440,7 +2984,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <div key={avatar.instanceId} className="relative flex flex-col items-center">
                     <CardView
                       cardInstance={avatar}
-                      animation={cardAnimations[avatar.instanceId]}
                       size="sm"
                       isRested={avatar.isRested}
                       isOpponent
@@ -3912,7 +3455,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                           <div key={slot} className="relative flex flex-col items-center">
                             <CardView
                               cardInstance={occupant}
-                              animation={cardAnimations[occupant.instanceId]}
                               size={isCompactViewport ? 'xs' : 'sm'}
                               isRested={occupant.isRested}
                               className={`${selectedAttackerId === occupant.instanceId ? 'bot-attack-glow' : ''} ${pendingSummonSlot && legal ? 'ring-2 ring-amber-300/70' : ''}`}
@@ -4324,8 +3866,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     )}
                     <CardView
                       cardInstance={handCard}
-                      animation={cardAnimations[handCard.instanceId]}
-                      size={isCompactViewport ? 'xs' : 'hand'}
+                      size={isCompactViewport ? 'xs' : 'sm'}
                       isSelected={isSelected}
                       onClick={() => {
                         if (isMulliganPending) {
@@ -4598,93 +4139,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   className="w-full rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
                 >
                   ยืนยันจ่าย Cost และ{actionLabel}
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* AI Ability Cost Selection Modal (discard_from_hand / sacrifice_avatar) */}
-      {pendingAiCost && (() => {
-        const pool = pendingAiCost.costKind === 'discard_from_hand' ? me.hand : me.avatarZone;
-        const candidates = pool.filter(c => pendingAiCost.candidateIds.includes(c.instanceId));
-        const ready = pendingAiCost.selectedIds.length === pendingAiCost.count;
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-lg space-y-3 rounded-2xl border border-sky-500/40 bg-slate-900 p-4 shadow-2xl">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-sky-300">
-                  {pendingAiCost.sourceCard.card.name} — {pendingAiCost.prompt}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setPendingAiCost(null)}
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
-                >
-                  ยกเลิก
-                </button>
-              </div>
-              <div className="grid max-h-[45vh] grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
-                {candidates.map(card => {
-                  const isSelected = pendingAiCost.selectedIds.includes(card.instanceId);
-                  return (
-                    <button
-                      key={card.instanceId}
-                      type="button"
-                      onClick={() => {
-                        setPendingAiCost(prev => {
-                          if (!prev) return null;
-                          if (prev.selectedIds.includes(card.instanceId)) {
-                            return { ...prev, selectedIds: prev.selectedIds.filter(id => id !== card.instanceId) };
-                          }
-                          if (prev.selectedIds.length >= prev.count) return prev;
-                          return { ...prev, selectedIds: [...prev.selectedIds, card.instanceId] };
-                        });
-                      }}
-                      className={`rounded-xl border p-2 text-left transition ${
-                        isSelected
-                          ? 'border-sky-400 bg-sky-500/20 text-white'
-                          : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-sky-500/60'
-                      }`}
-                    >
-                      <img
-                        src={card.card.imageUrl}
-                        alt={card.card.name}
-                        className="mb-1.5 h-20 w-full rounded object-cover"
-                        referrerPolicy="no-referrer"
-                        crossOrigin="anonymous"
-                      />
-                      <p className="truncate text-[11px] font-bold">{card.card.name}</p>
-                      <p className="text-[10px] text-slate-400">{card.card.type} · Cost {card.card.cost}</p>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-xs text-slate-300">
-                <span>เลือกแล้ว {pendingAiCost.selectedIds.length} / {pendingAiCost.count} ใบ</span>
-                <button
-                  type="button"
-                  disabled={!ready}
-                  onClick={() => {
-                    const costMeta = pendingAiCost;
-                    setPendingAiCost(null);
-                    offerAiResolutionOrManual(
-                      costMeta.sourceCard,
-                      gameState,
-                      classifyCard(costMeta.sourceCard.card),
-                      costMeta.logType,
-                      {
-                        activationTiming: costMeta.activationTiming,
-                        exactGemPaid: costMeta.exactGemPaid,
-                        selectedTargetIds: costMeta.selectedTargetIds,
-                        costInstanceIds: costMeta.selectedIds
-                      }
-                    );
-                  }}
-                  className="rounded-lg bg-sky-500 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-                >
-                  ยืนยันจ่าย Cost และใช้สกิล
                 </button>
               </div>
             </div>
@@ -5089,34 +4543,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         effectiveCost={inspectedCard && me.hand.some(card => card.instanceId === inspectedCard.instanceId)
           ? getEffectiveCost(gameState, meId, inspectedCard)
           : undefined}
-        onActivateAbility={(() => {
-          if (!inspectedCard || !isMyTurn || gameState.currentPhase !== 'MAIN' || winnerName || gameState.reactionWindow) return undefined;
-          const onMyField = me.avatarZone.some(c => c.instanceId === inspectedCard.instanceId) ||
-            me.constructZone.some(c => c.instanceId === inspectedCard.instanceId) ||
-            (gameState.landMagicZone?.instanceId === inspectedCard.instanceId && gameState.landMagicZone.controllerId === meId);
-          if (!onMyField || !(inspectedCard.card.mainEffect ?? '').includes('สั่งใช้')) return undefined;
-          return () => {
-            const target = inspectedCard;
-            setInspectedCard(null);
-            if (target.registeredActivatedAbilities?.length) {
-              const res = activateRegisteredCardTextAbility(gameState, target.instanceId, 0);
-              if (res.ok) {
-                setGameState(appendLogs(res.state, [`⚡ ใช้ความสามารถ "${target.card.name}"`], 'ABILITY'));
-                showNotification(`ใช้ความสามารถ "${target.card.name}" สำเร็จ!`);
-                return;
-              }
-            }
-            if (activeRuleMode === 'HYBRID') {
-              offerAiResolutionOrManual(
-                target,
-                gameState,
-                classifyCard(target.card),
-                target.card.type === 'Construct' ? 'CONSTRUCT' : target.card.subtype === 'Land' ? 'MAGIC_LAND' : 'ABILITY',
-                { activationTiming: 'ACTIVATED' }
-              );
-            }
-          };
-        })()}
         onManualOverride={inspectedCard && canUseManualEscapeHatch
           ? () => openManualOverrideEscapeHatch(inspectedCard)
           : undefined}

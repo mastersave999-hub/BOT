@@ -1,11 +1,7 @@
 import { CardInstance } from './types';
 
-export function getEffectiveName(card: Pick<CardInstance, 'card' | 'nameOverride'>): string {
-  return card.nameOverride ?? card.card.name;
-}
-
 export function calculateSnapshotPower(avatar: CardInstance): number {
-  const basePower = avatar.card.power + (avatar.basePowerAdd ?? 0);
+  const basePower = Math.max(0, (avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
   const modifiers = avatar.layerModifiers
     .filter(modifier => modifier.layer === 1 || modifier.layer === 2)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
@@ -36,30 +32,32 @@ export function calculateEffectiveCost(card: CardInstance): number {
 }
 
 export function calculateNetPower(avatar: CardInstance): number {
-  // Layer 0: Base printed Power (plus any permanent base power boost like BT09-020)
-  let currentPower = avatar.card.power + (avatar.basePowerAdd ?? 0);
+  // Layer 0: Base printed Power + basePowerMod
+  let currentPower = Math.max(0, (avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
 
   // Layer 1: Direct stat modifications (self buffs, Modification Magic equip)
-  const orderedModifiers = [...avatar.layerModifiers].sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  const layer1Mods = orderedModifiers.filter(m => m.layer === 1);
+  const orderedLayers1To3 = avatar.layerModifiers
+    .filter(m => m.layer === 1 || m.layer === 2 || m.layer === 3)
+    .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
+  const layer1Mods = orderedLayers1To3.filter(m => m.layer === 1);
   for (const mod of layer1Mods) {
     currentPower = mod.powerSet ?? currentPower + mod.powerMod;
   }
 
   // Layer 2: Indirect aura buffs (Land Magic, continuous allies)
-  const layer2Mods = orderedModifiers.filter(m => m.layer === 2);
+  const layer2Mods = orderedLayers1To3.filter(m => m.layer === 2);
   for (const mod of layer2Mods) {
     currentPower = mod.powerSet ?? currentPower + mod.powerMod;
   }
 
   // Layer 3: Snapshot Power established upon attack declaration
-  const layer3Mods = orderedModifiers.filter(m => m.layer === 3);
+  const layer3Mods = orderedLayers1To3.filter(m => m.layer === 3);
   for (const mod of layer3Mods) {
     currentPower = mod.powerSet ?? currentPower + mod.powerMod;
   }
 
-  // Layer 4: Combat modifiers & React Magic active during combat
-  const layer4Mods = orderedModifiers.filter(m => m.layer === 4);
+  // Layer 4: Combat modifiers & React Magic active during combat (chronological order)
+  const layer4Mods = avatar.layerModifiers.filter(m => m.layer === 4);
   for (const mod of layer4Mods) {
     currentPower = mod.powerSet ?? currentPower + mod.powerMod;
   }

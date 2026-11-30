@@ -1,7 +1,7 @@
 import { GameState, CardInstance, PlayerState, Card } from './types';
-import { getRegisteredLandMagicHook } from './gameRules';
+import { getRegisteredLandMagicHook, isHospitalRestrictedThisTurn } from './gameRules';
 import { resolveEffectPlan, type EffectDefinition } from './effectResolver';
-import { recomputeContinuousEffects, expirePreventionShieldsAt } from './continuousEffects';
+import { recomputeContinuousEffects, expirePreventionShieldsAt, isCardAbilitiesBlanked } from './continuousEffects';
 import { calculateEffectiveSymbol } from './layers';
 import { dispatchTriggersForEvent } from './triggerEngine';
 import { parseCardText, toCardTextEffectPlan, parseContinuousPowerEffects, isRegisteredTriggerEvent } from './cardTextAdapter';
@@ -195,7 +195,8 @@ export function parseCardAbility(card: Card): AbilityParseResult {
 /**
  * Checks if an Avatar has a specific keyword either printed or granted by attached Modification Magic.
  */
-export function avatarHasKeyword(avatar: CardInstance, keyword: string): boolean {
+export function avatarHasKeyword(avatar: CardInstance, keyword: string, turnNumber?: number): boolean {
+  if (turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber)) return false;
   if ((avatar.card.mainEffect || '').includes(keyword)) return true;
   if (avatar.attachedInstances?.some(att => (att.card.mainEffect || '').includes(keyword))) {
     return true;
@@ -203,7 +204,10 @@ export function avatarHasKeyword(avatar: CardInstance, keyword: string): boolean
   // Keywords granted by continuous auras (เสาธง's ลูกฮึด, ผู้เจริญ นาย's สามัคคี)
   // or one-shot grants (ยานรายการ's โล่มนุษย์, ภาคีสะพานเหล็ก's summon-cost grant).
   if (avatar.grantedKeywords?.includes(keyword)) return true;
-  if (avatar.keywordGrants?.some(grant => grant.keyword === keyword)) return true;
+  if (avatar.keywordGrants?.some(grant =>
+    grant.keyword === keyword &&
+    (turnNumber === undefined || grant.expiresAtTurnNumber === undefined || grant.expiresAtTurnNumber >= turnNumber)
+  )) return true;
   return false;
 }
 
@@ -336,6 +340,18 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'change_symbol': return `${source.name}: เปลี่ยน Symbol ของ Avatar เป้าหมาย`;
     case 'change_avatar_control_temporary': return `${source.name}: เปลี่ยนการควบคุม Avatar จนจบเทิร์น`;
     case 'cancel_pending_magic': return `${source.name}: ยกเลิกผลของ Magic Card`;
+    case 'reset_both_hands_and_draw': return `${source.name}: นำการ์ดบนมือทั้ง 2 ฝ่ายกลับเข้า Deck แล้วสับ จากนั้นจั่วคนละ ${effect.count} ใบ`;
+    case 'blank_avatar_abilities': return `${source.name}: Avatar เป้าหมายสูญเสียความสามารถทั้งหมดจนจบเทิร์น`;
+    case 'hospital_recover_from_hell': return `${source.name}: นำ Avatar Cost ไม่เกิน 3 จากนรกขึ้นมือ`;
+    case 'survival_book_summon': return `${source.name}: อัญเชิญ Avatar สีฟ้าจากมือโดยลด Cost 2`;
+    case 'apply_alien_restriction_emblem': return `${source.name}: เปิดใช้งานเงื่อนไขคำสั่งเสีย (อัญเชิญได้เฉพาะ {symbol เอเลี่ยน} สีฟ้า, ตัวอะไรสักอย่าง Cost -2)`;
+    case 'bt09_020_hand_summon': return `${source.name}: อัญเชิญจุติจากมือ`;
+    case 'gal_capture_opponent_avatar': return `${source.name}: ย้าย Avatar ฝ่ายตรงข้ามมาไว้ที่ Magic Zone เป็น "ข้ารับใช้ของ มนุษย์ดาว R18"`;
+    case 'summon_servant_from_magic_zone': return `${source.name}: อัญเชิญ "ข้ารับใช้ของ มนุษย์ดาว R18" จาก Magic Zone ลงสนาม`;
+    case 'bt06_014_last_words_send_servant': return `${source.name}: ส่ง "ข้ารับใช้ของ มนุษย์ดาว R18" ใน Magic Zone ลงนรกเจ้าของเดิม`;
+    case 'kd01_015_choice': return `${source.name}: นำ Avatar Cost ไม่เกิน 5 จากนรก/Deck ขึ้นมือ`;
+    case 'kd04_020_battle_mod_recover': return `${source.name}: นำ Modification Magic จากนรกขึ้นมือ และลด POWER คู่ต่อสู้ -1`;
+    case 'bt09_061_watch_battle_win': return `${source.name}: เตรียมหงาย LIFE Card ฝ่ายตรงข้ามเมื่อชนะการต่อสู้`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -375,6 +391,14 @@ export function executeCardAbility(
     }
   })();
   if (!triggerIsValid) return { state, logs };
+  if (triggerType !== 'LAST_WORDS' && triggerType !== 'LIFE_FLIP' && isCardAbilitiesBlanked(sourceCard, state.turnNumber)) {
+    logs.push(`${sourceCard.card.name}: สูญเสียความสามารถทั้งหมดจนจบเทิร์น`);
+    return { state, logs };
+  }
+  if (triggerType !== 'LIFE_FLIP' && isHospitalRestrictedThisTurn(state, actorId, sourceCard.card.name)) {
+    logs.push(`${sourceCard.card.name}: ขึ้นมือจาก "โรงบาล" — ไม่สามารถใช้ความสามารถในเทิร์นนี้`);
+    return { state, logs };
+  }
 
   // Registered continuous Land Magic hooks (e.g. "สภาแบงค์" BT06-061) are live auras
   // recomputed by gameRules on every legality and payment check; playing the card
@@ -582,6 +606,10 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     .filter(clause => clause.timing.mode !== 'ACTIVATED')
     .flatMap(clause => clause.effects)
     .filter(effect => effect.kind === 'bounce_from_magic_zone' ||
+      effect.kind === 'gal_capture_opponent_avatar' ||
+      effect.kind === 'bt09_061_watch_battle_win' ||
+      effect.kind === 'summon_servant_from_magic_zone' ||
+      (effect.kind === 'blank_avatar_abilities' && effect.target === 'selected_avatar') ||
       (effect.kind !== 'schedule_avatar_destruction' && 'target' in effect && effect.target === 'selected_avatar')).length;
   return bindableTargets <= 1 && parsed.clauses.every(clause => {
     if (clause.unresolved.length > 0) return false;

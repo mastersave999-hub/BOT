@@ -351,8 +351,7 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
     : '';
   const abilityUsedThisTurn = !!abilityUsageKey && (state.triggerUsage ?? []).includes(abilityUsageKey);
   const abilityNeedsTarget = !!activeAbility && activeAbility.clause.effects.some(effect =>
-    ['change_control', 'modify_power', 'set_power', 'change_symbol', 'destroy_avatar', 'bounce_avatar', 'banish_avatar', 'sacrifice_avatar', 'summon_from_hell'].includes(effect.kind) &&
-    !('target' in effect && effect.target === 'source_avatar'));
+    ['change_control', 'modify_power', 'set_power', 'change_symbol', 'destroy_avatar', 'bounce_avatar', 'banish_avatar', 'sacrifice_avatar', 'summon_from_hell'].includes(effect.kind));
 
   const addStep = (action: ManualOverrideAction) => {
     if (queueFull) return;
@@ -692,19 +691,13 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
           </p>
           {activeAbility?.clause.cost && (
             <div className="space-y-1">
-              <p className="text-[10px] font-bold text-amber-200">
-                {activeAbility.clause.cost.kind === 'mill'
-                  ? `Cost: ธรณีสูบ ${activeAbility.clause.cost.count} ใบ (ส่งการ์ดบนสุดของ Deck ลงนรก)`
-                  : `Cost: ทิ้งการ์ด ${activeAbility.clause.cost.count} ใบจากมือ`}
-              </p>
-              {activeAbility.clause.cost.kind === 'discard_from_hand' && (
-                <select aria-label="เลือกการ์ดจ่าย Cost" value={abilityCostId} onChange={event => setAbilityCostId(event.target.value)} className={inputClass}>
-                  <option value="">เลือกการ์ดบนมือ…</option>
-                  {(me?.hand ?? []).map(card => (
-                    <option key={card.instanceId} value={card.instanceId}>{card.card.name} ({card.card.type})</option>
-                  ))}
-                </select>
-              )}
+              <p className="text-[10px] font-bold text-amber-200">Cost: ทิ้งการ์ด {activeAbility.clause.cost.count} ใบจากมือ</p>
+              <select aria-label="เลือกการ์ดจ่าย Cost" value={abilityCostId} onChange={event => setAbilityCostId(event.target.value)} className={inputClass}>
+                <option value="">เลือกการ์ดบนมือ…</option>
+                {(me?.hand ?? []).map(card => (
+                  <option key={card.instanceId} value={card.instanceId}>{card.card.name} ({card.card.type})</option>
+                ))}
+              </select>
             </div>
           )}
           <div className="space-y-1">
@@ -724,8 +717,7 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
           <button
             type="button"
             disabled={queueFull || !activeAbility || abilityUsedThisTurn ||
-              (!!activeAbility.clause.cost && activeAbility.clause.cost.kind === 'discard_from_hand' && !abilityCostId) ||
-              (abilityNeedsTarget && !abilityTargetId)}
+              (!!activeAbility.clause.cost && !abilityCostId) || (abilityNeedsTarget && !abilityTargetId)}
             onClick={() => {
               if (!manualCard || !activeAbility) return;
               addStep({

@@ -1,5 +1,5 @@
 import type { CardInstance, GameState } from './types';
-import { validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots } from './gameRules';
+import { validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn } from './gameRules';
 import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype } from './reactionEngine';
 import { classifyCard } from './hybridMode';
@@ -73,7 +73,9 @@ export function deriveLegalHandActions(
   const normalTreatedAsReact = canUseNormalMagicAsReactOnOwnBattle(state, playerId, handCard.card);
 
   if (handCard.card.type === 'Avatar') {
-    if (inMainPhase && !validateAvatarZone({ avatarZone: [...player.avatarZone, handCard] })) {
+    if (inMainPhase &&
+      !validateAvatarSummonRules(state, playerId, handCard) &&
+      !validateAvatarZone({ avatarZone: [...player.avatarZone, handCard] })) {
       // The engine authorizes SUMMON only when the Cost Step can actually succeed,
       // using the effective Cost after continuous Land Magic auras (e.g. "สภาแบงค์").
       const effectiveCost = getEffectiveCost(state, playerId, handCard);
@@ -133,6 +135,7 @@ export function deriveLegalSummonSlots(
   if (blockedByPendingChoice(state)) return [];
   if (state.currentPhase !== 'MAIN') return [];
   if (handCard.card.type !== 'Avatar') return [];
+  if (validateAvatarSummonRules(state, playerId, handCard)) return [];
   if (validateAvatarZone({ avatarZone: [...player.avatarZone, handCard] })) return [];
   const effectiveCost = getEffectiveCost(state, playerId, handCard);
   const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, playerId, player.hand);
@@ -174,6 +177,8 @@ export function describeBlockedHandReason(
 
   if (handCard.card.type === 'Avatar') {
     if (!inMainPhase) return waitingForMain;
+    const summonRuleError = validateAvatarSummonRules(state, playerId, handCard);
+    if (summonRuleError) return summonRuleError;
     if (validateAvatarZone({ avatarZone: [...player.avatarZone, handCard] })) {
       return 'Avatar Zone เต็มหรือชนิดการ์ดไม่ถูกต้อง';
     }
@@ -238,5 +243,6 @@ export function deriveLegalAvatarActions(
   // eliminated Ad-Mua players), so a round-1 elimination cannot release the lock early.
   if (state.mode === 'AD_MUA' && state.turnNumber < Object.keys(state.players).length) return [];
   if (avatar.isRested) return [];
+  if (isHospitalRestrictedThisTurn(state, playerId, avatar.card.name)) return [];
   return [{ kind: 'DECLARE_ATTACK', label: AVATAR_ACTION_LABELS.DECLARE_ATTACK }];
 }

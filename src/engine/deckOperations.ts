@@ -27,6 +27,8 @@ export interface ScoutOptions extends RandomizationOptions {
   selectedDeckPosition?: 'top' | 'bottom';
   unselectedDeckPosition?: 'top' | 'bottom' | 'shuffle';
   topOrderAllowed?: boolean;
+  bottomOrderAllowed?: boolean;
+  selectableInstanceIds?: string[];
   selectedInstanceIds?: string[];
   expectedRevision?: number;
   commandId?: string;
@@ -55,6 +57,7 @@ export interface SearchOptions extends RandomizationOptions {
 
 export interface ResolveDeckChoiceOptions extends RandomizationOptions {
   topOrderIds?: string[];
+  bottomOrderIds?: string[];
   commandId?: string;
 }
 
@@ -216,11 +219,17 @@ function applyChoice(
 ): GameState | null {
   if (!Array.isArray(selectedIds) || new Set(selectedIds).size !== selectedIds.length ||
     selectedIds.some(id => !pending.candidateInstanceIds.includes(id)) ||
+    (pending.selectableInstanceIds && selectedIds.some(id => !pending.selectableInstanceIds!.includes(id))) ||
     selectedIds.length < pending.minSelect || selectedIds.length > pending.maxSelect) return null;
   if (pending.topOrderAllowed && options.topOrderIds &&
     (options.topOrderIds.length !== selectedIds.length || new Set(options.topOrderIds).size !== selectedIds.length ||
       options.topOrderIds.some(id => !selectedIds.includes(id)))) return null;
   if (!pending.topOrderAllowed && options.topOrderIds) return null;
+  const unselected = pending.candidateInstanceIds.filter(id => !selectedIds.includes(id));
+  if (pending.bottomOrderAllowed && options.bottomOrderIds &&
+    (options.bottomOrderIds.length !== unselected.length || new Set(options.bottomOrderIds).size !== unselected.length ||
+      options.bottomOrderIds.some(id => !unselected.includes(id)))) return null;
+  if (!pending.bottomOrderAllowed && options.bottomOrderIds) return null;
 
   let next: GameState = { ...initial, pendingDeckChoice: undefined };
   const selectedOrder = options.topOrderIds ?? selectedIds;
@@ -233,7 +242,6 @@ function applyChoice(
     next = moved;
   }
 
-  const unselected = pending.candidateInstanceIds.filter(id => !selectedIds.includes(id));
   if (pending.unselectedDeckPosition === 'top') {
     for (const id of [...unselected].reverse()) {
       const moved = moveDeckCard(next, id, pending.actorId, 'deck', pending.deckOwnerId, 'top');
@@ -241,7 +249,7 @@ function applyChoice(
       next = moved;
     }
   } else if (pending.unselectedDeckPosition === 'bottom') {
-    for (const id of unselected) {
+    for (const id of (options.bottomOrderIds ?? unselected)) {
       const moved = moveDeckCard(next, id, pending.actorId, 'deck', pending.deckOwnerId, 'bottom');
       if (!moved) return null;
       next = moved;
@@ -288,6 +296,7 @@ export function resolveDeckChoice(
   if (options.commandId && state.processedCommandIds?.includes(options.commandId)) return { ok: false, state, reason: 'Duplicate Deck choice command' };
   if (!Array.isArray(selectedInstanceIds) || new Set(selectedInstanceIds).size !== selectedInstanceIds.length ||
     selectedInstanceIds.some(id => !pending.candidateInstanceIds.includes(id)) ||
+    (pending.selectableInstanceIds && selectedInstanceIds.some(id => !pending.selectableInstanceIds!.includes(id))) ||
     selectedInstanceIds.length < pending.minSelect || selectedInstanceIds.length > pending.maxSelect) {
     return { ok: false, state, reason: 'Invalid Deck choice selection' };
   }
@@ -315,22 +324,34 @@ export function scoutCards(
   const viewerId = options.viewerId ?? deckOwnerId;
   if (!state.players[viewerId]) return { ok: false, state, reason: 'Authorized viewer does not exist' };
   const candidates = owner.deck.slice(0, count).map(card => card.instanceId);
+  const selectableInstanceIds = options.selectableInstanceIds
+    ? candidates.filter(id => options.selectableInstanceIds!.includes(id))
+    : undefined;
+  const selectableCount = selectableInstanceIds ? selectableInstanceIds.length : candidates.length;
   const hasExplicitDestination = options.destination !== undefined;
   const destination = options.destination ?? 'deck';
-  const minSelect = options.minSelect ?? 0;
-  const maxSelect = options.maxSelect ?? (hasExplicitDestination ? candidates.length : 0);
+  const minSelect = selectableInstanceIds ? Math.min(options.minSelect ?? 0, selectableCount) : (options.minSelect ?? 0);
+  const maxSelect = selectableInstanceIds
+    ? Math.min(options.maxSelect ?? selectableCount, selectableCount)
+    : (options.maxSelect ?? (hasExplicitDestination ? candidates.length : 0));
   if (!hasExplicitDestination && (options.minSelect !== undefined || options.maxSelect !== undefined || options.selectedDeckPosition ||
-    options.unselectedDeckPosition || options.topOrderAllowed)) return { ok: false, state, reason: 'Scout resolution requires an explicit effect destination' };
-  if (!Number.isSafeInteger(minSelect) || !Number.isSafeInteger(maxSelect) || minSelect < 0 || maxSelect < minSelect || maxSelect > candidates.length) return { ok: false, state, reason: 'Invalid Scout selection limits' };
+    options.unselectedDeckPosition || options.topOrderAllowed || options.bottomOrderAllowed || options.selectableInstanceIds)) return { ok: false, state, reason: 'Scout resolution requires an explicit effect destination' };
+  if (!Number.isSafeInteger(minSelect) || !Number.isSafeInteger(maxSelect) || minSelect < 0 || maxSelect < minSelect || maxSelect > selectableCount) return { ok: false, state, reason: 'Invalid Scout selection limits' };
   if (options.selectedDeckPosition && destination !== 'deck') return { ok: false, state, reason: 'Deck position only applies when Scout cards return to Deck' };
   if (options.topOrderAllowed && (destination !== 'deck' || options.selectedDeckPosition !== 'top')) return { ok: false, state, reason: 'Chosen top order requires an explicit top-Deck destination' };
+  if (options.bottomOrderAllowed && options.unselectedDeckPosition !== 'bottom' && !(destination === 'deck' && options.selectedDeckPosition === 'bottom')) {
+    return { ok: false, state, reason: 'Chosen bottom order requires an explicit bottom-Deck destination' };
+  }
   const pending = makePendingChoice(state, {
     kind: 'SCOUT', deckOwnerId, actorId: viewerId, authorizedViewerId: viewerId,
-    candidateInstanceIds: candidates, minSelect, maxSelect,
+    candidateInstanceIds: candidates,
+    ...(selectableInstanceIds !== undefined ? { selectableInstanceIds } : {}),
+    minSelect, maxSelect,
     destination: options.destination ?? 'deck',
     selectedDeckPosition: options.selectedDeckPosition,
     unselectedDeckPosition: options.unselectedDeckPosition ?? 'shuffle',
-    topOrderAllowed: options.topOrderAllowed
+    topOrderAllowed: options.topOrderAllowed,
+    ...(options.bottomOrderAllowed ? { bottomOrderAllowed: true } : {})
   });
   const events: GameEvent[] = [{ type: 'DECK_SCOUTED', deckOwnerId, viewerId, cardInstanceIds: candidates, eventId: eventId(state, `scout:${deckOwnerId}:${viewerId}`) }];
   const transaction = runGameTransaction(state, draft => ({

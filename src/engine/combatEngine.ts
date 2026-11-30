@@ -12,7 +12,8 @@ export interface CombatResult {
 export function resolveAvatarCombat(
   attacker: CardInstance,
   defender: CardInstance,
-  attackPowerOverride?: number
+  attackPowerOverride?: number,
+  turnNumber?: number
 ): CombatResult {
   const attackerPower = attackPowerOverride ?? calculateNetPower(attacker);
   const defenderPower = calculateNetPower(defender);
@@ -33,8 +34,8 @@ export function resolveAvatarCombat(
 
   // Check Grit (ลูกฮึด) [RuleBook p.8]:
   // If POWER is equal, the one with ลูกฮึด wins. If both have ลูกฮึด, both destroyed.
-  const attackerHasGrit = avatarHasKeyword(attacker, 'ลูกฮึด');
-  const defenderHasGrit = avatarHasKeyword(defender, 'ลูกฮึด');
+  const attackerHasGrit = avatarHasKeyword(attacker, 'ลูกฮึด', turnNumber);
+  const defenderHasGrit = avatarHasKeyword(defender, 'ลูกฮึด', turnNumber);
 
   if (attackerPower === defenderPower) {
     if (attackerHasGrit && !defenderHasGrit) {

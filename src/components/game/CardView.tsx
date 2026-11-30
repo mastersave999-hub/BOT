@@ -12,8 +12,7 @@ interface CardProps {
   onClick?: () => void;
   onInspect?: () => void;
   className?: string;
-  animation?: { type: 'draw' | 'summon' | 'attack' | 'impact' | 'reveal' | 'destroy' | 'tap' | 'untap' | 'return'; token: number };
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'hand';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
 }
 
 /** Per-color frame accent (Rule Book card colors: แดง ฟ้า เขียว ม่วง ไร้สี). */
@@ -31,7 +30,6 @@ const BADGE_SIZE = {
   sm: 'h-4 w-4 text-[9px]',
   md: 'h-5 w-5 text-[10px]',
   lg: 'h-6 w-6 text-xs',
-  hand: 'h-5 w-5 text-[10px]',
 } as const;
 
 export const CardView: React.FC<CardProps> = ({
@@ -42,59 +40,15 @@ export const CardView: React.FC<CardProps> = ({
   onClick,
   onInspect,
   className = '',
-  animation,
   size = 'md'
 }) => {
   const { card, isFaceUp } = cardInstance;
-
-  // Long-press inspect: touch devices have no right-click, so holding a card
-  // for ~500ms opens the detail modal. A long-press suppresses the trailing
-  // tap so the card is not also selected/played.
-  const longPressTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const longPressFired = React.useRef(false);
-  const longPressStart = React.useRef({ x: 0, y: 0 });
-
-  const clearLongPress = () => {
-    if (longPressTimer.current) {
-      clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
-    }
-  };
-
-  const handleTouchStart = (event: React.TouchEvent) => {
-    if (!onInspect) return;
-    const touch = event.touches[0];
-    longPressFired.current = false;
-    longPressStart.current = { x: touch.clientX, y: touch.clientY };
-    clearLongPress();
-    longPressTimer.current = setTimeout(() => {
-      longPressTimer.current = null;
-      longPressFired.current = true;
-      onInspect();
-    }, 500);
-  };
-
-  const handleTouchMove = (event: React.TouchEvent) => {
-    const touch = event.touches[0];
-    if (!touch) return;
-    const { x, y } = longPressStart.current;
-    if (Math.hypot(touch.clientX - x, touch.clientY - y) > 10) clearLongPress();
-  };
-
-  const handleClick = () => {
-    if (longPressFired.current) {
-      longPressFired.current = false;
-      return;
-    }
-    onClick?.();
-  };
 
   const sizeClasses = {
     // xs scales with viewport height (dvh) so short preview panes and tall phones
     // both keep the whole playmat inside one screen.
     xs: 'w-[clamp(2.5rem,8dvh,3.25rem)] h-[clamp(3.25rem,11dvh,4.5rem)] text-[9px]',
     sm: 'w-16 h-24 text-[10px]',
-    hand: 'w-[4.5rem] h-[6.75rem] text-[11px] sm:w-20 sm:h-[7.5rem] sm:text-xs',
     md: 'w-24 h-36 text-xs',
     lg: 'w-32 h-48 text-sm'
   }[size];
@@ -102,18 +56,12 @@ export const CardView: React.FC<CardProps> = ({
   if (!isFaceUp) {
     return (
       <div
-        onClick={handleClick}
+        onClick={onClick}
         onContextMenu={(e) => {
           e.preventDefault();
           onInspect?.();
         }}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={clearLongPress}
-        onTouchCancel={clearLongPress}
-        data-card-animation={animation?.type}
-        style={{ animationDelay: animation ? `${animation.token % 2}ms` : undefined }}
-        className={`group relative ${sizeClasses} rounded-lg transition-transform duration-200 hover:scale-105 hover:-translate-y-0.5 cursor-pointer ${animation ? `card-motion-${animation.type}` : ''} ${
+        className={`group relative ${sizeClasses} rounded-lg transition-transform duration-200 hover:scale-105 hover:-translate-y-0.5 cursor-pointer ${
           isRested ? 'rotate-90 origin-center my-2' : ''
         } ${className}`}
       >
@@ -131,18 +79,12 @@ export const CardView: React.FC<CardProps> = ({
 
   return (
     <div
-      onClick={handleClick}
+      onClick={onClick}
       onContextMenu={(e) => {
         e.preventDefault();
         onInspect?.();
       }}
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={clearLongPress}
-      onTouchCancel={clearLongPress}
-      data-card-animation={animation?.type}
-      style={{ animationDelay: animation ? `${animation.token % 2}ms` : undefined }}
-      className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 cursor-pointer ${animation ? `card-motion-${animation.type}` : ''} ${
+      className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 cursor-pointer ${
         isRested ? 'rotate-90 origin-center my-3' : ''
       } ${isSelected ? 'scale-[1.06] -translate-y-1' : ''} ${className}`}
       title={card.name}

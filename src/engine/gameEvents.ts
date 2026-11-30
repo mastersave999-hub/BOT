@@ -29,7 +29,8 @@ type GameEventPayload =
   | { type: 'CARD_DRAWN'; instanceId?: string; playerId: string; actorId: string }
   | { type: 'CARD_DISCARDED'; instanceId: string; playerId: string; actorId: string }
   | { type: 'DAMAGE_DEALT' | 'DAMAGE_TAKEN'; amount: number; sourceId?: string; targetPlayerId: string; actorId: string }
-  | { type: 'AVATAR_DESTROYED' | 'CARD_LEFT_FIELD'; instanceId: string; ownerId: string; controllerId: string; actorId: string }
+  | { type: 'AVATAR_DESTROYED'; instanceId: string; ownerId: string; controllerId: string; actorId: string; wasAbilitiesBlanked?: boolean }
+  | { type: 'CARD_LEFT_FIELD'; instanceId: string; ownerId: string; controllerId: string; actorId: string }
   | { type: 'PHASE_STARTED' | 'PHASE_ENDED'; phase: import('./types').Phase; playerId: string; turnNumber: number }
   | { type: 'TURN_STARTED' | 'TURN_ENDED'; playerId: string; turnNumber: number }
   | { type: 'DECK_SHUFFLED'; playerId: string; cardCount: number }
@@ -38,7 +39,7 @@ type GameEventPayload =
   | { type: 'DECK_SEARCHED'; deckOwnerId: string; actorId: string; destination: 'hand' | 'hell' | 'deck'; instanceId?: string; found?: boolean }
   | { type: 'DECK_SEARCH_VERIFIED'; deckOwnerId: string; searcherId: string; verifierId: string }
   | { type: 'PLAYER_DECKED_OUT'; playerId: string }
-  | { type: 'EFFECT_RESOLVED' | 'EFFECT_PREVENTED' | 'EFFECT_CANCELLED'; actorId: string; effectKind: 'schedule_avatar_destruction' | 'draw' | 'modify_power' | 'set_power' | 'change_symbol' | 'flip_life' | 'search_to_hand' | 'reset_power' | 'destroy_avatar' | 'bounce_avatar' | 'destroy_opponent_avatars' | 'recover_from_hell' | 'summon_from_hell' | 'change_avatar_control' | 'change_avatar_control_temporary' | 'cancel_chain_entry' | 'banish_avatar' | 'destroy_construct' | 'bounce_construct' | 'banish_construct' | 'return_to_deck' | 'sacrifice_avatar' | 'scout_cards' | 'mill' | 'cancel_pending_magic' | 'grant_keyword' | 'relocate_avatar_to_magic_zone' | 'schedule_delayed_summon' | 'swap_cost_and_power' | 'destroy_magic_or_land_card' | 'bounce_avatar_from_magic_zone' | 'suppress_ready_after_attack' | 'search_deck_or_hell_to_hand' }
+  | { type: 'EFFECT_RESOLVED' | 'EFFECT_PREVENTED' | 'EFFECT_CANCELLED'; actorId: string; effectKind: 'schedule_avatar_destruction' | 'draw' | 'modify_power' | 'set_power' | 'change_symbol' | 'flip_life' | 'search_to_hand' | 'reset_power' | 'destroy_avatar' | 'bounce_avatar' | 'destroy_opponent_avatars' | 'recover_from_hell' | 'summon_from_hell' | 'change_avatar_control' | 'change_avatar_control_temporary' | 'cancel_chain_entry' | 'banish_avatar' | 'destroy_construct' | 'bounce_construct' | 'banish_construct' | 'return_to_deck' | 'sacrifice_avatar' | 'scout_cards' | 'mill' | 'cancel_pending_magic' | 'grant_keyword' | 'relocate_avatar_to_magic_zone' | 'schedule_delayed_summon' | 'swap_cost_and_power' | 'destroy_magic_or_land_card' | 'bounce_avatar_from_magic_zone' | 'suppress_ready_after_attack' | 'search_deck_or_hell_to_hand' | 'reset_both_hands_and_draw' | 'blank_avatar_abilities' | 'hospital_recover_from_hell' | 'survival_book_summon' | 'apply_alien_restriction_emblem' | 'bt09_020_hand_summon' | 'gal_capture_opponent_avatar' | 'summon_servant_from_magic_zone' | 'bt06_014_last_words_send_servant' | 'kd01_015_choice' | 'kd04_020_battle_mod_recover' | 'bt09_061_watch_battle_win' }
   | { type: 'ACTION_CANCELLED'; actorId: string; targetInstanceId: string; targetKind: 'MAGIC_PLAY' | 'ABILITY' | 'CHAIN_ENTRY'; eventId: string }
   | { type: 'PREVENTION_APPLIED'; shieldId: string; kind: 'DAMAGE' | 'DESTRUCTION' | 'TARGETING'; actorId: string; targetId: string; targetPlayerId: string; preventedAmount: number; eventId: string };
 

@@ -121,8 +121,10 @@ export function executeDrawPhase(inputState: GameState): GameState {
       players: { ...nextState.players, [currentTurnPlayerId]: {
         ...updatedPlayer,
         avatarZone: updatedPlayer.avatarZone.map(avatar =>
-          // "น้ำซุปชาบู" (CC01-048): a suppressed Avatar does not wake "ทุกกรณี".
-          avatar.readySuppressTurn === nextState.turnNumber ? avatar : { ...avatar, isRested: false }),
+          // "น้ำซุปชาบู" (CC01-048 / KD03-018): a suppressed Avatar does not wake "ทุกกรณี".
+          avatar.readySuppressTurn !== undefined && avatar.readySuppressTurn >= nextState.turnNumber
+            ? avatar
+            : { ...avatar, isRested: false }),
         pendingLifeEffects: []
       } },
       eventLog: [
@@ -209,6 +211,29 @@ export function finishEndPhaseTurn(state: GameState): GameState {
     prepared = moved.state;
     if (prepared.pendingExitPrevention) return prepared;
   }
+  // "จอย มนุษย์ดาว R18" (BT06-016): Servants summoned from Magic Zone return
+  // to their controller's Magic Zone during the End Phase of that turn.
+  const dueMagicReturns = (prepared.pendingMagicZoneReturns ?? []).filter(entry =>
+    entry.playerId === activePlayerId && entry.turnNumber === state.turnNumber);
+  for (const entry of dueMagicReturns) {
+    const onAvatarZone = prepared.players[entry.playerId]?.avatarZone.some(avatar => avatar.instanceId === entry.instanceId);
+    if (!onAvatarZone) continue;
+    const moved = moveCardBetweenZones(prepared, {
+      instanceId: entry.instanceId,
+      actorId: activePlayerId,
+      destination: 'magicZone',
+      destinationPlayerId: entry.playerId,
+      effectMove: true
+    });
+    if (moved.ok) {
+      prepared = moved.state;
+    }
+  }
+  prepared = {
+    ...prepared,
+    pendingMagicZoneReturns: (prepared.pendingMagicZoneReturns ?? []).filter(entry =>
+      !(entry.playerId === activePlayerId && entry.turnNumber === state.turnNumber))
+  };
   const transaction = runGameTransaction(prepared, draft => {
     let nextState = clearEndOfTurnModifiers(draft);
     for (const playerId of state.playerOrder) {
@@ -219,25 +244,45 @@ export function finishEndPhaseTurn(state: GameState): GameState {
           const wakeModifier = avatar.controllerId === activePlayerId &&
             avatar.attachedInstances.some(attached => attached.card.type === 'Magic' && attached.card.subtype === 'Modification' &&
               attached.card.mainEffect.trim() === 'Avatar ที่สวมใส่การ์ดใบนี้จะกลับมาเป็นสภาพตื่น ตอน End Phase');
-          // "น้ำซุปชาบู" (CC01-048): the post-attack suppression blocks every wake,
+          // "น้ำซุปชาบู" (CC01-048 / KD03-018): the post-attack suppression blocks every wake,
           // including the End Phase wake modifier, until the suppression expires.
-          const suppressed = avatar.readySuppressTurn === state.turnNumber;
-          const expiredSuppress = avatar.readySuppressTurn !== undefined && avatar.readySuppressTurn < state.turnNumber;
-          if (wakeModifier && !suppressed) return { ...avatar, isRested: false };
-          return expiredSuppress ? { ...avatar, readySuppressTurn: undefined } : avatar;
+          const suppressed = avatar.readySuppressTurn !== undefined && avatar.readySuppressTurn >= state.turnNumber;
+          const expiredSuppress = avatar.readySuppressTurn !== undefined && avatar.readySuppressTurn <= state.turnNumber;
+          const nextBlanked = avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber <= state.turnNumber
+            ? undefined
+            : avatar.abilitiesBlankedUntilTurnNumber;
+          if (wakeModifier && !suppressed) {
+            return {
+              ...avatar,
+              isRested: false,
+              abilitiesBlankedUntilTurnNumber: nextBlanked,
+              ...(expiredSuppress ? { readySuppressTurn: undefined } : {})
+            };
+          }
+          return {
+            ...avatar,
+            abilitiesBlankedUntilTurnNumber: nextBlanked,
+            ...(expiredSuppress ? { readySuppressTurn: undefined } : {})
+          };
         })
       } } };
     }
     // Expire one-shot keyword grants whose printed duration ("จนจบเทิร์นถัดไป
-    // ของฝ่ายตรงข้าม") ended with this turn.
+    // ของฝ่ายตรงข้าม") ended with this turn, plus turn-scoped "โรงบาล" locks.
     nextState = {
       ...nextState,
-      players: Object.fromEntries(Object.entries(nextState.players).map(([pid, player]) => [pid, {
-        ...player,
-        avatarZone: player.avatarZone.map(avatar => avatar.keywordGrants?.some(grant => grant.expiresAtTurnNumber !== undefined && grant.expiresAtTurnNumber <= state.turnNumber)
-          ? { ...avatar, keywordGrants: avatar.keywordGrants.filter(grant => grant.expiresAtTurnNumber === undefined || grant.expiresAtTurnNumber > state.turnNumber) }
-          : avatar)
-      }]))
+      players: Object.fromEntries(Object.entries(nextState.players).map(([pid, player]) => {
+        const remainingHospital = player.hospitalRestrictedCardNamesThisTurn
+          ? Object.fromEntries(Object.entries(player.hospitalRestrictedCardNamesThisTurn).filter(([, turn]) => turn > state.turnNumber))
+          : undefined;
+        return [pid, {
+          ...player,
+          hospitalRestrictedCardNamesThisTurn: remainingHospital && Object.keys(remainingHospital).length > 0 ? remainingHospital : undefined,
+          avatarZone: player.avatarZone.map(avatar => avatar.keywordGrants?.some(grant => grant.expiresAtTurnNumber !== undefined && grant.expiresAtTurnNumber <= state.turnNumber)
+            ? { ...avatar, keywordGrants: avatar.keywordGrants.filter(grant => grant.expiresAtTurnNumber === undefined || grant.expiresAtTurnNumber > state.turnNumber) }
+            : avatar)
+        }];
+      }))
     };
     // "ยานรายการ เถียงทันหน่วง" (BT07-072) continuous End Phase draw: while the
     // controller has "พี่หน่วง" on their Avatar Zone and an opponent Avatar in
