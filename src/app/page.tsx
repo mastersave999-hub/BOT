@@ -10,6 +10,7 @@ import { MatchmakingLobby } from '../components/lobby/MatchmakingLobby';
 import { RulebookModal } from '../components/game/RulebookModal';
 import { AuthModal } from '../components/auth/AuthModal';
 import { ProfileMenu } from '../components/auth/ProfileMenu';
+import { FriendsScreen, FRIENDS_KEY } from '../components/friends/FriendsScreen';
 import { GameState, Card, PlayerState } from '../engine/types';
 import {
   parseRoomCodeFromSearch,
@@ -28,11 +29,12 @@ import {
   getCurrentUser, saveDeckForUser, deleteDeckForUser,
   type SavedDeck, type UserAccount
 } from '../engine/authService';
+import { dismissRoomInvite, fetchFriends, fetchRoomInvites, type FriendsSnapshot, type RoomInvite } from '../engine/friendsService';
 import { rollOpeningOrder } from '../engine/opening';
 import sampleCardsData from '../engine/sampleCards.json';
 import starterDeckData from '../engine/starterDeck.json';
 import packageJson from '../../package.json';
-import { Swords, Users, Library, Globe, User, Plus, Flame, Play, BookOpen, BookMarked } from 'lucide-react';
+import { Swords, Users, Library, Globe, User, Plus, Flame, Play, BookOpen, BookMarked, UserPlus, Bell, X } from 'lucide-react';
 import { PwaInstallButton } from '../components/PwaInstallButton';
 import { CARD_BACK_SRC, OrnamentDivider } from '../components/game/botTheme';
 import { LobbyMusicToggle } from '../components/lobby/LobbyMusicToggle';
@@ -122,7 +124,7 @@ function ClerkHomeShell() {
 }
 
 function HomeShell({ clerk }: { clerk: ClerkAuth }) {
-  const [currentView, setCurrentView] = useState<'HOME' | 'DECK_BUILDER' | 'LIBRARY' | 'LOBBY' | 'GAME'>('HOME');
+  const [currentView, setCurrentView] = useState<'HOME' | 'DECK_BUILDER' | 'LIBRARY' | 'FRIENDS' | 'LOBBY' | 'GAME'>('HOME');
   const [gameMode, setGameMode] = useState<'DUEL' | 'AD_MUA'>('DUEL');
   const [initialGameState, setInitialGameState] = useState<GameState | null>(null);
   const [onlineSession, setOnlineSession] = useState<MatchSession | null>(null);
@@ -137,6 +139,17 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     isClerkLoaded && isSignedIn ? 'current-user' : null,
     getCurrentUser,
   );
+  const { data: friendsSnapshot } = useSWR<FriendsSnapshot, Error>(
+    user && currentView !== 'GAME' ? FRIENDS_KEY : null,
+    fetchFriends,
+    { refreshInterval: 20000, keepPreviousData: true },
+  );
+  const { data: roomInvites = [], mutate: mutateRoomInvites } = useSWR<RoomInvite[]>(
+    user && currentView !== 'GAME' ? 'room-invites' : null,
+    fetchRoomInvites,
+    { refreshInterval: 10000, keepPreviousData: true },
+  );
+  const pendingFriendRequestsCount = friendsSnapshot?.incoming.length ?? 0;
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [accountMessage, setAccountMessage] = useState<string | null>(null);
   const loadedDeckUserId = useRef<string | null>(null);
@@ -397,6 +410,15 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     );
   }
 
+  if (currentView === 'FRIENDS') {
+    return (
+      <FriendsScreen
+        user={user}
+        onBack={() => setCurrentView('HOME')}
+      />
+    );
+  }
+
   if (currentView === 'LOBBY') {
     const { main, life } = resolveDecks(customMainDeck, customLifeDeck);
     return (
@@ -411,6 +433,8 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
         deckOptions={deckSlots}
         onSelectDeck={handleLoadSavedDeck}
         initialRoomCode={inviteRoomCode}
+        user={user}
+        onOpenFriends={() => setCurrentView('FRIENDS')}
         buildState={buildOnlineState}
         onMatchReady={(session) => {
           setInviteRoomCode('');
@@ -460,6 +484,19 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
           RULE BOOK VER. 3.2
         </span>
         <div className="flex items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setCurrentView('FRIENDS')}
+            className="relative flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-slate-950/75 px-2.5 py-1.5 text-xs font-bold text-amber-300 shadow transition hover:border-amber-400 hover:bg-slate-900"
+          >
+            <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>เพื่อน</span>
+            {pendingFriendRequestsCount > 0 && (
+              <span className="rounded-full bg-red-600 px-1.5 py-px text-[10px] font-black leading-none text-white">
+                {pendingFriendRequestsCount}
+              </span>
+            )}
+          </button>
           <LobbyMusicToggle />
           <PwaInstallButton />
           {user ? (
@@ -568,6 +605,46 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
             เข้าดวลทันที (Quick Match)
           </button>
 
+          {user && roomInvites.length > 0 && (
+            <div aria-label="คำเชิญเข้าห้องจากเพื่อน" className="space-y-1.5 text-left">
+              {roomInvites.map((invite) => (
+                <div
+                  key={invite.id}
+                  className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-950/40 px-3 py-2 text-xs shadow"
+                >
+                  <Bell className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-bold text-amber-200">
+                      {invite.fromName} ชวนเข้าห้อง {invite.roomCode}
+                    </p>
+                    <p className="text-[10px] text-amber-300/80">
+                      โหมด {invite.mode === 'AD_MUA' ? 'อัดมั่ว (3-4 คน)' : 'Duel (2 คน)'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void dismissRoomInvite(invite.id).then(() => mutateRoomInvites());
+                      setInviteRoomCode(invite.roomCode);
+                      setCurrentView('LOBBY');
+                    }}
+                    className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-slate-950 transition hover:bg-amber-400"
+                  >
+                    เข้าร่วม
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="ปัดคำเชิญทิ้ง"
+                    onClick={() => void dismissRoomInvite(invite.id).then(() => mutateRoomInvites())}
+                    className="shrink-0 rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => setCurrentView('LOBBY')}
@@ -613,6 +690,18 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
             >
               <BookOpen className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
               คู่มือกติกา v3.2
+            </button>
+            <button
+              onClick={() => setCurrentView('FRIENDS')}
+              className="col-span-2 flex items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-amber-200 shadow transition hover:border-amber-400/70 hover:bg-slate-900"
+            >
+              <UserPlus className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <span>เพื่อน (แอดเพื่อน / คำขอ / เชิญเข้าห้อง)</span>
+              {pendingFriendRequestsCount > 0 && (
+                <span className="rounded-full bg-red-600 px-1.5 py-px text-[10px] font-black text-white">
+                  {pendingFriendRequestsCount}
+                </span>
+              )}
             </button>
           </div>
         </div>

@@ -279,6 +279,8 @@ interface LifeCardTileProps {
   orientation: 'col' | 'row';
   /** Total tiles in the fan — compresses the sideways overlap so the fan never spills out of its fixed-width zone. */
   count?: number;
+  /** While an opponent attack is declared, tapping any LIFE tile bubbles to handleAttackLifeZone even if face-up (สถานะสาหัส). */
+  allowAttackBubble?: boolean;
   onInspect: () => void;
 }
 
@@ -299,7 +301,7 @@ const DeckPile: React.FC<{ count: number; mini?: boolean }> = ({ count, mini = f
   </span>
 );
 
-const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, count, onInspect }) => {
+const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, count, allowAttackBubble = false, onInspect }) => {
   // Face-down cards fan like a deck pile (only an edge strip shows); a revealed
   // card pops out of the fan so its art stays fully readable.
   const overlapped = index > 0 && !card.isFaceUp;
@@ -317,7 +319,7 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
       type="button"
       aria-label={card.isFaceUp ? `Revealed LIFE card: ${card.card.name}. Inspect card` : `Face-down LIFE card ${index + 1}`}
       onClick={event => {
-        if (!card.isFaceUp) return; // bubbles to the LIFE zone (declare attack)
+        if (!card.isFaceUp || allowAttackBubble) return; // bubbles to the LIFE zone (declare attack)
         event.stopPropagation();
         onInspect();
       }}
@@ -650,11 +652,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // Standardized attack flow: a tapped สามัคคี/แทงหลัง helper is only selected;
   // the confirm-bar button performs the engine payment (payCombatKeyword).
   const [pendingHelperInstanceId, setPendingHelperInstanceId] = useState<string | null>(null);
+  // Authoritative pending attack declaration from GameState (never lost on SYNC or Reaction Window).
+  const pendingAttackId =
+    activePlayerId === meId && !gameState.reactionWindow && gameState.battleContext?.targetType === 'PENDING'
+      ? gameState.battleContext.attackerInstanceId
+      : null;
   // Standardized flow: opponent zones light up as aimable targets only once the
-  // attack has been declared through the ประกาศโจมตี button (or an ability is
-  // waiting for its target).
-  const isAttackDeclared = !!attackCommittedId && selectedAttackerId === attackCommittedId &&
-    gameState.battleContext?.attackerInstanceId === attackCommittedId;
+  // attack has been declared through the ประกาศโจมตี button (when PENDING).
+  const isAttackDeclared = !!pendingAttackId || (!!attackCommittedId && selectedAttackerId === attackCommittedId &&
+    gameState.battleContext?.attackerInstanceId === attackCommittedId);
   // PR3 mobile strip: seat-ordered opponents (eliminated players included) rendered
   // as summary pods on compact phones once the match has 2+ opponents.
   const stripPlayerIds = useMemo(() => getStripPlayerIds(gameState, meId), [gameState, meId]);
@@ -696,8 +702,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [isPaused, setIsPaused] = useState(false);
 
   useEffect(() => {
+    if (pendingAttackId) {
+      if (selectedAttackerId !== pendingAttackId) setSelectedAttackerId(pendingAttackId);
+      if (attackCommittedId !== pendingAttackId) setAttackCommittedId(pendingAttackId);
+      return;
+    }
     setAttackCommittedId(current => (current !== null && current !== selectedAttackerId ? null : current));
-  }, [selectedAttackerId]);
+  }, [pendingAttackId, selectedAttackerId, attackCommittedId]);
 
   // The tapped helper only matters while the declared attacker stays selected;
   // any change to the attacker selection or its commitment clears it.
@@ -959,6 +970,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       if (msg.type !== 'SYNC') return;
       if (isHost && gameState.reactionWindow) return;
       if (!isGameStateValidForSync(msg.state) || (isHost && (!senderPlayerId || !isLegalGameStateSync(gameState, msg.state, senderPlayerId)))) return;
+      if (!isHost && !msg.state.reactionWindow && !gameState.reactionWindow &&
+        !msg.state.pendingDeckChoice && !msg.state.pendingHellChoice &&
+        !msg.state.pendingEndPhaseDiscardPlayerId && !msg.state.pendingExitPrevention && !msg.state.pendingManualOverride &&
+        msg.state.turnNumber === gameState.turnNumber &&
+        msg.state.currentTurnPlayerIndex === gameState.currentTurnPlayerIndex &&
+        msg.state.playerOrder[msg.state.currentTurnPlayerIndex] === meId &&
+        ((msg.state.gameEvents?.length ?? 0) < (gameState.gameEvents?.length ?? 0) ||
+          msg.state.eventLog.length < gameState.eventLog.length)) {
+        // Ignore stale host echo of an earlier move from the same turn when the guest has already progressed locally.
+        return;
+      }
       if (isHost && msg.state.reactionWindow) {
         const incomingWindow = msg.state.reactionWindow;
         const activePlayerBeforeSync = gameState.playerOrder[gameState.currentTurnPlayerIndex];
@@ -994,9 +1016,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return preserveOwnLifeCardIdentities(authoritativeView, current, meId);
       });
       setWinnerName(msg.winner);
-      setSelectedAttackerId(null);
-      setAttackCommittedId(null);
-      setPendingHelperInstanceId(null);
+      const incomingTurnPlayerId = msg.state.playerOrder[msg.state.currentTurnPlayerIndex];
+      const incomingPendingAttackerId =
+        !msg.state.reactionWindow &&
+        incomingTurnPlayerId === meId &&
+        msg.state.battleContext?.targetType === 'PENDING'
+          ? msg.state.battleContext.attackerInstanceId
+          : null;
+      setSelectedAttackerId(incomingPendingAttackerId);
+      setAttackCommittedId(incomingPendingAttackerId);
+      if (!incomingPendingAttackerId) setPendingHelperInstanceId(null);
       setPendingAbility(null);
       setPendingCost(null);
       setManualResolution(null);
@@ -1762,9 +1791,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         const parsed = parseCardAbility(attacker.card);
         if (parsed.hasOnAttack) {
           const ability = executeCardAbility(nextState, action.actorId, attacker, 'ON_ATTACK');
-          nextState = appendLogs(ability.state, ability.logs, 'ABILITY');
+          nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
         }
-        setSelectedAttackerId(attacker.instanceId);
+        if (action.actorId === meId) {
+          setSelectedAttackerId(attacker.instanceId);
+          setAttackCommittedId(attacker.instanceId);
+        }
         setGameState(nextState);
         showNotification(`เลือก "${attacker.card.name}" โจมตี! คลิกเป้าหมายฝ่ายตรงข้ามหรือ LIFE`);
       } else {
@@ -2810,9 +2842,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     // declares an attack or mutates the game state; the ประกาศโจมตี button and the
     // confirm-bar helper button are the only mutating controls.
     if (isMyAvatar) {
+      const declaredAttackerId = pendingAttackId ?? (attackCommittedId && selectedAttackerId === attackCommittedId ? attackCommittedId : null);
       // While a declared attacker is selected, tapping another own Avatar only
       // nominates it as a สามัคคี/แทงหลัง helper; the confirm-bar button pays it.
-      if (attackCommittedId && selectedAttackerId === attackCommittedId && selectedAttackerId !== avatar.instanceId) {
+      if (declaredAttackerId && declaredAttackerId !== avatar.instanceId) {
         if (!avatar.isRested && (avatarHasKeyword(avatar, 'สามัคคี') || avatarHasKeyword(avatar, 'แทงหลัง'))) {
           const keyword = avatarHasKeyword(avatar, 'สามัคคี') ? 'สามัคคี' : 'แทงหลัง';
           setPendingHelperInstanceId(current => (current === avatar.instanceId ? null : avatar.instanceId));
@@ -2825,12 +2858,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
       // Phase 6 two-step attack: the first tap only selects the attacker; the
       // declaration itself is dispatched from the confirmation bar button.
-      if (selectedAttackerId === avatar.instanceId && !attackCommittedId) {
+      if (selectedAttackerId === avatar.instanceId && !declaredAttackerId) {
         setSelectedAttackerId(null);
         setAttackCommittedId(null);
         return;
       }
-      if (attackCommittedId && selectedAttackerId === attackCommittedId) {
+      if (declaredAttackerId === avatar.instanceId) {
         // Re-tapping the declared attacker keeps the declaration; inspect only.
         setInspectedCard(avatar);
         return;
@@ -2850,13 +2883,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
     // 4. Battle Phase: Click Opponent Avatar as target — only a declared attacker
     // (committed through the ประกาศโจมตี button) may aim; anything else inspects.
-    if (!selectedAttackerId || attackCommittedId !== selectedAttackerId ||
-      !gameState.battleContext || gameState.battleContext.attackerInstanceId !== selectedAttackerId) {
+    const activeAttackerId = pendingAttackId ?? (
+      selectedAttackerId && attackCommittedId === selectedAttackerId &&
+      gameState.battleContext?.attackerInstanceId === selectedAttackerId
+        ? selectedAttackerId
+        : null
+    );
+    if (!activeAttackerId || !gameState.battleContext || gameState.battleContext.attackerInstanceId !== activeAttackerId) {
       setInspectedCard(avatar);
       return;
     }
 
-    const attacker = me.avatarZone.find(c => c.instanceId === selectedAttackerId);
+    const attacker = me.avatarZone.find(c => c.instanceId === activeAttackerId);
     if (!attacker) return;
 
     // Engine-enforced target legality (โล่มนุษย์ Human Shield included) — the UI
@@ -2909,15 +2947,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // through the ประกาศโจมตี button; this confirms the LIFE target and resolves.
   const handleAttackLifeZone = (targetPlayerId: string = opponentId) => {
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention) || gameState.reactionWindow || gameState.currentPhase !== 'BATTLE' || !isMyTurn || winnerName) return;
-    if (!selectedAttackerId) {
-      showNotification('กรุณาเลือก Avatar ของคุณที่จะโจมตีก่อน');
+    const activeAttackerId = pendingAttackId ?? (
+      selectedAttackerId && attackCommittedId === selectedAttackerId &&
+      gameState.battleContext?.attackerInstanceId === selectedAttackerId &&
+      gameState.battleContext?.targetType === 'PENDING'
+        ? selectedAttackerId
+        : null
+    );
+    if (!activeAttackerId) {
+      showNotification(selectedAttackerId
+        ? 'กดปุ่ม "ประกาศโจมตี" เพื่อประกาศการโจมตีก่อนเลือกเป้าหมาย'
+        : 'กรุณาเลือก Avatar ของคุณที่จะโจมตีก่อน');
       return;
     }
 
-    const attacker = me.avatarZone.find(c => c.instanceId === selectedAttackerId);
+    const attacker = me.avatarZone.find(c => c.instanceId === activeAttackerId);
     if (!attacker) return;
 
-    if (attackCommittedId !== selectedAttackerId || !gameState.battleContext ||
+    if (!gameState.battleContext ||
       gameState.battleContext.attackerInstanceId !== attacker.instanceId ||
       gameState.battleContext.targetType !== 'PENDING') {
       showNotification('กดปุ่ม "ประกาศโจมตี" เพื่อประกาศการโจมตีก่อนเลือกเป้าหมาย');
@@ -2972,7 +3019,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // aim precisely (Avatar or LIFE) before confirming.
   const handleOpponentPodTap = (pod: OpponentPodModel) => {
     if (pod.isEliminated) return;
-    if (attackCommittedId && selectedAttackerId === attackCommittedId && gameState.battleContext?.attackerInstanceId === attackCommittedId) {
+    if (isAttackDeclared) {
       setSelectedTargetPlayerId(pod.playerId);
       setFocusedOpponentId(pod.playerId);
       showNotification(`เลือก "${pod.name}" เป็นเป้าโจมตี — แตะ Avatar หรือ LIFE เพื่อยืนยัน`);
@@ -3137,6 +3184,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     index={idx}
                     count={boardPlayer.lifeDeck.length}
                     orientation="row"
+                    allowAttackBubble={isAttackDeclared}
                     onInspect={() => setInspectedCard(lifeCard)}
                   />
                 ))}
@@ -3304,6 +3352,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   index={idx}
                   count={boardPlayer.lifeDeck.length}
                   orientation="row"
+                  allowAttackBubble={isAttackDeclared}
                   onInspect={() => setInspectedCard(lifeCard)}
                 />
               ))}
@@ -3849,12 +3898,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               it is the only control that declares an attack. After declaration the
               bar switches to target selection (plus the สามัคคี/แทงหลัง helper
               payment button); the declaration itself can no longer be cancelled. */}
-          {selectedAttackerId && gameState.currentPhase === 'BATTLE' && isMyTurn &&
+          {(pendingAttackId || selectedAttackerId) && gameState.currentPhase === 'BATTLE' && isMyTurn &&
             !gameState.reactionWindow && !gameState.pendingEndPhaseDiscardPlayerId && !winnerName && (() => {
-            const attackAvatar = me.avatarZone.find(card => card.instanceId === selectedAttackerId);
+            const effectiveAttackerId = pendingAttackId ?? selectedAttackerId!;
+            const attackAvatar = me.avatarZone.find(card => card.instanceId === effectiveAttackerId);
             if (!attackAvatar) return null;
-            const isDeclared = attackCommittedId === selectedAttackerId &&
-              gameState.battleContext?.attackerInstanceId === selectedAttackerId;
+            const isDeclared = (pendingAttackId === effectiveAttackerId) ||
+              (attackCommittedId === effectiveAttackerId &&
+                gameState.battleContext?.attackerInstanceId === effectiveAttackerId);
             const legalAvatarActions = isDeclared
               ? []
               : deriveLegalAvatarActions(gameState, meId, attackAvatar);

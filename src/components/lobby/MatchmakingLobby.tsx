@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes, Link2, Library } from 'lucide-react';
+import { Copy, Check, ArrowRight, Play, ArrowLeft, Loader2, AlertTriangle, User, ShieldAlert, Shapes, Link2, Library, Users } from 'lucide-react';
 import type { GameState, RoomRuleMode } from '../../engine/types';
 import type { SavedDeck } from '../../engine/authTypes';
 import {
@@ -17,7 +17,9 @@ import {
   type RoomMode
 } from '../../engine/multiplayer';
 import { deckViolatesAutoStrict } from '../../engine/hybridMode';
+import { registerActiveRoom, unregisterActiveRoom } from '../../engine/friendsService';
 import { LobbyMusicToggle } from './LobbyMusicToggle';
+import { RoomInviteStrip } from './RoomInviteStrip';
 
 interface MatchmakingLobbyProps {
   onBack: () => void;
@@ -27,6 +29,8 @@ interface MatchmakingLobbyProps {
   deckOptions?: SavedDeck[];
   onSelectDeck?: (deck: SavedDeck) => void;
   initialRoomCode?: string;
+  user?: { id: string; username: string; avatarUrl: string | null } | null;
+  onOpenFriends?: () => void;
   buildState: (mode: RoomMode, setups: PlayerSetup[]) => GameState;
   onMatchReady: (session: MatchSession) => void;
 }
@@ -39,6 +43,8 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   deckOptions = [],
   onSelectDeck,
   initialRoomCode = '',
+  user = null,
+  onOpenFriends,
   buildState,
   onMatchReady
 }) => {
@@ -56,10 +62,20 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   const [capacity, setCapacity] = useState<number>(2);
   const controllerRef = useRef<RoomController | HostController | null>(null);
   const hostControllerRef = useRef<HostController | null>(null);
+  const hostedCodeRef = useRef<string | null>(null);
 
   useEffect(() => {
-    return () => controllerRef.current?.cancel();
-  }, []);
+    setRoomCodeInput(initialRoomCode);
+  }, [initialRoomCode]);
+
+  useEffect(() => {
+    return () => {
+      if (hostedCodeRef.current && user) {
+        void unregisterActiveRoom(hostedCodeRef.current);
+      }
+      controllerRef.current?.cancel();
+    };
+  }, [user]);
 
   const localSetup = (): PlayerSetup => ({
     name: playerName.trim() || 'ผู้เล่น',
@@ -68,6 +84,10 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   });
 
   const resetRoom = () => {
+    if (hostedCodeRef.current && user) {
+      void unregisterActiveRoom(hostedCodeRef.current);
+      hostedCodeRef.current = null;
+    }
     controllerRef.current?.cancel();
     controllerRef.current = null;
     hostControllerRef.current = null;
@@ -96,14 +116,24 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
     setBusy('HOST');
     setStatus('กำลังสร้างห้อง...');
     const controller = hostRoom(mode, localSetup(), setups => buildState(mode, setups), {
-      onCode: setGeneratedRoomCode,
+      onCode: code => {
+        setGeneratedRoomCode(code);
+        hostedCodeRef.current = code;
+        if (user) void registerActiveRoom(code, mode);
+      },
       onPlayers: handleRoster,
       onStatus: setStatus,
       onError: message => {
         setError(message);
         resetRoom();
       },
-      onReady: onMatchReady
+      onReady: session => {
+        if (hostedCodeRef.current && user) {
+          void unregisterActiveRoom(hostedCodeRef.current);
+          hostedCodeRef.current = null;
+        }
+        onMatchReady(session);
+      }
     }, { ruleMode });
     controllerRef.current = controller;
     hostControllerRef.current = controller;
@@ -157,7 +187,22 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
           <ArrowLeft className="w-4 h-4" /> ย้อนกลับ
         </button>
         <h1 className="text-center text-base sm:text-lg font-bold text-amber-400">ระบบจับคู่ & เล่นกับเพื่อนออนไลน์</h1>
-        <LobbyMusicToggle compact />
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenFriends && (
+            <button
+              type="button"
+              onClick={() => {
+                resetRoom();
+                onOpenFriends();
+              }}
+              className="whitespace-nowrap px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <Users className="w-3.5 h-3.5" aria-hidden="true" />
+              เพื่อน
+            </button>
+          )}
+          <LobbyMusicToggle compact />
+        </div>
       </header>
 
       {/* Main Form Box */}
@@ -258,6 +303,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                 </p>
 
                 <RosterList names={roster} capacity={capacity} />
+                <RoomInviteStrip user={user} roomCode={generatedRoomCode} mode={hostMode} />
               </>
             ) : null}
 
