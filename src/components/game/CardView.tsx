@@ -12,6 +12,7 @@ interface CardProps {
   onClick?: () => void;
   onInspect?: () => void;
   className?: string;
+  animation?: { type: 'draw' | 'summon' | 'attack' | 'impact' | 'reveal' | 'destroy' | 'tap' | 'untap' | 'return'; token: number };
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'hand';
 }
 
@@ -41,6 +42,7 @@ export const CardView: React.FC<CardProps> = ({
   onClick,
   onInspect,
   className = '',
+  animation,
   size = 'md'
 }) => {
   const { card, isFaceUp } = cardInstance;
@@ -63,7 +65,9 @@ export const CardView: React.FC<CardProps> = ({
           e.preventDefault();
           onInspect?.();
         }}
-        className={`group relative ${sizeClasses} rounded-lg transition-transform duration-200 hover:scale-105 hover:-translate-y-0.5 cursor-pointer ${
+        data-card-animation={animation?.type}
+        style={{ animationDelay: animation ? `${animation.token % 2}ms` : undefined }}
+        className={`group relative ${sizeClasses} rounded-lg transition-transform duration-200 hover:scale-105 hover:-translate-y-0.5 cursor-pointer ${animation ? `card-motion-${animation.type}` : ''} ${
           isRested ? 'rotate-90 origin-center my-2' : ''
         } ${className}`}
       >
@@ -86,7 +90,9 @@ export const CardView: React.FC<CardProps> = ({
         e.preventDefault();
         onInspect?.();
       }}
-      className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 cursor-pointer ${
+      data-card-animation={animation?.type}
+      style={{ animationDelay: animation ? `${animation.token % 2}ms` : undefined }}
+      className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 cursor-pointer ${animation ? `card-motion-${animation.type}` : ''} ${
         isRested ? 'rotate-90 origin-center my-3' : ''
       } ${isSelected ? 'scale-[1.06] -translate-y-1' : ''} ${className}`}
       title={card.name}
