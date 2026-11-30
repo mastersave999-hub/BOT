@@ -1331,9 +1331,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   };
 
   // Always-available escape hatch: any card (AUTO included) can be resolved through
-  // the Phase 8 Universal Manual Effect Resolver if an edge case ever fails to trigger.
-  const canUseManualEscapeHatch = activeRuleMode === 'HYBRID' && isMyTurn && !winnerName &&
-    !gameState.reactionWindow && !gameState.pendingDeckChoice && !gameState.pendingHellChoice &&
+  // the Phase 8 Universal Manual Effect Resolver at any time — during an opponent's
+  // turn or with a reaction window open — because the engine still requires every
+  // other player's Confirm/Reject before a staged override applies.
+  const canUseManualEscapeHatch = activeRuleMode === 'HYBRID' && !winnerName &&
+    !gameState.pendingDeckChoice && !gameState.pendingHellChoice &&
     !gameState.pendingManualOverride && !gameState.pendingEndPhaseDiscardPlayerId &&
     !gameState.pendingExitPrevention && !gameState.pendingDeckSearchVerification;
 

@@ -152,10 +152,14 @@ describe('phase 5 hybrid manual override engine', () => {
     expect(rejected.state.eventLog.some(entry => entry.description.includes('ปฏิเสธ Manual Override'))).toBe(true);
   });
 
-  it('enforces turn ownership, revision checks, and rule bounds', () => {
+  it('allows any player to submit at any time, and still enforces revision and rule bounds', () => {
     const state = makeState();
     const avatar = state.players.p1.avatarZone[0];
-    expect(beginManualOverride(state, 'p2', { kind: 'ADJUST_POWER', instanceId: avatar.instanceId, delta: 1 }, undefined, 'cmd-x').ok).toBe(false);
+    // Anytime submission: the non-active player may stage an override too; the
+    // opponent Confirm/Reject approval remains the anti-cheat gate.
+    const offTurn = beginManualOverride(state, 'p2', { kind: 'ADJUST_POWER', instanceId: avatar.instanceId, delta: 1 }, undefined, 'cmd-offturn');
+    expect(offTurn.ok).toBe(true);
+    expect(offTurn.state.pendingManualOverride?.actorId).toBe('p2');
     expect(beginManualOverride(state, 'p1', { kind: 'ADJUST_POWER', instanceId: avatar.instanceId, delta: 0 }, undefined, 'cmd-y').ok).toBe(false);
     expect(beginManualOverride(state, 'p1', { kind: 'ADJUST_POWER', instanceId: 'missing', delta: 1 }, undefined, 'cmd-z').ok).toBe(false);
     expect(beginManualOverride(state, 'p1', { kind: 'DRAW_CARD', playerId: 'p2' }, undefined, 'cmd-w').ok).toBe(false);
