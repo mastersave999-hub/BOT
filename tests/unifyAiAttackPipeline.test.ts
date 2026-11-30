@@ -415,3 +415,30 @@ describe('Unify AI Attack Pipeline with Standardized Two-Step Flow', () => {
     expect(outcome.state.battleContext).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Ported from the unify-AI-attack-pipeline PR: the declaration gate is the
+// same engine gate the human UI goes through, and a refused declaration
+// must not mutate the state.
+// ---------------------------------------------------------------------------
+
+describe('AI declaration gate parity with the human UI', () => {
+  it('refuses an illegal declaration through the same engine gate as the human UI', () => {
+    const attacker = makeCard('p2-attacker', { type: 'Avatar', cost: 2, power: 5 });
+    const rested = makeCard('p2-rested', { type: 'Avatar', cost: 2, power: 5, isRested: true });
+    const state = makeDuelState({
+      players: {
+        p1: makePlayer('p1', 'Human', 0),
+        p2: makePlayer('p2', 'Bot', 1, { avatarZone: [attacker, rested] }),
+      },
+    });
+
+    expect(applyAiAttackDeclaration(state, 'p2', rested.instanceId).reason).toBe('Attack declaration is not legal');
+    expect(applyAiAttackDeclaration({ ...state, currentPhase: 'MAIN' }, 'p2', attacker.instanceId).reason).toBe(
+      'Attack declaration is not legal',
+    );
+    // Nothing was mutated by the refused declarations.
+    expect(state.battleContext).toBeUndefined();
+    expect(state.players.p2.avatarZone.find(card => card.instanceId === attacker.instanceId)?.isRested).toBe(false);
+  });
+});

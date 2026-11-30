@@ -13,7 +13,7 @@ interface CardProps {
   onInspect?: () => void;
   className?: string;
   animation?: { type: 'draw' | 'summon' | 'attack' | 'impact' | 'reveal' | 'destroy' | 'tap' | 'untap' | 'return'; token: number };
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'hand';
 }
 
 /** Per-color frame accent (Rule Book card colors: แดง ฟ้า เขียว ม่วง ไร้สี). */
@@ -31,6 +31,7 @@ const BADGE_SIZE = {
   sm: 'h-4 w-4 text-[9px]',
   md: 'h-5 w-5 text-[10px]',
   lg: 'h-6 w-6 text-xs',
+  hand: 'h-5 w-5 text-[10px]',
 } as const;
 
 export const CardView: React.FC<CardProps> = ({
@@ -51,6 +52,7 @@ export const CardView: React.FC<CardProps> = ({
     // both keep the whole playmat inside one screen.
     xs: 'w-[clamp(2.5rem,8dvh,3.25rem)] h-[clamp(3.25rem,11dvh,4.5rem)] text-[9px]',
     sm: 'w-16 h-24 text-[10px]',
+    hand: 'w-[4.5rem] h-[6.75rem] text-[11px] sm:w-20 sm:h-[7.5rem] sm:text-xs',
     md: 'w-24 h-36 text-xs',
     lg: 'w-32 h-48 text-sm'
   }[size];

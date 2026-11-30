@@ -4326,7 +4326,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     <CardView
                       cardInstance={handCard}
                       animation={cardAnimations[handCard.instanceId]}
-                      size={isCompactViewport ? 'xs' : 'sm'}
+                      size={isCompactViewport ? 'xs' : 'hand'}
                       isSelected={isSelected}
                       onClick={() => {
                         if (isMulliganPending) {
