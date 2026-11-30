@@ -1,17 +1,23 @@
 import { CardInstance } from './types';
 
+export function getEffectiveName(card: Pick<CardInstance, 'card' | 'nameOverride'>): string {
+  return card.nameOverride ?? card.card.name;
+}
+
 export function calculateSnapshotPower(avatar: CardInstance): number {
+  const basePower = avatar.card.power + (avatar.basePowerAdd ?? 0);
   const modifiers = avatar.layerModifiers
     .filter(modifier => modifier.layer === 1 || modifier.layer === 2)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  return Math.max(0, modifiers.reduce((power, modifier) => modifier.powerSet ?? power + modifier.powerMod, avatar.card.power));
+  return Math.max(0, modifiers.reduce((power, modifier) => modifier.powerSet ?? power + modifier.powerMod, basePower));
 }
 
 export function calculateEffectiveSymbol(avatar: CardInstance): string | null {
+  const baseSymbol = avatar.symbolOverride ?? avatar.card.symbol ?? null;
   const modifiers = [...avatar.layerModifiers]
     .filter(modifier => modifier.symbolMod !== undefined)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  const overridden = modifiers.reduce((symbol, modifier) => modifier.symbolMod ?? symbol, avatar.card.symbol ?? null);
+  const overridden = modifiers.reduce((symbol, modifier) => modifier.symbolMod ?? symbol, baseSymbol);
   // "ตั๊กแตนพันธ์ุ X" (BT03-032): "จะนับเป็น Avatar {symbol แมลง} ด้วย" adds an
   // additional Symbol instead of replacing the printed one.
   const additions = avatar.layerModifiers
@@ -30,8 +36,8 @@ export function calculateEffectiveCost(card: CardInstance): number {
 }
 
 export function calculateNetPower(avatar: CardInstance): number {
-  // Layer 0: Base printed Power
-  let currentPower = avatar.card.power;
+  // Layer 0: Base printed Power (plus any permanent base power boost like BT09-020)
+  let currentPower = avatar.card.power + (avatar.basePowerAdd ?? 0);
 
   // Layer 1: Direct stat modifications (self buffs, Modification Magic equip)
   const orderedModifiers = [...avatar.layerModifiers].sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));

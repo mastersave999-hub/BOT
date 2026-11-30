@@ -46,6 +46,9 @@ const INVITE_TTL_MS = 10 * 60 * 1000
 
 export async function GET() {
   try {
+    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
+      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
+    }
     const { userId } = await auth()
     if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
 
@@ -73,6 +76,9 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
+      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
+    }
     const { userId } = await auth()
     if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
 
@@ -116,6 +122,9 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
+    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
+      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
+    }
     const { userId } = await auth()
     if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
 

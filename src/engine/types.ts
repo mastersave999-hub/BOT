@@ -58,6 +58,8 @@ export interface ContinuousPowerEffect {
   perSymbolCountPower?: { symbol: string; amount: number };
   /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\"": aura only while that ally is present. */
   requiresAllyNamed?: string;
+  /** ต่อเนื่อง "เพิ่มขึ้นตามจำนวน Avatar \"X\" ในสนามฝ่ายเรา ใบละ N" (counts Avatar Zone + Magic Zone Avatars). */
+  perFieldAvatarNamedPower?: { nameIncludes: string; controller?: 'SOURCE_CONTROLLER' | 'OPPONENT' | 'ANY'; amount: number };
 }
 
 export interface PreventionShield {
@@ -119,6 +121,21 @@ export interface CardInstance {
   /** Turn whose End Phase clears the post-attack "จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี" suppression. */
   readySuppressTurn?: number;
   destroyAtEndPhase?: { playerId: string; turnNumber: number };
+  /** Effective name override while on field zones (e.g. "ข้ารับใช้ของ มนุษย์ดาว R18"); cleared on exit. */
+  nameOverride?: string;
+  /** Effective symbol override while on field zones (e.g. "เอเลี่ยน"); cleared on exit. */
+  symbolOverride?: string;
+  /** Additive permanent base POWER boost while on field zones (e.g. BT09-020 +3 per sacrifice). */
+  basePowerAdd?: number;
+  /** Turn number until which this Avatar's own printed abilities are blanked on field (KD03-017, BT09-062). */
+  abilitiesBlankedUntilTurn?: number;
+  /** Turn number until which granted abilities/keywords on this Avatar are also blanked (BT09-062). */
+  blankGrantedAbilitiesUntilTurn?: number;
+  /** Turn number when this card was placed in Magic Zone (CC02-042 next-turn activation gate). */
+  placedInMagicZoneTurn?: number;
+  /** Turn number & controller whose End Phase returns this Avatar from Avatar Zone to Magic Zone (BT06-016). */
+  returnToMagicZoneAtEndPhaseTurn?: number;
+  returnToMagicZoneControllerId?: string;
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
@@ -154,6 +171,10 @@ export interface ReactionTrigger {
   targetCardName?: string;
   sourceCardName?: string;
   sourceInstanceId?: string;
+  nextPhase?: Phase;
+  sourceCardType?: Card['type'];
+  sourceMagicSubtype?: MagicSubtype;
+  sourceZone?: 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone';
 }
 
 export type DeferredReactionAction =
@@ -268,6 +289,10 @@ export interface PlayerState {
   };
   usedMagicTypesThisTurn: Set<MagicSubtype>; // Max 1 per Magic Type per turn
   preventionShields?: PreventionShield[];
+  /** Permanent emblem from "ตัวอะไรสักอย่างที่เป็นมิตรและพูดมาก" (BT09-018) Last Words. */
+  bt09018EmblemActive?: boolean;
+  /** Exact card names forbidden to summon, activate/use abilities, or attack this turn (CC01-059 โรงบาล). */
+  blockedCardNamesThisTurn?: string[];
 }
 
 export interface PendingExitPrevention {
@@ -359,21 +384,26 @@ export interface PendingDeckChoice {
   actorId: string;
   authorizedViewerId: string;
   candidateInstanceIds: string[];
+  /** Subset of candidateInstanceIds eligible to be picked; when omitted all candidates are selectable. */
+  selectableInstanceIds?: string[];
   minSelect: number;
   maxSelect: number;
   destination: 'hand' | 'hell' | 'deck';
   selectedDeckPosition?: 'top' | 'bottom';
   unselectedDeckPosition?: 'top' | 'bottom' | 'shuffle';
   topOrderAllowed?: boolean;
+  /** Allows player to order remaining unselected cards placed on the bottom of the Deck (KD02-023). */
+  bottomOrderAllowed?: boolean;
   expectedRevision: number;
   commandId?: string;
 }
 
 export interface PendingHellChoice {
-  effectKind: 'recover_from_hell' | 'summon_from_hell';
+  effectKind: 'recover_from_hell' | 'summon_from_hell' | 'relocate_to_magic_zone' | 'discard_from_magic_zone';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
+  sourceZone?: 'hell' | 'magicZone';
   candidateInstanceIds: string[];
   minSelect: number;
   maxSelect: number;
@@ -383,7 +413,20 @@ export interface PendingHellChoice {
   magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
   symbol?: string;
   powerAtMost?: number;
-  destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone';
+  costAtMost?: number;
+  costAtLeast?: number;
+  gemAtLeast?: number;
+  excludeOnlyOne?: boolean;
+  relocateAsServant?: boolean;
+  blockCardNameOnResolve?: boolean;
+  followUpDeckSearch?: {
+    deckOwnerId: string;
+    cardType: 'Avatar' | 'Construct' | 'Magic';
+    costAtMost?: number;
+    excludeOnlyOne?: boolean;
+    destination: 'hand';
+  };
+  destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone' | 'magicZone' | 'owner_hell';
   rested?: boolean;
   expectedRevision: number;
   commandId?: string;
@@ -431,7 +474,14 @@ export interface GameState {
     snapshotPower: number;
     unityHelpers: string[];
     isDirectEggKick: boolean; // เตะไข่
+    /** Attacker instanceIds armed by "ทะลุบ้านทะลุโกศ" (BT09-061) to reveal top opponent LIFE on battle destruction. */
+    bt09061ArmedAvatars?: string[];
+    combatStepTriggersApplied?: boolean;
   };
+  /** Deferred summon-cost Scout triggers (e.g. BT05-019) queued until any Reaction Window / choice clears. */
+  pendingCostScouts?: Array<{ playerId: string; summonedAvatarId: string; sourcePrintId: string }>;
+  /** Deferred ReactionWindow pendingAction waiting behind an interactive Deck/Hell choice. */
+  pendingDeferredActionAfterChoice?: DeferredReactionAction;
   eventLog: Array<{
     timestamp: number;
     type: string;
