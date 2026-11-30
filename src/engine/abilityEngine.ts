@@ -444,7 +444,7 @@ export function executeCardAbility(
     parsed.destroysTarget || parsed.destroysAllOpponentAvatars || parsed.bouncesTarget ||
     parsed.summonsFromHell || parsed.recoversFromHell > 0 || parsed.flipLifeDown > 0 ||
     parsed.destroysMagicOrLandCard ||
-    (triggerType === 'MAGIC_CAST' && /ยกเลิกการใช้\s*Magic Card/.test(sourceCard.card.mainEffect || ''));
+    (triggerType === 'MAGIC_CAST' && /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/.test(sourceCard.card.mainEffect || ''));
   if (!hasResolvedOperation) {
     logs.push(`${sourceCard.card.name}: ยังไม่มีตัวจัดการผลของความสามารถนี้ จึงไม่ทำผลใด ๆ`);
     return { state, logs };
@@ -668,7 +668,7 @@ export function getRuntimeExecutionBlockers(card: Card): string[] {
     const parsed = parseCardAbility(card);
     const hasResolvedOperation = parsed.drawCount > 0 || parsed.powerMod !== 0 || parsed.resetsPower ||
       parsed.destroysTarget || parsed.destroysAllOpponentAvatars || parsed.bouncesTarget ||
-      parsed.summonsFromHell || parsed.recoversFromHell > 0 || /ยกเลิกการใช้\s*Magic Card/.test(text);
+      parsed.summonsFromHell || parsed.recoversFromHell > 0 || /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/.test(text);
     if (!hasResolvedOperation) {
       blockers.push('no runtime handler resolves any printed effect');
       return blockers;

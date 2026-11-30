@@ -22,6 +22,7 @@ import {
   transferLayerFourModifiers
 } from '../abilityEngine';
 import {
+  canCancelMagicCard,
   effectiveMagicSubtype,
   getEligibleReactionCards,
   openReactionWindow,
@@ -447,6 +448,36 @@ export function chooseAiReaction(state: GameState, aiPlayerId: string): Reaction
   const trigger = window.trigger;
   const ownAvatarIds = new Set(state.players[aiPlayerId]?.avatarZone.map(card => card.instanceId) ?? []);
   const targetIsOwnAvatar = !!trigger.targetInstanceId && ownAvatarIds.has(trigger.targetInstanceId);
+
+  if (trigger.type === 'MAGIC_PLAYED' && trigger.actorId !== aiPlayerId) {
+    const chainTop = trigger.sourceInstanceId
+      ? [...(window.chain ?? [])]
+          .reverse()
+          .find(entry => entry.entryType === 'REACT_MAGIC' && entry.sourceCard.instanceId === trigger.sourceInstanceId)
+      : undefined;
+    const targetMagicCard = chainTop?.entryType === 'REACT_MAGIC'
+      ? chainTop.sourceCard
+      : (window.pendingAction?.type === 'RESOLVE_MAGIC' &&
+          (!trigger.sourceInstanceId || window.pendingAction.sourceCard.instanceId === trigger.sourceInstanceId))
+        ? window.pendingAction.sourceCard
+        : undefined;
+    const isProtectedMagic = !!targetMagicCard && (
+      !!targetMagicCard.card.ruleTextProtected ||
+      /#(?=\s|[ก-๙])/.test(targetMagicCard.card.mainEffect ?? '')
+    );
+    if (targetMagicCard && !isProtectedMagic) {
+      const cancelCard = eligible.find(card => {
+        const effectText = card.card.mainEffect ?? '';
+        const isMagicCancel = /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card|ยกเลิกผลของการ์ดใบนั้น/i.test(effectText) ||
+          /ยกเลิกการใช้\s*(?:Normal|Modification|React|Land)\s*Magic/i.test(effectText);
+        return isMagicCancel && canCancelMagicCard(effectText, targetMagicCard.card);
+      });
+      if (cancelCard) {
+        return { play: cancelCard, reason: `ยกเลิก "${targetMagicCard.card.name}" ของฝ่ายตรงข้าม` };
+      }
+    }
+  }
+
   const attackDeclaredByOpponent = trigger.type === 'ATTACK_DECLARED' &&
     !!trigger.targetInstanceId &&
     state.playerOrder.some(id => id !== aiPlayerId &&
@@ -890,6 +921,73 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
       break;
     }
     case 'RESOLVE_MAGIC': {
+      const subtype = effectiveMagicSubtype(action.sourceCard.card);
+      if (subtype === 'Land') {
+        const currentActor = nextState.players[aiPlayerId];
+        if (currentActor) {
+          nextState = {
+            ...nextState,
+            players: {
+              ...nextState.players,
+              [aiPlayerId]: {
+                ...currentActor,
+                magicZone: currentActor.magicZone.filter(c => c.instanceId !== action.sourceCard.instanceId)
+              }
+            }
+          };
+        }
+        if (nextState.landMagicZone) {
+          const prevOwner = nextState.players[nextState.landMagicZone.ownerId];
+          if (prevOwner) {
+            nextState = {
+              ...nextState,
+              players: {
+                ...nextState.players,
+                [prevOwner.id]: { ...prevOwner, hell: [...prevOwner.hell, nextState.landMagicZone] }
+              }
+            };
+          }
+        }
+        const landInstance: CardInstance = { ...action.sourceCard, controllerId: aiPlayerId, isFaceUp: true };
+        nextState = { ...nextState, landMagicZone: landInstance };
+        nextState = recomputeContinuousAuras(nextState);
+        const result = executeCardAbility(nextState, aiPlayerId, landInstance, 'LAND_MAGIC');
+        nextState = appendEventLog(result.state, [
+          `${ai.name} ร่าย Land Magic "${action.sourceCard.card.name}" ลงใน Land Magic Zone`,
+          ...result.logs
+        ], 'MAGIC_LAND', aiPlayerId);
+        logs.push(...result.logs);
+        break;
+      }
+      if (subtype === 'Modification') {
+        const currentActor = nextState.players[aiPlayerId];
+        const target = currentActor?.avatarZone.find(avatar => avatar.instanceId === action.targetAvatarId);
+        if (!currentActor || !target || !checkModificationEquip(action.sourceCard.card, target.card).legal) {
+          nextState = sendResolvedMagicToHell(nextState, aiPlayerId, action.sourceCard);
+          logs.push(`${action.sourceCard.card.name}: ไม่มี Avatar เป้าหมายที่สวมใส่ได้ — การ์ดลงนรก`);
+          break;
+        }
+        const attachedMod: CardInstance = { ...action.sourceCard, controllerId: aiPlayerId, isFaceUp: true };
+        nextState = {
+          ...nextState,
+          players: {
+            ...nextState.players,
+            [aiPlayerId]: {
+              ...currentActor,
+              magicZone: currentActor.magicZone.filter(c => c.instanceId !== action.sourceCard.instanceId),
+              avatarZone: currentActor.avatarZone.map(avatar =>
+                avatar.instanceId === target.instanceId
+                  ? { ...avatar, attachedInstances: [...(avatar.attachedInstances || []), attachedMod] }
+                  : avatar)
+            }
+          }
+        };
+        nextState = recomputeContinuousAuras(nextState);
+        const equipLog = `${ai.name} สวมใส่ "${action.sourceCard.card.name}" ให้กับ "${target.card.name}"`;
+        nextState = appendEventLog(nextState, [equipLog], 'EQUIP', aiPlayerId);
+        logs.push(equipLog);
+        break;
+      }
       const parsed = parseCardAbility(action.sourceCard.card);
       const targetId = action.targetAvatarId ??
         (parsed.needsTargetAvatar ? chooseAbilityTarget(nextState, aiPlayerId, parsed) : undefined);
@@ -1212,6 +1310,22 @@ export function applyHandAction(
     let nextState: GameState = { ...state, players: { ...state.players, [aiPlayerId]: updatedAi } };
 
     if (subtype === 'Land') {
+      const stagedMagic: CardInstance = { ...handCard, isFaceUp: true };
+      const stagedPlayer = { ...updatedAi, magicZone: [...updatedAi.magicZone, stagedMagic] };
+      const stagedState: GameState = { ...nextState, players: { ...nextState.players, [aiPlayerId]: stagedPlayer } };
+      const magicWindow = openReactionWindow(
+        stagedState,
+        {
+          type: 'MAGIC_PLAYED',
+          actorId: aiPlayerId,
+          sourceCardName: handCard.card.name,
+          sourceInstanceId: handCard.instanceId
+        },
+        { type: 'RESOLVE_MAGIC', actorId: aiPlayerId, sourceCard: stagedMagic }
+      );
+      if (magicWindow !== stagedState) {
+        return { state: magicWindow, logs: [`${aiName} ร่าย Land Magic "${handCard.card.name}" — เปิด Reaction Window ก่อนออกผล`] };
+      }
       if (nextState.landMagicZone) {
         const prevOwner = nextState.players[nextState.landMagicZone.ownerId];
         if (prevOwner) {
@@ -1242,6 +1356,24 @@ export function applyHandAction(
         ? equipable.find(avatar => avatar.instanceId === overrides.targetAvatarId)
         : equipable.sort((a, b) => calculateNetPower(b) - calculateNetPower(a))[0];
       if (!target) return null;
+      const stagedMagic: CardInstance = { ...handCard, isFaceUp: true };
+      const stagedPlayer = { ...updatedAi, magicZone: [...updatedAi.magicZone, stagedMagic] };
+      const stagedState: GameState = { ...nextState, players: { ...nextState.players, [aiPlayerId]: stagedPlayer } };
+      const magicWindow = openReactionWindow(
+        stagedState,
+        {
+          type: 'MAGIC_PLAYED',
+          actorId: aiPlayerId,
+          targetInstanceId: target.instanceId,
+          targetCardName: target.card.name,
+          sourceCardName: handCard.card.name,
+          sourceInstanceId: handCard.instanceId
+        },
+        { type: 'RESOLVE_MAGIC', actorId: aiPlayerId, sourceCard: stagedMagic, targetAvatarId: target.instanceId }
+      );
+      if (magicWindow !== stagedState) {
+        return { state: magicWindow, logs: [`${aiName} ร่าย Modification Magic "${handCard.card.name}" — เปิด Reaction Window ก่อนสวมใส่`] };
+      }
       const updatedAvatars = updatedAi.avatarZone.map(avatar =>
         avatar.instanceId === target.instanceId
           ? { ...avatar, attachedInstances: [...(avatar.attachedInstances || []), handCard] }

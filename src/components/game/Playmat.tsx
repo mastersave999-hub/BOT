@@ -1841,6 +1841,89 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
       noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
     } else if (action?.type === 'RESOLVE_MAGIC') {
+      const subtype = effectiveMagicSubtype(action.sourceCard.card);
+      if (subtype === 'Land') {
+        const currentActor = nextState.players[action.actorId];
+        if (currentActor) {
+          nextState = {
+            ...nextState,
+            players: {
+              ...nextState.players,
+              [action.actorId]: {
+                ...currentActor,
+                magicZone: currentActor.magicZone.filter(c => c.instanceId !== action.sourceCard.instanceId)
+              }
+            }
+          };
+        }
+        if (nextState.landMagicZone) {
+          const prevOwner = nextState.players[nextState.landMagicZone.ownerId];
+          if (prevOwner) {
+            const retiredLand: CardInstance = {
+              ...nextState.landMagicZone,
+              controllerId: prevOwner.id,
+              isRested: false,
+              layerModifiers: [],
+              aiCompiledContinuousEffects: undefined,
+              aiActivatedClausesThisTurn: undefined
+            };
+            nextState.players = {
+              ...nextState.players,
+              [prevOwner.id]: { ...prevOwner, hell: [...prevOwner.hell, retiredLand] }
+            };
+          }
+        }
+        const landInstance: CardInstance = { ...action.sourceCard, controllerId: action.actorId, isFaceUp: true };
+        nextState.landMagicZone = landInstance;
+        nextState = recomputeContinuousAuras(nextState);
+        const actorName = nextState.players[action.actorId]?.name ?? action.actorId;
+        const landClassification = classifyCard(action.sourceCard.card);
+        if (landClassification.status === 'VERIFIED_WORKING') {
+          const res = executeCardAbility(nextState, action.actorId, landInstance, 'LAND_MAGIC');
+          nextState = appendLogs(nextState, [
+            `🏔️ ${actorName} ร่าย Land Magic "${action.sourceCard.card.name}" ลงใน Land Magic Zone`,
+            ...res.logs
+          ], 'MAGIC_LAND');
+          setGameState(nextState);
+          showNotification(`เปิดใช้งาน Land Magic "${action.sourceCard.card.name}"!`);
+          return;
+        }
+        nextState = appendLogs(nextState, [
+          `🏔️ ${actorName} ร่าย Land Magic "${action.sourceCard.card.name}" — กำลังลองแก้ผลด้วย AI ก่อนเปิดช่องทางแก้ผลด้วยมือ`
+        ], 'MAGIC_LAND');
+        setGameState(nextState);
+        offerAiResolutionOrManual(landInstance, nextState, landClassification, 'MAGIC_LAND');
+        return;
+      } else if (subtype === 'Modification') {
+        const currentActor = nextState.players[action.actorId];
+        const targetAvatar = currentActor?.avatarZone.find(a => a.instanceId === action.targetAvatarId);
+        if (!currentActor || !targetAvatar || !checkModificationEquip(action.sourceCard.card, targetAvatar.card).legal) {
+          nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
+          nextState = appendLogs(nextState, [`${action.sourceCard.card.name}: ไม่มี Avatar เป้าหมายที่สวมใส่ได้ — ส่งการ์ดลงนรก`], 'EQUIP', action.actorId);
+          setGameState(nextState);
+          return;
+        }
+        const attachedMod: CardInstance = { ...action.sourceCard, controllerId: action.actorId, isFaceUp: true };
+        nextState = {
+          ...nextState,
+          players: {
+            ...nextState.players,
+            [action.actorId]: {
+              ...currentActor,
+              magicZone: currentActor.magicZone.filter(c => c.instanceId !== action.sourceCard.instanceId),
+              avatarZone: currentActor.avatarZone.map(a =>
+                a.instanceId === targetAvatar.instanceId
+                  ? { ...a, attachedInstances: [...(a.attachedInstances || []), attachedMod] }
+                  : a)
+            }
+          }
+        };
+        nextState = recomputeContinuousAuras(nextState);
+        nextState = appendLogs(nextState, [`🛡️ สวมใส่ "${action.sourceCard.card.name}" ให้กับ "${targetAvatar.card.name}"`], 'EQUIP', action.actorId);
+        setGameState(nextState);
+        showNotification(`สวมใส่ "${action.sourceCard.card.name}" สำเร็จ!`);
+        return;
+      }
       const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, 'MAGIC_CAST', action.targetAvatarId);
       nextState = appendLogs(ability.state, ability.logs, 'MAGIC', action.actorId);
       // Same Rulebook cleanup as the direct cast path: resolved Magic goes to Hell.
@@ -2029,6 +2112,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           targetInstanceId: triggerTargetId
         }
       });
+      setSelectedHandCardId(null);
       return;
     }
 
@@ -2040,6 +2124,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         prompt: `ตอบโต้ด้วย "${handCard.card.name}": คลิกเลือก Avatar เป้าหมาย`,
         reaction: true
       });
+      setSelectedHandCardId(null);
       return;
     }
     const queued = queueReactionCard(gameState, meId, handCard.instanceId, triggerTargetId);
@@ -2047,6 +2132,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       showNotification(queued.reason);
       return;
     }
+    setSelectedHandCardId(null);
     setGameState(appendLogs(
       queued.state,
       [`${handCard.card.name} วางลงบน Chain — รอการตอบโต้หรือผ่านสิทธิ์`],
@@ -2647,6 +2733,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       }
 
       if (subtype === 'Land') {
+        const stagedMagic: CardInstance = { ...handCard, controllerId: meId, isFaceUp: true };
+        const stagedMe = { ...updatedMe, magicZone: [...updatedMe.magicZone, stagedMagic] };
+        const stagedState: GameState = { ...nextState, players: { ...nextState.players, [meId]: stagedMe } };
+        const magicWindow = openReactionWindow(
+          stagedState,
+          {
+            type: 'MAGIC_PLAYED',
+            actorId: meId,
+            sourceCardName: handCard.card.name,
+            sourceInstanceId: handCard.instanceId
+          },
+          { type: 'RESOLVE_MAGIC', actorId: meId, sourceCard: stagedMagic }
+        );
+        if (magicWindow !== stagedState) {
+          setGameState(magicWindow);
+          showNotification(`ร่าย "${handCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
+          return;
+        }
         // Replace previous Land Magic and strip transient field/AI flags before returning to Hell.
         if (nextState.landMagicZone) {
           const prevOwner = nextState.players[nextState.landMagicZone.ownerId];
@@ -2717,7 +2821,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       if (subtype !== 'React' && !parsed.needsTargetAvatar) {
         const magicWindow = openReactionWindow(
           nextState,
-          { type: 'MAGIC_PLAYED', actorId: meId, sourceCardName: handCard.card.name },
+          {
+            type: 'MAGIC_PLAYED',
+            actorId: meId,
+            sourceCardName: handCard.card.name,
+            sourceInstanceId: handCard.instanceId
+          },
           { type: 'RESOLVE_MAGIC', actorId: meId, sourceCard: handCard }
         );
         if (magicWindow !== nextState) {
@@ -2879,6 +2988,37 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           showNotification(legality.reason ?? 'เป้าหมายสวมใส่ไม่ได้ การ์ดถูกส่งลงนรก');
           return;
         }
+        const stagedMagic: CardInstance = { ...pendingAbility.sourceCard, controllerId: meId, isFaceUp: true };
+        const stagedState: GameState = {
+          ...gameState,
+          players: {
+            ...gameState.players,
+            [meId]: { ...me, magicZone: [...me.magicZone, stagedMagic] }
+          }
+        };
+        const magicWindow = openReactionWindow(
+          stagedState,
+          {
+            type: 'MAGIC_PLAYED',
+            actorId: meId,
+            targetInstanceId: avatar.instanceId,
+            targetCardName: avatar.card.name,
+            sourceCardName: pendingAbility.sourceCard.card.name,
+            sourceInstanceId: pendingAbility.sourceCard.instanceId
+          },
+          {
+            type: 'RESOLVE_MAGIC',
+            actorId: meId,
+            sourceCard: stagedMagic,
+            targetAvatarId: avatar.instanceId
+          }
+        );
+        if (magicWindow !== stagedState) {
+          setGameState(magicWindow);
+          setPendingAbility(null);
+          showNotification(`ร่าย "${pendingAbility.sourceCard.card.name}" — เปิด Reaction Window ก่อนสวมใส่`);
+          return;
+        }
         let nextState = { ...gameState };
         const updatedAvatars = me.avatarZone.map(a =>
           a.instanceId === avatar.instanceId
@@ -2901,7 +3041,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       if (
         pendingAbility.triggerType === 'MAGIC_CAST' &&
         !isNormalMagicTreatedAsReact(pendingAbility.sourceCard.card) &&
-        pendingAbility.sourceCard.card.subtype !== 'React'
+        effectiveMagicSubtype(pendingAbility.sourceCard.card) !== 'React'
       ) {
         const magicWindow = openReactionWindow(
           gameState,
@@ -4465,15 +4605,20 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 clip both sides of an overflowing flex row). */}
             <div ref={handFanRef} className="bot-hand-fan order-2 overflow-x-auto">
               <div className="mx-auto flex w-max min-w-full items-end justify-center">
-              {me.hand.map((handCard, handIndex) => {
+              {(() => {
+                const eligibleReactionIds = gameState.reactionWindow?.priorityPlayerId === meId && !gameState.reactionWindow.pendingReaction
+                  ? new Set(getEligibleReactionCards(gameState, meId).map(c => c.instanceId))
+                  : null;
+                return me.hand.map((handCard, handIndex) => {
                 const center = (me.hand.length - 1) / 2;
                 const offset = handIndex - center;
                 const isSelected = selectedHandCardId === handCard.instanceId;
                 const isMulliganPicked = isMulliganPending && mulliganSelection.includes(handCard.instanceId);
+                const isReactionPlayable = !!eligibleReactionIds?.has(handCard.instanceId);
                 return (
                   <div
                     key={handCard.instanceId}
-                    className={`bot-hand-card relative shrink-0 ${isSelected ? 'is-selected' : ''} ${isMulliganPicked ? 'rounded-lg ring-2 ring-amber-400' : ''}`}
+                    className={`bot-hand-card relative shrink-0 ${isSelected ? 'is-selected' : ''} ${isMulliganPicked || isReactionPlayable ? 'rounded-lg ring-2 ring-amber-400' : ''}`}
                     style={{
                       ['--fan-rot' as string]: `${(offset * 2.2).toFixed(2)}deg`,
                       ['--fan-y' as string]: `${(Math.abs(offset) * 2).toFixed(1)}px`,
@@ -4483,6 +4628,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   >
                     {isMulliganPicked && (
                       <span className="absolute right-0.5 top-0.5 z-10 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">เปลี่ยน</span>
+                    )}
+                    {isReactionPlayable && (
+                      <span className="pointer-events-none absolute right-0.5 top-0.5 z-10 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950 shadow">ตอบโต้</span>
                     )}
                     <CardView
                       cardInstance={handCard}
@@ -4507,7 +4655,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     />
                   </div>
                 );
-              })}
+              });
+              })()}
               </div>
             </div>
 

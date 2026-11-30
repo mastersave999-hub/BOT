@@ -1,4 +1,5 @@
 import type { SavedDeck } from './authTypes';
+import { normalizeCanonicalCard } from './reactionEngine';
 
 const GUEST_DECKS_STORAGE_KEY = 'bot_guest_decks_v1';
 const ACTIVE_GUEST_DECK_ID_KEY = 'bot_active_guest_deck_v1';
@@ -20,15 +21,21 @@ export function loadGuestDecks(): SavedDeck[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is SavedDeck =>
-        !!item &&
-        typeof item === 'object' &&
-        typeof (item as SavedDeck).id === 'string' &&
-        typeof (item as SavedDeck).name === 'string' &&
-        Array.isArray((item as SavedDeck).mainDeck) &&
-        Array.isArray((item as SavedDeck).lifeDeck),
-    );
+    return parsed
+      .filter(
+        (item): item is SavedDeck =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof (item as SavedDeck).id === 'string' &&
+          typeof (item as SavedDeck).name === 'string' &&
+          Array.isArray((item as SavedDeck).mainDeck) &&
+          Array.isArray((item as SavedDeck).lifeDeck),
+      )
+      .map(deck => ({
+        ...deck,
+        mainDeck: deck.mainDeck.map(normalizeCanonicalCard),
+        lifeDeck: deck.lifeDeck.map(normalizeCanonicalCard),
+      }));
   } catch {
     return [];
   }

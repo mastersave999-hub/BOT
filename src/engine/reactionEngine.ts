@@ -184,23 +184,41 @@ export function isReactionEffectExecutable(card: Card): boolean {
   const effect = card.mainEffect ?? '';
   const parsed = parseCardAbility(card);
   if (getUnsupportedEffectReason(card)) return false;
-  const cancelsMagic = /ยกเลิกการใช้\s*Magic Card/.test(effect) || /ยกเลิกผลของการ์ดใบนั้น/.test(effect) || !!magicCancellationType(effect);
-  const cancelsAbility = /ยกเลิก.*(?:ความสามารถ|Ability)/i.test(effect);
+  const cancelsMagic = /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/.test(effect) || /ยกเลิกผลของการ์ดใบนั้น/.test(effect) || !!magicCancellationType(effect);
+  const cancelsAbility = !cancelsMagic && /ยกเลิก.*(?:ความสามารถ|Ability)/i.test(effect);
   const hasSupportedEffect = cancelsMagic || cancelsAbility || parsed.drawCount > 0 || parsed.powerMod !== 0 ||
     parsed.resetsPower || parsed.destroysTarget || parsed.destroysAllOpponentAvatars ||
     parsed.bouncesTarget || parsed.summonsFromHell || parsed.recoversFromHell > 0 || parsed.destroysMagicOrLandCard;
   if (!hasSupportedEffect) return false;
-  if (/ยกเลิก(?!การใช้\s*(?:Magic Card|(?:Normal|Modification|React|Land)\s*Magic)|.*(?:ความสามารถ|Ability)|ผลของการ์ดใบนั้น)|ป้องกัน|สอดแนม|ค้นหา|สุ่ม|เปลี่ยนสภาพ|สับ Deck|เตะไข่/.test(effect)) return false;
+  if (/ยกเลิก(?!การใช้\s*(?:Magic Card|(?:Normal|Modification|React|Land)\s*Magic)|ความสามารถ\s*Magic Card|.*(?:ความสามารถ|Ability)|ผลของการ์ดใบนั้น)|ป้องกัน|สอดแนม|ค้นหา|สุ่ม|เปลี่ยนสภาพ|สับ Deck|เตะไข่/.test(effect)) return false;
   if (/ทิ้ง\s*Avatar|เซ่นไหว้|นอน Avatar/.test(effect)) return false;
   if (/(?:หาก|ถ้า)/.test(effect) && !/(?:หาก|ถ้า)บน Avatar Zone ฝ่ายเรามี\s*[\"“][^\"”]+[\"”]/.test(effect)) return false;
   return true;
+}
+
+const CANONICAL_REACT_PRINT_IDS = new Set(['SD05-020', 'CC02-061', 'APFD-002']);
+
+export function isCanonicalReactMagic(card: Card): boolean {
+  return card.type === 'Magic' && (
+    card.subtype === 'React' ||
+    card.name === 'ชายจากอนาคต' ||
+    CANONICAL_REACT_PRINT_IDS.has(card.printId)
+  );
+}
+
+export function normalizeCanonicalCard(card: Card): Card {
+  if (isCanonicalReactMagic(card) && card.subtype !== 'React') {
+    return { ...card, subtype: 'React' };
+  }
+  return card;
 }
 
 export function effectiveMagicSubtype(card: Card): NonNullable<Card['subtype']> {
   const overrideMatch = (card.mainEffect ?? '').match(/โดยถือว่าเป็นการใช้\s*(?:(Normal|Modification|React|Land)\s*Magic|\{react\})/i);
   const override = overrideMatch?.[1] as NonNullable<Card['subtype']> | undefined ?? (overrideMatch ? 'React' as const : undefined);
   const implicitReact = REACT_MAGIC_TIMING_TEXT.test(card.mainEffect ?? '') ? 'React' : undefined;
-  return (override ?? implicitReact ?? card.subtype ?? 'Normal') as NonNullable<Card['subtype']>;
+  const canonicalReact = isCanonicalReactMagic(card) ? 'React' as const : undefined;
+  return (override ?? implicitReact ?? canonicalReact ?? card.subtype ?? 'Normal') as NonNullable<Card['subtype']>;
 }
 
 export function magicCancellationType(text: string): NonNullable<Card['subtype']> | undefined {
@@ -213,11 +231,11 @@ export function canCancelMagicCard(cancellationText: string, targetCard: Card): 
   if (targetCard.type !== 'Magic') return false;
   // "อย่าให้มีครั้งที่ 2" (BT05-058): cancels the effect of the reacted card itself.
   if (/ยกเลิกผลของการ์ดใบนั้น/.test(cancellationText)) return true;
-  return type ? effectiveMagicSubtype(targetCard) === type : /ยกเลิกการใช้\s*Magic Card/i.test(cancellationText);
+  return type ? effectiveMagicSubtype(targetCard) === type : /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/i.test(cancellationText);
 }
 
 export function isNormalMagicTreatedAsReact(card: Card): boolean {
-  return card.type === 'Magic' && card.subtype !== 'React' && effectiveMagicSubtype(card) === 'React';
+  return card.type === 'Magic' && !isCanonicalReactMagic(card) && effectiveMagicSubtype(card) === 'React';
 }
 
 export function canUseNormalMagicAsReactOnOwnBattle(state: GameState, playerId: string, card: Card): boolean {
@@ -304,7 +322,7 @@ export function getReactionEligibility(
     return { eligible: false, reason: 'React Magic is unavailable at this time.', treatedAsReact: false };
   }
 
-  const isPrintedReact = card.type === 'Magic' && card.subtype === 'React';
+  const isPrintedReact = isCanonicalReactMagic(card);
   const treatedAsReact = isNormalMagicTreatedAsReact(card);
   if (!isPrintedReact && !treatedAsReact) {
     return { eligible: false, reason: 'This card is not a React Magic.', treatedAsReact: false };
@@ -646,8 +664,8 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
     };
   }
 
-  const cancelsPlayedMagic = /ยกเลิกการใช้\s*Magic Card/.test(entry.sourceCard.card.mainEffect ?? '') || !!magicCancellationType(entry.sourceCard.card.mainEffect ?? '');
-  const cancelsAbility = /ยกเลิก.*(?:ความสามารถ|Ability)/i.test(entry.sourceCard.card.mainEffect ?? '');
+  const cancelsPlayedMagic = /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/.test(entry.sourceCard.card.mainEffect ?? '') || !!magicCancellationType(entry.sourceCard.card.mainEffect ?? '');
+  const cancelsAbility = !cancelsPlayedMagic && /ยกเลิก.*(?:ความสามารถ|Ability)/i.test(entry.sourceCard.card.mainEffect ?? '');
   let nextState = state;
   let chain = [...(window.chain ?? [])];
   let pendingAction = window.pendingAction;

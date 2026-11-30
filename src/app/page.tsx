@@ -31,6 +31,7 @@ import {
 } from '../engine/authService';
 import { dismissRoomInvite, fetchFriends, fetchRoomInvites, type FriendsSnapshot, type RoomInvite } from '../engine/friendsService';
 import { rollOpeningOrder } from '../engine/opening';
+import { normalizeCanonicalCard } from '../engine/reactionEngine';
 import sampleCardsData from '../engine/sampleCards.json';
 import starterDeckData from '../engine/starterDeck.json';
 import packageJson from '../../package.json';
@@ -42,8 +43,8 @@ import { lobbyMusicManager } from '../engine/audio';
 
 function resolveDecks(main: Card[] | undefined, life: Card[] | undefined) {
   return {
-    main: main && main.length === 50 ? main : (starterDeckData.mainDeck as Card[]),
-    life: life && life.length === 5 ? life : (starterDeckData.lifeDeck as Card[])
+    main: (main && main.length === 50 ? main : (starterDeckData.mainDeck as Card[])).map(normalizeCanonicalCard),
+    life: (life && life.length === 5 ? life : (starterDeckData.lifeDeck as Card[])).map(normalizeCanonicalCard)
   };
 }
 
@@ -172,8 +173,8 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     if (firstDeck) {
       setActiveDeckId(firstDeck.id);
       setActiveDeckName(firstDeck.name);
-      setCustomMainDeck(firstDeck.mainDeck);
-      setCustomLifeDeck(firstDeck.lifeDeck);
+      setCustomMainDeck(firstDeck.mainDeck.map(normalizeCanonicalCard));
+      setCustomLifeDeck(firstDeck.lifeDeck.map(normalizeCanonicalCard));
     }
   }, [user]);
 
@@ -264,8 +265,8 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     setActiveDeckId(deck.id);
     if (!user) saveActiveGuestDeckId(deck.id);
     setActiveDeckName(deck.name);
-    setCustomMainDeck(deck.mainDeck);
-    setCustomLifeDeck(deck.lifeDeck);
+    setCustomMainDeck(deck.mainDeck.map(normalizeCanonicalCard));
+    setCustomLifeDeck(deck.lifeDeck.map(normalizeCanonicalCard));
   };
 
   const handleCreateDeck = () => {

@@ -391,7 +391,8 @@ function parseTiming(source: string): CardTextTiming {
     : (/End Phase/i.test(source) && !/จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี/.test(source)) ? 'END'
       : /Main Phase/i.test(source) ? 'MAIN' : undefined;
   const frequency = /เทิร์นละครั้ง/.test(source) ? 'ONCE_PER_TURN' : undefined;
-  const mode = /ต่อเนื่อง/.test(source) ? 'CONTINUOUS' : /สั่งใช้/.test(source) ? 'ACTIVATED' : /อัตโนมัติ/.test(source) ? 'AUTOMATIC' : undefined;
+  const hasActivatedKeyword = /สั่งใช้/.test(source) && !/เมื่อมีการสั่งใช้/.test(source) && !/(?:ไม่สามารถ|ห้าม)สั่งใช้/.test(source);
+  const mode = /ต่อเนื่อง/.test(source) ? 'CONTINUOUS' : hasActivatedKeyword ? 'ACTIVATED' : /อัตโนมัติ/.test(source) ? 'AUTOMATIC' : undefined;
   const requiresExactGemPaid = event === 'AVATAR_SUMMONED' && /^\s*พอดี(?:\s|:)/u.test(source);
   return {
     ...(frequency ? { frequency } : {}), ...(mode ? { mode } : {}), ...(event ? { event } : {}),
@@ -574,8 +575,8 @@ function parseClause(source: string): ParsedCardTextClause {
     }
     if (keyword === 'เทิร์นละครั้ง') return { keyword, kind: 'ONCE_PER_TURN' };
     if (keyword === 'ต่อเนื่อง') return { keyword, kind: 'CONTINUOUS' };
-    if (keyword === 'สั่งใช้') return { keyword, kind: 'ACTIVATED', ...(timing.event ? { event: timing.event } : {}) };
-    if (keyword === 'อัตโนมัติ' || ['จุติ', 'คำสั่งเสีย', 'พอดี'].includes(keyword) || timing.event) {
+    if (keyword === 'สั่งใช้' && timing.mode === 'ACTIVATED') return { keyword, kind: 'ACTIVATED', ...(timing.event ? { event: timing.event } : {}) };
+    if (keyword === 'อัตโนมัติ' || keyword === 'สั่งใช้' || ['จุติ', 'คำสั่งเสีย', 'พอดี'].includes(keyword) || timing.event) {
       return { keyword, kind: 'TRIGGER', ...(timing.event ? { event: timing.event } : {}) };
     }
     return { keyword, kind: 'INHERENT_RULE' };
@@ -704,7 +705,7 @@ function parseClause(source: string): ParsedCardTextClause {
     const sacrificeEffect = /เซ่นไหว้/.test(part) && !split.costText;
     const scout = part.match(/สอดแนม[^\d]{0,50}(\d+)\s*ใบ/);
     const mill = part.match(/ธรณีสูบ(?:\s*\([^)]*\))?[^\d]*(\d+)\s*ใบ/);
-    const cancelsPlayedMagic = /ยกเลิกการใช้\s*Magic Card\s*ใบนั้น/.test(part) || /ยกเลิกผลของการ์ดใบนั้น/.test(part);
+    const cancelsPlayedMagic = /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card\s*ใบนั้น/.test(part) || /ยกเลิกผลของการ์ดใบนั้น/.test(part);
     const controlChange = /เปลี่ยนการควบคุม/.test(part) && /Avatar/.test(part);
     const permanentJutiBuff = source === 'จุติ : เลือก Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ 1 ใบ ใน Avatar Zone ฝ่ายเรา Avatar ใบนั้น POWER +2';
     const endPhaseBuff = source === 'เลือก Avatar บนสนามเรา 1 ใบ POWER +4 และจะถูกทำลายในตอน End Phase';
