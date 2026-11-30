@@ -5,6 +5,7 @@ import {
   isGameStateValidForSync,
   isLegalGameStateSync,
   redactLifeCardsForViewer,
+  restoreHiddenZonesFromCanonical,
   restoreOwnLifeCardsFromSetup,
   type PlayerSetup
 } from '../src/engine/multiplayer.js';
@@ -73,6 +74,7 @@ function makeOnlineState(): GameState {
     currentPhase: 'DRAW',
     turnNumber: 1,
     roundNumber: 1,
+    roundStartPlayerId: 'player-1',
     pendingMulliganPlayerId: 'player-2',
     mulliganCompletedPlayerIds: [],
     landMagicZone: null,
@@ -158,5 +160,84 @@ describe('online mulligan repro (real wire format)', () => {
 
     expect(isGameStateValidForSync(incoming)).toBe(true);
     expect(isLegalGameStateSync(host, incoming, 'player-2')).toBe(true);
+  });
+
+  it('rotates Mulligan across all 4 seats in online AD_MUA (guest starts first) and preserves host canonical cards', () => {
+    let host: GameState = {
+      id: 'online-admua-4p',
+      mode: 'AD_MUA',
+      ruleMode: 'HYBRID',
+      playerOrder: ['player-3', 'player-4', 'player-1', 'player-2'],
+      currentTurnPlayerIndex: 0,
+      currentPhase: 'DRAW',
+      turnNumber: 1,
+      roundNumber: 1,
+      roundStartPlayerId: 'player-3',
+      pendingMulliganPlayerId: 'player-3',
+      mulliganCompletedPlayerIds: [],
+      landMagicZone: null,
+      players: {
+        'player-1': makePlayer('player-1', 0),
+        'player-2': makePlayer('player-2', 1),
+        'player-3': makePlayer('player-3', 2),
+        'player-4': makePlayer('player-4', 3)
+      },
+      eventLog: []
+    };
+
+    for (const seatId of ['player-3', 'player-4', 'player-1', 'player-2']) {
+      expect(host.pendingMulliganPlayerId).toBe(seatId);
+      if (seatId === 'player-1') {
+        const res = applyMulligan(host, 'player-1', [host.players['player-1'].hand[0].instanceId]);
+        expect(res.ok).toBe(true);
+        host = res.state;
+      } else {
+        const view = guestReceives(host, seatId);
+        const res = applyMulligan(view, seatId, [view.players[seatId].hand[0].instanceId, view.players[seatId].hand[1].instanceId]);
+        expect(res.ok).toBe(true);
+        const incoming = hostReceives(res.state);
+        expect(isLegalGameStateSync(host, incoming, seatId)).toBe(true);
+        host = restoreHiddenZonesFromCanonical(incoming, host, seatId);
+      }
+    }
+
+    expect(host.pendingMulliganPlayerId).toBeUndefined();
+    expect(host.mulliganCompletedPlayerIds).toEqual(['player-3', 'player-4', 'player-1', 'player-2']);
+    expect(host.players['player-1'].hand.every(c => c.card.printId !== 'hidden-private-card')).toBe(true);
+  });
+
+  it('rejects out-of-turn Mulligan, forged hand sizes, phase skipping during Mulligan, and re-opening completed Mulligan', () => {
+    const host = makeOnlineState();
+    // Out-of-turn player-1 cannot sync while player-2 owns pendingMulliganPlayerId.
+    const wrongTurn = applyMulligan({ ...host, pendingMulliganPlayerId: 'player-1' }, 'player-1', []).state;
+    expect(isLegalGameStateSync(host, wrongTurn, 'player-1')).toBe(false);
+
+    // Guest cannot skip to MAIN phase while Mulligan is pending.
+    const guestView = guestReceives(host, 'player-2');
+    expect(isLegalGameStateSync(host, { ...guestView, currentPhase: 'MAIN' }, 'player-2')).toBe(false);
+
+    // Guest cannot sneak an extra card into hand during Mulligan.
+    const guestMulligan = applyMulligan(guestView, 'player-2', []).state;
+    const extraCard = makeInstance('player-2', 'forged', 99, true);
+    const forgedHand = {
+      ...guestMulligan,
+      players: {
+        ...guestMulligan.players,
+        'player-2': {
+          ...guestMulligan.players['player-2'],
+          hand: [...guestMulligan.players['player-2'].hand, extraCard]
+        }
+      }
+    };
+    expect(isLegalGameStateSync(host, forgedHand, 'player-2')).toBe(false);
+
+    // Once all players finished Mulligan, a guest cannot re-open pendingMulliganPlayerId.
+    const allDone = applyMulligan(
+      applyMulligan({ ...host, pendingMulliganPlayerId: 'player-1' }, 'player-1', []).state,
+      'player-2',
+      []
+    ).state;
+    expect(allDone.pendingMulliganPlayerId).toBeUndefined();
+    expect(isLegalGameStateSync(allDone, { ...allDone, pendingMulliganPlayerId: 'player-1' }, 'player-1')).toBe(false);
   });
 });

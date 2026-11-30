@@ -270,6 +270,86 @@ function isEliminationSafePlayerOrder(previous: GameState, incoming: GameState):
   });
 }
 
+function sameInstanceOrder(a: readonly CardInstance[], b: readonly CardInstance[]): boolean {
+  return a.length === b.length && a.every((card, index) => card.instanceId === b[index]?.instanceId);
+}
+
+function sameLifeDeckState(a: readonly CardInstance[], b: readonly CardInstance[]): boolean {
+  return a.length === b.length && a.every((card, index) =>
+    card.instanceId === b[index]?.instanceId && card.isFaceUp === b[index]?.isFaceUp
+  );
+}
+
+function isLegalMulliganSync(previous: GameState, incoming: GameState, senderPlayerId: string): boolean {
+  if (!previous.pendingMulliganPlayerId || previous.pendingMulliganPlayerId !== senderPlayerId) return false;
+  if (
+    previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice ||
+    previous.pendingDeckSearchVerification || previous.pendingExitPrevention || previous.reactionWindow ||
+    incoming.pendingEndPhaseDiscardPlayerId || incoming.pendingDeckChoice || incoming.pendingHellChoice ||
+    incoming.pendingDeckSearchVerification || incoming.pendingExitPrevention || incoming.reactionWindow ||
+    incoming.pendingManualOverride
+  ) {
+    return false;
+  }
+  if (
+    incoming.turnNumber !== previous.turnNumber ||
+    incoming.currentTurnPlayerIndex !== previous.currentTurnPlayerIndex ||
+    incoming.currentPhase !== previous.currentPhase ||
+    incoming.roundNumber !== previous.roundNumber ||
+    incoming.landMagicZone?.instanceId !== previous.landMagicZone?.instanceId
+  ) {
+    return false;
+  }
+
+  const prevCompleted = previous.mulliganCompletedPlayerIds ?? [];
+  if (prevCompleted.includes(senderPlayerId)) return false;
+  const expectedCompleted = [...prevCompleted, senderPlayerId];
+  const incomingCompleted = incoming.mulliganCompletedPlayerIds ?? [];
+  if (
+    incomingCompleted.length !== expectedCompleted.length ||
+    !expectedCompleted.every((id, index) => incomingCompleted[index] === id)
+  ) {
+    return false;
+  }
+  const expectedNextPending = previous.playerOrder.find(id => !expectedCompleted.includes(id));
+  if (incoming.pendingMulliganPlayerId !== expectedNextPending) return false;
+
+  for (const [playerId, prevPlayer] of Object.entries(previous.players)) {
+    const nextPlayer = incoming.players[playerId];
+    if (!nextPlayer) return false;
+    if (
+      !sameInstanceOrder(prevPlayer.avatarZone, nextPlayer.avatarZone) ||
+      !sameInstanceOrder(prevPlayer.constructZone, nextPlayer.constructZone) ||
+      !sameInstanceOrder(prevPlayer.magicZone, nextPlayer.magicZone) ||
+      !sameInstanceOrder(prevPlayer.hell, nextPlayer.hell) ||
+      !sameInstanceOrder(prevPlayer.darkDimension, nextPlayer.darkDimension) ||
+      !sameLifeDeckState(prevPlayer.lifeDeck, nextPlayer.lifeDeck) ||
+      prevPlayer.isCritical !== nextPlayer.isCritical ||
+      prevPlayer.usedMagicTypesThisTurn.size !== nextPlayer.usedMagicTypesThisTurn.size
+    ) {
+      return false;
+    }
+
+    if (playerId !== senderPlayerId) {
+      if (!sameInstanceOrder(prevPlayer.hand, nextPlayer.hand) || !sameInstanceOrder(prevPlayer.deck, nextPlayer.deck)) {
+        return false;
+      }
+      continue;
+    }
+
+    if (nextPlayer.hand.length !== prevPlayer.hand.length || nextPlayer.deck.length !== prevPlayer.deck.length) {
+      return false;
+    }
+    const prevPool = [...prevPlayer.hand, ...prevPlayer.deck].map(card => card.instanceId).sort();
+    const nextPool = [...nextPlayer.hand, ...nextPlayer.deck].map(card => card.instanceId).sort();
+    if (prevPool.length !== nextPool.length || !prevPool.every((id, index) => id === nextPool[index])) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function isLegalGameStateSync(previous: GameState, incoming: GameState, senderPlayerId: string): boolean {
   if (!isGameStateValidForSync(incoming) || incoming.id !== previous.id || incoming.mode !== previous.mode || incoming.ruleMode !== previous.ruleMode ||
     !isEliminationSafePlayerOrder(previous, incoming) ||
@@ -286,6 +366,13 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
         card.attachedInstances.some(attached =>
           attached.aiCompiledContinuousEffects?.length || attached.aiActivatedClausesThisTurn?.length))) return false;
     }
+  }
+  if (previous.pendingMulliganPlayerId) {
+    return isLegalMulliganSync(previous, incoming, senderPlayerId);
+  }
+  if (incoming.pendingMulliganPlayerId ||
+    (incoming.mulliganCompletedPlayerIds?.length ?? 0) !== (previous.mulliganCompletedPlayerIds?.length ?? 0)) {
+    return false;
   }
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];
   if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention) return false;

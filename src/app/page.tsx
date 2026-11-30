@@ -87,6 +87,9 @@ function buildOnlineState(mode: RoomMode, setups: PlayerSetup[]): GameState {
     currentPhase: 'DRAW',
     turnNumber: 1,
     roundNumber: 1,
+    roundStartPlayerId: opening.order[0],
+    pendingMulliganPlayerId: opening.order[0],
+    mulliganCompletedPlayerIds: [],
     landMagicZone: null,
     players,
     eventLog: [

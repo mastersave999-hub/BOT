@@ -999,6 +999,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       if (msg.type !== 'SYNC') return;
       if (isHost && gameState.reactionWindow) return;
       if (!isGameStateValidForSync(msg.state) || (isHost && (!senderPlayerId || !isLegalGameStateSync(gameState, msg.state, senderPlayerId)))) return;
+      if (!isHost &&
+        msg.state.id === gameState.id &&
+        (msg.state.mulliganCompletedPlayerIds?.length ?? 0) < (gameState.mulliganCompletedPlayerIds?.length ?? 0)) {
+        // Ignore stale host echo from before this client completed its opening Mulligan.
+        return;
+      }
       if (!isHost && !msg.state.reactionWindow && !gameState.reactionWindow &&
         !msg.state.pendingDeckChoice && !msg.state.pendingHellChoice &&
         !msg.state.pendingEndPhaseDiscardPlayerId && !msg.state.pendingExitPrevention && !msg.state.pendingManualOverride &&
@@ -1213,6 +1219,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     setPendingSummonSlot(null);
     setManualResolution(null);
     setManualControlsOpen(false);
+    setMulliganSelection([]);
     setShowOpeningRoll(!!recomputed.openingRolls);
     playGameSfx('turn');
   };
@@ -1273,6 +1280,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       currentPhase: 'DRAW',
       turnNumber: 1,
       roundNumber: 1,
+      roundStartPlayerId: opening.order[0],
+      pendingMulliganPlayerId: opening.order[0],
+      mulliganCompletedPlayerIds: [],
       landMagicZone: null,
       players: rebuiltPlayers,
       eventLog: [
@@ -4116,13 +4126,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </>
             ) : isMyTurn ? (
               gameState.currentPhase === 'DRAW' ? (
-                <button
-                  onClick={handleDrawAction}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>จั่วการ์ด (Draw)</span>
-                </button>
+                gameState.pendingMulliganPlayerId ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-slate-900 text-amber-200/90 font-bold text-xs flex items-center gap-1 opacity-80 cursor-not-allowed"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>รอ {gameState.players[gameState.pendingMulliganPlayerId]?.name ?? 'ผู้เล่น'} เปลี่ยนมือ...</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleDrawAction}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>จั่วการ์ด (Draw)</span>
+                  </button>
+                )
               ) : (
                 <button
                   onClick={handleNextPhase}
