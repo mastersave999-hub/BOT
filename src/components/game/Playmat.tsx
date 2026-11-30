@@ -3842,7 +3842,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 );
               })()}
             </div>
-            <div className="col-span-5 bg-slate-900/60 border-2 border-slate-800 rounded-xl p-1.5 sm:p-2 flex flex-col justify-between min-h-[70px]"><span className="font-bold text-slate-400 text-[10px]">มิติมืด (Dark Dimension) & Construct คู่แข่ง</span><span className="text-slate-500 text-[9px]">{me.darkDimension.length} ใบ</span></div>
           </div>
 
           {/* ==================== MY PLAYMAT HALF (EXACT OFFICIAL PROPORTIONS) ==================== */}
