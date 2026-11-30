@@ -39,6 +39,7 @@ import {
  *   --checkpoint <path>    Checkpoint file path (default .precompile-checkpoint.json).
  *   --artifact <path>      Artifact JSON path (default precompiled-card-effects.json).
  *   --delay-ms <N>         Delay before each compile start (default 1000).
+ *   --timeout-ms <N>       Per-card Gemini request timeout (default 5000).
  *   --concurrency <N>      Parallel compile attempts (default 1).
  */
 
@@ -51,6 +52,7 @@ interface CliArgs {
   artifactPath: string;
   delayMs: number;
   concurrency: number;
+  timeoutMs: number;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -62,7 +64,8 @@ function parseArgs(argv: string[]): CliArgs {
     checkpointPath: '.precompile-checkpoint.json',
     artifactPath: 'precompiled-card-effects.json',
     delayMs: DEFAULT_PRECOMPILE_DELAY_MS,
-    concurrency: DEFAULT_PRECOMPILE_CONCURRENCY
+    concurrency: DEFAULT_PRECOMPILE_CONCURRENCY,
+    timeoutMs: 5_000
   };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -73,6 +76,7 @@ function parseArgs(argv: string[]): CliArgs {
       return next;
     };
     if (flag === '--dry-run') args.dryRun = true;
+    else if (flag === '--timeout-ms') args.timeoutMs = Number.parseInt(value(), 10);
     else if (flag === '--limit') args.limit = Number.parseInt(value(), 10);
     else if (flag === '--print-ids') args.printIds = value().split(',').map(id => id.trim()).filter(id => id.length > 0);
     else if (flag === '--resume') args.resume = true;
@@ -126,7 +130,7 @@ async function main(): Promise<number> {
       compile: (card, effectText) => compileCardEffect({
         apiKey: apiKey ?? '',
         model,
-        timeoutMs: 5_000,
+        timeoutMs: args.timeoutMs,
         printId: card.printId,
         cardType: card.type,
         subtype: card.subtype ?? null,
