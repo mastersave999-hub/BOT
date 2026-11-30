@@ -47,6 +47,48 @@ export const CardView: React.FC<CardProps> = ({
 }) => {
   const { card, isFaceUp } = cardInstance;
 
+  // Long-press inspect: touch devices have no right-click, so holding a card
+  // for ~500ms opens the detail modal. A long-press suppresses the trailing
+  // tap so the card is not also selected/played.
+  const longPressTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFired = React.useRef(false);
+  const longPressStart = React.useRef({ x: 0, y: 0 });
+
+  const clearLongPress = () => {
+    if (longPressTimer.current) {
+      clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+  };
+
+  const handleTouchStart = (event: React.TouchEvent) => {
+    if (!onInspect) return;
+    const touch = event.touches[0];
+    longPressFired.current = false;
+    longPressStart.current = { x: touch.clientX, y: touch.clientY };
+    clearLongPress();
+    longPressTimer.current = setTimeout(() => {
+      longPressTimer.current = null;
+      longPressFired.current = true;
+      onInspect();
+    }, 500);
+  };
+
+  const handleTouchMove = (event: React.TouchEvent) => {
+    const touch = event.touches[0];
+    if (!touch) return;
+    const { x, y } = longPressStart.current;
+    if (Math.hypot(touch.clientX - x, touch.clientY - y) > 10) clearLongPress();
+  };
+
+  const handleClick = () => {
+    if (longPressFired.current) {
+      longPressFired.current = false;
+      return;
+    }
+    onClick?.();
+  };
+
   const sizeClasses = {
     // xs scales with viewport height (dvh) so short preview panes and tall phones
     // both keep the whole playmat inside one screen.
@@ -60,11 +102,15 @@ export const CardView: React.FC<CardProps> = ({
   if (!isFaceUp) {
     return (
       <div
-        onClick={onClick}
+        onClick={handleClick}
         onContextMenu={(e) => {
           e.preventDefault();
           onInspect?.();
         }}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={clearLongPress}
+        onTouchCancel={clearLongPress}
         data-card-animation={animation?.type}
         style={{ animationDelay: animation ? `${animation.token % 2}ms` : undefined }}
         className={`group relative ${sizeClasses} rounded-lg transition-transform duration-200 hover:scale-105 hover:-translate-y-0.5 cursor-pointer ${animation ? `card-motion-${animation.type}` : ''} ${
@@ -85,11 +131,15 @@ export const CardView: React.FC<CardProps> = ({
 
   return (
     <div
-      onClick={onClick}
+      onClick={handleClick}
       onContextMenu={(e) => {
         e.preventDefault();
         onInspect?.();
       }}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={clearLongPress}
+      onTouchCancel={clearLongPress}
       data-card-animation={animation?.type}
       style={{ animationDelay: animation ? `${animation.token % 2}ms` : undefined }}
       className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 cursor-pointer ${animation ? `card-motion-${animation.type}` : ''} ${
