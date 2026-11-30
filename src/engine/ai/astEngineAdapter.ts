@@ -40,20 +40,32 @@ type AstEffect = AiEffectClause['effects'][number];
 export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'draw_self',
   'modify_power',
+  'schedule_avatar_destruction',
   'set_power',
   'change_symbol',
+  'flip_life',
   'destroy_avatar',
   'bounce_avatar',
   'banish_avatar',
   'destroy_construct',
+  'bounce_construct',
+  'banish_construct',
   'return_to_deck',
+  'sacrifice_avatar',
   'scout_cards',
   'mill_self',
+  'cancel_pending_magic',
   'search_deck_to_hand',
   'search_deck_or_hell_to_hand',
   'recover_from_hell',
   'summon_from_hell',
   'grant_keyword',
+  'relocate_to_magic_zone',
+  'schedule_delayed_self_summon',
+  'swap_cost_power',
+  'destroy_magic_or_land_card',
+  'bounce_from_magic_zone',
+  'suppress_ready_after_attack',
   'change_control'
 ] as const;
 
@@ -61,7 +73,18 @@ export type SupportedOneShotAstKind = (typeof SUPPORTED_ONE_SHOT_AST_KINDS)[numb
 
 const SUPPORTED_ONE_SHOT_KIND_SET = new Set<string>(SUPPORTED_ONE_SHOT_AST_KINDS);
 
-const SUPPORTED_COST_KINDS = new Set<string>(['discard_from_hand', 'sacrifice_avatar']);
+const SUPPORTED_COST_KINDS = new Set<string>(['discard_from_hand', 'sacrifice_avatar', 'mill']);
+
+export type AstActivationTiming =
+  | 'SUMMON_JUTI'
+  | 'CONSTRUCT_BUILD'
+  | 'LAND_MAGIC'
+  | 'MAGIC_CAST'
+  | 'ACTIVATED'
+  | 'ON_ATTACK'
+  | 'LAST_WORDS'
+  | 'LIFE_FLIP'
+  | 'ANY';
 
 export type AstAdapterFailureCode =
   | 'INVALID_ACTOR'
@@ -70,6 +93,8 @@ export type AstAdapterFailureCode =
   | 'AST_HAS_UNSUPPORTED_REASONS'
   | 'CONTINUOUS_EFFECTS_ARE_PHASE_9_3'
   | 'ONCE_PER_TURN_NOT_TRACKED'
+  | 'ONCE_PER_TURN_ALREADY_USED'
+  | 'NO_MATCHING_TIMING_CLAUSE'
   | 'UNSUPPORTED_EFFECT_KIND'
   | 'UNSUPPORTED_COST_KIND'
   | 'UNSUPPORTED_DURATION'
@@ -95,6 +120,10 @@ export interface AstAdapterContext {
   eventSubjectInstanceId?: string;
   /** Card type of the ability's source, matched against DESTRUCTION shield conditions. */
   sourceCardType?: string;
+  /** Optional trigger/activation timing filter (defaults to 'ANY' for direct calls). */
+  activationTiming?: AstActivationTiming;
+  /** Whether the card's Cost Step paid the exact GEM cost without overpay (for จุติ-พอดี). */
+  exactGemPaid?: boolean;
   /**
    * Player-chosen targets from the target-selection pipeline, consumed in
    * clause order. NEVER taken from the AI output.
@@ -108,7 +137,14 @@ export interface AstAdapterContext {
 }
 
 export type AstAdapterResult =
-  | { ok: true; plan: EffectPlan; /** True when execution ends in a pendingDeckChoice/pendingHellChoice. */ pendingChoiceRequired: boolean }
+  | {
+    ok: true;
+    plan: EffectPlan;
+    /** True when execution ends in a pendingDeckChoice/pendingHellChoice. */
+    pendingChoiceRequired: boolean;
+    /** Usage keys to record in state.triggerUsage when the plan succeeds. */
+    oncePerTurnUsageKeys?: string[];
+  }
   | AstAdapterFailure;
 
 export type AstExecutionResult = EffectResolution & { code?: AstAdapterFailureCode };
@@ -212,8 +248,44 @@ function findCardAnywhere(state: GameState, instanceId: string): CardInstance | 
   return state.landMagicZone?.instanceId === instanceId ? state.landMagicZone : undefined;
 }
 
-/** Static (state-independent) fail-closed preflight across every clause. */
-function staticPreflightFailure(ast: AiEffectAst): AstAdapterFailure | null {
+/** Returns true when a clause's timing matches the requested activation window. */
+function clauseMatchesActivationTiming(
+  clause: AiEffectClause,
+  activationTiming: AstActivationTiming,
+  exactGemPaid?: boolean
+): boolean {
+  if (activationTiming === 'ANY') return true;
+  const mode = clause.timing?.mode;
+  const event = clause.timing?.event;
+  if (clause.timing?.requiresExactGemPaid && exactGemPaid === false) return false;
+  switch (activationTiming) {
+    case 'ACTIVATED':
+      return mode === 'ACTIVATED';
+    case 'SUMMON_JUTI':
+      return mode !== 'ACTIVATED' && (!event || event === 'AVATAR_SUMMONED' || event === 'EXACT_COST');
+    case 'CONSTRUCT_BUILD':
+      return mode !== 'ACTIVATED' && (!event || event === 'AVATAR_SUMMONED');
+    case 'LAND_MAGIC':
+      return mode !== 'ACTIVATED' && (!event || event === 'MAGIC_PLAYED' || event === 'AVATAR_SUMMONED');
+    case 'MAGIC_CAST':
+      return mode !== 'ACTIVATED';
+    case 'ON_ATTACK':
+      return event === 'ATTACK_DECLARED' || event === 'BATTLE_STARTED';
+    case 'LAST_WORDS':
+      return event === 'AVATAR_DESTROYED' || event === 'AVATAR_DESTROYED_IN_BATTLE';
+    case 'LIFE_FLIP':
+      return event === 'LIFE_REVEALED';
+    default:
+      return true;
+  }
+}
+
+/** Static (state-independent) fail-closed preflight across selected clauses. */
+function staticPreflightFailure(
+  ast: AiEffectAst,
+  clausesToCompile: AiEffectClause[],
+  context: AstAdapterContext
+): AstAdapterFailure | null {
   if (ast.status !== 'COMPILE_CANDIDATE') {
     return fail('AST_NOT_COMPILE_CANDIDATE', `AST status "${ast.status}" is not executable; route to the Universal Manual Resolver`);
   }
@@ -224,11 +296,20 @@ function staticPreflightFailure(ast: AiEffectAst): AstAdapterFailure | null {
     if (clause.unresolved.length > 0) {
       return fail('AST_HAS_UNRESOLVED_CLAUSES', `Clause "${clause.sourceText}" has unresolved fragments: ${clause.unresolved.join('; ')}`);
     }
+  }
+  if (clausesToCompile.length === 0) {
+    const hasContinuousOnly = ast.clauses.every(clause => clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS');
+    if (hasContinuousOnly) {
+      return fail('CONTINUOUS_EFFECTS_ARE_PHASE_9_3', `AST contains continuous effects only; Phase 9.2 executes one-shot effects only`);
+    }
+    return fail('NO_MATCHING_TIMING_CLAUSE', `No one-shot clause matches activation timing "${context.activationTiming ?? 'ANY'}"`);
+  }
+  for (const clause of clausesToCompile) {
     if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') {
       return fail('CONTINUOUS_EFFECTS_ARE_PHASE_9_3', `Clause "${clause.sourceText}" is a continuous effect; Phase 9.2 executes one-shot effects only`);
     }
-    if (clause.timing?.frequency === 'ONCE_PER_TURN') {
-      return fail('ONCE_PER_TURN_NOT_TRACKED', `Clause "${clause.sourceText}" is once per turn; the adapter cannot enforce the usage cap`);
+    if (clause.timing?.frequency === 'ONCE_PER_TURN' && !context.sourceInstanceId) {
+      return fail('ONCE_PER_TURN_NOT_TRACKED', `Clause "${clause.sourceText}" is once per turn and requires sourceInstanceId`);
     }
     if (clause.effects.length === 0) {
       return fail('EMPTY_PLAN', `Clause "${clause.sourceText}" has no one-shot effect to execute`);
@@ -297,6 +378,13 @@ function compileCostStep(
 ): { ok: true; costs: EffectCost[] } | AstAdapterFailure {
   const cost = clause.cost!;
   const count = cost.count;
+  if (cost.kind === 'mill') {
+    const deck = state.players[actorId]?.deck ?? [];
+    if (deck.length < count) {
+      return fail('ILLEGAL_COST', `Clause "${clause.sourceText}" requires milling ${count} card(s) but Deck has only ${deck.length}`);
+    }
+    return { ok: true, costs: [{ kind: 'mill', playerId: actorId, count }] };
+  }
   if (costQueue.length < count) {
     return fail('MISSING_COST_BINDING', `Clause "${clause.sourceText}" requires ${count} cost card(s) but the context provides only ${costQueue.length}`);
   }
@@ -430,7 +518,9 @@ function compileEffectStep(
       if (invalid) return invalid;
       return { ok: true, effect: { kind: effect.kind, targetId } };
     }
-    case 'destroy_construct': {
+    case 'destroy_construct':
+    case 'bounce_construct':
+    case 'banish_construct': {
       if (candidates && candidates.length === 0) {
         return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal candidate for its selector`);
       }
@@ -444,7 +534,50 @@ function compileEffectStep(
       }
       const illegal = requireInCandidates([targetId], candidates, clause);
       if (illegal) return illegal;
-      return { ok: true, effect: { kind: 'destroy_construct', targetId } };
+      return { ok: true, effect: { kind: effect.kind, targetId } };
+    }
+    case 'sacrifice_avatar': {
+      if (candidates && candidates.length === 0) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal candidate for its selector`);
+      }
+      const ids = takeTargets(targetQueue, 1, clause);
+      if (ids.ok === false) return ids;
+      const targetId = ids.ids[0];
+      const found = findFieldAvatar(state, targetId);
+      if (!found || found.playerId !== actorId) {
+        return fail('ILLEGAL_TARGET', `Target ${targetId} for clause "${label}" is not an Avatar controlled by ${actorId}`);
+      }
+      const illegal = requireInCandidates([targetId], candidates, clause);
+      if (illegal) return illegal;
+      return { ok: true, effect: { kind: 'sacrifice_avatar', targetId } };
+    }
+    case 'schedule_avatar_destruction': {
+      if (candidates && candidates.length === 0) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal candidate for its selector`);
+      }
+      const ids = takeTargets(targetQueue, 1, clause);
+      if (ids.ok === false) return ids;
+      const targetId = ids.ids[0];
+      const invalid = validateAvatarTarget(state, targetId, clause, candidates);
+      if (invalid) return invalid;
+      return { ok: true, effect: { kind: 'schedule_avatar_destruction', targetId, playerId: actorId } };
+    }
+    case 'flip_life': {
+      const targetPlayerId = conditionPlayerId(state, effect.player, actorId);
+      if (!targetPlayerId) {
+        return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" targets opponent LIFE with ${survivingOpponentIds(state, actorId).length} surviving opponents`);
+      }
+      return {
+        ok: true,
+        effect: {
+          kind: 'flip_life',
+          playerId: targetPlayerId,
+          face: effect.face,
+          count: effect.count,
+          allowWhileCritical: effect.allowWhileCritical,
+          ...(effect.random !== undefined ? { random: effect.random } : {})
+        }
+      };
     }
     case 'return_to_deck': {
       if (candidates && candidates.length === 0) {
@@ -620,6 +753,50 @@ function compileEffectStep(
       }
       return fail('UNSUPPORTED_DURATION', `Clause "${label}" control-change duration ${effect.duration} has no verified engine mapping`);
     }
+    case 'cancel_pending_magic':
+      return { ok: true, effect: { kind: 'cancel_pending_magic' } };
+    case 'relocate_to_magic_zone': {
+      const bound = bindSelectedOrSourceTarget(clause, effect, context, targetQueue, candidates);
+      if (bound.ok === false) return bound;
+      const invalid = validateAvatarTarget(state, bound.targetId, clause, candidates);
+      if (invalid) return invalid;
+      return { ok: true, effect: { kind: 'relocate_avatar_to_magic_zone', targetId: bound.targetId, controllerId: actorId } };
+    }
+    case 'schedule_delayed_self_summon': {
+      if (!context.sourceInstanceId) {
+        return fail('MISSING_TARGET_BINDING', `Clause "${label}" requires sourceInstanceId for delayed self summon`);
+      }
+      return { ok: true, effect: { kind: 'schedule_delayed_summon', targetId: context.sourceInstanceId, playerId: actorId } };
+    }
+    case 'swap_cost_power': {
+      const bound = bindSelectedOrSourceTarget(clause, effect, context, targetQueue, candidates);
+      if (bound.ok === false) return bound;
+      const invalid = validateAvatarTarget(state, bound.targetId, clause, candidates);
+      if (invalid) return invalid;
+      return { ok: true, effect: { kind: 'swap_cost_and_power', targetId: bound.targetId, expiresAt: 'END_OF_BATTLE' } };
+    }
+    case 'destroy_magic_or_land_card':
+      return { ok: true, effect: { kind: 'destroy_magic_or_land_card', actorId } };
+    case 'bounce_from_magic_zone': {
+      const ids = takeTargets(targetQueue, 1, clause);
+      if (ids.ok === false) return ids;
+      const targetId = ids.ids[0];
+      const inMagicZone = survivingPlayerIds(state).some(playerId =>
+        state.players[playerId].magicZone.some(card => card.instanceId === targetId));
+      if (!inMagicZone) {
+        return fail('ILLEGAL_TARGET', `Target ${targetId} for clause "${label}" is not in any surviving player's Magic Zone`);
+      }
+      const illegal = requireInCandidates([targetId], candidates, clause);
+      if (illegal) return illegal;
+      return { ok: true, effect: { kind: 'bounce_avatar_from_magic_zone', targetId, actorId } };
+    }
+    case 'suppress_ready_after_attack': {
+      const targetId = context.eventSubjectInstanceId ?? context.sourceInstanceId;
+      if (!targetId) {
+        return fail('MISSING_TARGET_BINDING', `Clause "${label}" requires eventSubjectInstanceId or sourceInstanceId`);
+      }
+      return { ok: true, effect: { kind: 'suppress_ready_after_attack', targetId } };
+    }
     default:
       return fail('UNSUPPORTED_EFFECT_KIND', `Effect kind "${(effect as { kind: string }).kind}" has no verified one-shot adapter mapping`);
   }
@@ -656,7 +833,18 @@ export function compileAstToEffectPlan(
   ast: AiEffectAst,
   context: AstAdapterContext
 ): AstAdapterResult {
-  const staticFailure = staticPreflightFailure(ast);
+  const activationTiming = context.activationTiming ?? 'ANY';
+  const indexedClauses = ast.clauses
+    .map((clause, index) => ({ clause, index }))
+    .filter(({ clause }) => {
+      if (activationTiming !== 'ANY' && clause.effects.length === 0 && clause.continuousEffects.length > 0) {
+        return false;
+      }
+      return clauseMatchesActivationTiming(clause, activationTiming, context.exactGemPaid);
+    });
+  const clausesToCompile = indexedClauses.map(entry => entry.clause);
+
+  const staticFailure = staticPreflightFailure(ast, clausesToCompile, context);
   if (staticFailure) return staticFailure;
   const actorId = context.actorId;
   if (!state.players[actorId]) {
@@ -668,9 +856,18 @@ export function compileAstToEffectPlan(
   const costs: EffectCost[] = [];
   const effects: EffectDefinition[] = [];
   const sequence: NonNullable<EffectPlan['sequence']> = [];
+  const oncePerTurnUsageKeys: string[] = [];
   let pendingChoiceRequired = false;
 
-  for (const [clauseIndex, clause] of ast.clauses.entries()) {
+  for (const [positionIndex, { clause, index: clauseIndex }] of indexedClauses.entries()) {
+    if (clause.timing?.frequency === 'ONCE_PER_TURN' && context.sourceInstanceId) {
+      const usageKey = `${state.turnNumber}:${actorId}:${context.sourceInstanceId}:ai-ast:${clauseIndex}`;
+      if (state.triggerUsage?.includes(usageKey)) {
+        return fail('ONCE_PER_TURN_ALREADY_USED', `ความสามารถ "${clause.sourceText}" ใช้ไปแล้วในเทิร์นนี้ (เทิร์นละครั้ง)`);
+      }
+      oncePerTurnUsageKeys.push(usageKey);
+    }
+
     const compiledConditions = compileConditions(state, clause, actorId);
     if (compiledConditions.ok === false) return compiledConditions;
     conditions.push(...compiledConditions.conditions);
@@ -694,7 +891,7 @@ export function compileAstToEffectPlan(
       if (compiled.pendingChoice) {
         // A pending player choice must be the plan's final step; anything after
         // it would run before the choice resolves and break All-or-Nothing.
-        if (clauseIndex !== ast.clauses.length - 1 || clause.effects.length !== 1) {
+        if (positionIndex !== indexedClauses.length - 1 || clause.effects.length !== 1) {
           return fail('PENDING_CHOICE_MUST_BE_FINAL_STEP', `Clause "${clause.sourceText}" opens a player choice and must be the final single-effect clause`);
         }
         pendingChoiceRequired = true;
@@ -710,6 +907,7 @@ export function compileAstToEffectPlan(
   return {
     ok: true,
     pendingChoiceRequired,
+    ...(oncePerTurnUsageKeys.length > 0 ? { oncePerTurnUsageKeys } : {}),
     plan: {
       actorId,
       ...(context.sourceCardType ? { sourceCardType: context.sourceCardType } : {}),
@@ -735,7 +933,17 @@ export function executeAstOneShot(
   const compiled = compileAstToEffectPlan(state, ast, context);
   if (compiled.ok === false) return { ok: false, state, logs: [], reason: compiled.reason, code: compiled.code };
   const result = resolveEffectPlan(state, compiled.plan);
-  return result.ok ? result : { ...result, code: 'ENGINE_REJECTED' };
+  if (!result.ok) return { ...result, code: 'ENGINE_REJECTED' };
+  if (compiled.oncePerTurnUsageKeys?.length) {
+    return {
+      ...result,
+      state: {
+        ...result.state,
+        triggerUsage: [...(result.state.triggerUsage ?? []), ...compiled.oncePerTurnUsageKeys]
+      }
+    };
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -888,4 +1096,91 @@ export function registerAstContinuousEffects(
     sourceInstanceId: context.sourceInstanceId,
     registeredCount: continuous.length
   };
+}
+
+export interface AstInputRequirement {
+  kind: 'TARGET' | 'COST';
+  costKind?: 'discard_from_hand' | 'sacrifice_avatar';
+  targetScope: 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'ANY_AVATAR' | 'CONSTRUCT' | 'CARD';
+  count: number;
+  candidateIds: string[];
+  prompt: string;
+}
+
+/**
+ * Inspects the first missing cost or target binding required to execute `ast`
+ * under `context`, returning legal candidate instanceIds so the UI can prompt
+ * the player instead of immediately falling back to Manual Override.
+ */
+export function inspectAstInputRequirement(
+  state: GameState,
+  ast: AiEffectAst,
+  context: AstAdapterContext
+): AstInputRequirement | null {
+  const actorId = context.actorId;
+  const player = state.players[actorId];
+  if (!player) return null;
+  const activationTiming = context.activationTiming ?? 'ANY';
+  const providedCosts = new Set(context.costInstanceIds ?? []);
+  const providedTargets = new Set(context.selectedTargetIds ?? []);
+
+  for (const clause of ast.clauses) {
+    if (activationTiming !== 'ANY' && clause.effects.length === 0 && clause.continuousEffects.length > 0) continue;
+    if (!clauseMatchesActivationTiming(clause, activationTiming, context.exactGemPaid)) continue;
+
+    if (clause.cost && (clause.cost.kind === 'discard_from_hand' || clause.cost.kind === 'sacrifice_avatar')) {
+      const selector = 'selector' in clause.cost ? clause.cost.selector ?? null : null;
+      const pool = clause.cost.kind === 'discard_from_hand' ? player.hand : player.avatarZone;
+      const candidates = pool
+        .filter(card => !providedCosts.has(card.instanceId) && selectorMatchesCard(card, selector))
+        .map(card => card.instanceId);
+      if (providedCosts.size < clause.cost.count) {
+        return {
+          kind: 'COST',
+          costKind: clause.cost.kind,
+          targetScope: clause.cost.kind === 'sacrifice_avatar' ? 'OWN_AVATAR' : 'CARD',
+          count: clause.cost.count - providedCosts.size,
+          candidateIds: candidates,
+          prompt: clause.cost.kind === 'discard_from_hand'
+            ? `เลือกทิ้งการ์ดบนมือ ${clause.cost.count - providedCosts.size} ใบ เพื่อจ่าย Cost`
+            : `เลือกเซ่นไหว้ Avatar ฝ่ายเรา ${clause.cost.count - providedCosts.size} ใบ เพื่อจ่าย Cost`
+        };
+      }
+    }
+
+    const selector = clause.selector ?? null;
+    for (const effect of clause.effects) {
+      const needsSelectedTarget =
+        ('target' in effect && (effect.target === 'selected_avatar' || effect.target === 'selected_construct' || effect.target === 'selected_card')) ||
+        effect.kind === 'bounce_from_magic_zone';
+      if (!needsSelectedTarget) continue;
+
+      const controller = selector?.controller ?? 'either';
+      const targetScope: AstInputRequirement['targetScope'] =
+        effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' ? 'CONSTRUCT'
+        : effect.kind === 'return_to_deck' || effect.kind === 'bounce_from_magic_zone' ? 'CARD'
+        : controller === 'self' ? 'OWN_AVATAR'
+        : controller === 'opponent' ? 'OPPONENT_AVATAR'
+        : 'ANY_AVATAR';
+
+      const defaultSelector: AstSelector = selector ?? {
+        controller: effect.kind === 'sacrifice_avatar' ? 'self' : effect.kind === 'change_control' ? 'opponent' : 'either',
+        cardTypes: targetScope === 'CONSTRUCT' ? ['Construct'] : targetScope === 'CARD' ? [] : ['Avatar'],
+        zones: effect.kind === 'bounce_from_magic_zone' ? ['Magic Zone'] : targetScope === 'CONSTRUCT' ? ['Construct Zone'] : ['บนสนาม']
+      };
+      const candidates = resolveSelectorCandidates(state, defaultSelector, actorId)
+        .filter(id => !providedTargets.has(id));
+      const needed = 'count' in effect && typeof effect.count === 'number' ? effect.count : 1;
+      if (providedTargets.size < needed) {
+        return {
+          kind: 'TARGET',
+          targetScope,
+          count: needed - providedTargets.size,
+          candidateIds: candidates,
+          prompt: `เลือกเป้าหมายสำหรับ "${clause.sourceText}" (${needed - providedTargets.size} ใบ)`
+        };
+      }
+    }
+  }
+  return null;
 }

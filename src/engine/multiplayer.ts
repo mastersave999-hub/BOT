@@ -632,9 +632,18 @@ export type NetMessage =
   | { type: 'HELL_CHOICE_COMMAND'; command: HellChoiceCommand }
   | { type: 'MANUAL_OVERRIDE_COMMAND'; command: ManualOverrideCommand }
   /** Guest -> host: ask the host to run the AI runtime fallback for a played card on the canonical state. */
-  | { type: 'AI_RESOLUTION_REQUEST'; requestId: string; actorId: string; sourceCardInstanceId: string }
+  | {
+    type: 'AI_RESOLUTION_REQUEST';
+    requestId: string;
+    actorId: string;
+    sourceCardInstanceId: string;
+    activationTiming?: string;
+    exactGemPaid?: boolean;
+    selectedTargetIds?: string[];
+    costInstanceIds?: string[];
+  }
   /** Host -> guests: outcome of an AI resolution request (state changes ride the regular SYNC broadcast). */
-  | { type: 'AI_RESOLUTION_RESULT'; requestId: string; actorId: string; outcome: 'EXECUTED' | 'MANUAL'; reason?: string }
+  | { type: 'AI_RESOLUTION_RESULT'; requestId: string; actorId: string; outcome: 'EXECUTED' | 'SKIPPED' | 'MANUAL'; reason?: string }
   | { type: 'PING' }
   | { type: 'LEAVE' };
 
@@ -787,8 +796,14 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (message.type === 'AI_RESOLUTION_REQUEST') {
         if (typeof message.sourceCardInstanceId !== 'string' || message.sourceCardInstanceId.length === 0 ||
           message.sourceCardInstanceId.length > 128) return null;
+        if (message.activationTiming !== undefined && (typeof message.activationTiming !== 'string' || message.activationTiming.length > 40)) return null;
+        if (message.exactGemPaid !== undefined && typeof message.exactGemPaid !== 'boolean') return null;
+        if (message.selectedTargetIds !== undefined && (!Array.isArray(message.selectedTargetIds) || message.selectedTargetIds.length > 10 ||
+          message.selectedTargetIds.some(id => typeof id !== 'string' || id.length > 128))) return null;
+        if (message.costInstanceIds !== undefined && (!Array.isArray(message.costInstanceIds) || message.costInstanceIds.length > 10 ||
+          message.costInstanceIds.some(id => typeof id !== 'string' || id.length > 128))) return null;
       } else {
-        if (message.outcome !== 'EXECUTED' && message.outcome !== 'MANUAL') return null;
+        if (message.outcome !== 'EXECUTED' && message.outcome !== 'SKIPPED' && message.outcome !== 'MANUAL') return null;
         if (message.reason !== undefined && (typeof message.reason !== 'string' || message.reason.length > 300)) return null;
       }
       return decoded as NetMessage;

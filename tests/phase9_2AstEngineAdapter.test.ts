@@ -506,35 +506,55 @@ describe('Phase 9.2 fail-closed preflight', () => {
     expect(continuous.ok).toBe(false);
     if (!continuous.ok) expect(continuous.code).toBe('CONTINUOUS_EFFECTS_ARE_PHASE_9_3');
 
-    const oncePerTurn = executeAstOneShot(state, ast('BT-26', [
+    const missingSource = executeAstOneShot(state, ast('BT-26', [
       clause({
         sourceText: 'เทิร์นละครั้ง: จั่วการ์ด 1 ใบ',
         timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' },
         effects: [{ kind: 'draw_self', count: 1 }]
       })
     ]), { actorId: 'p1' });
-    expect(oncePerTurn.ok).toBe(false);
-    if (!oncePerTurn.ok) expect(oncePerTurn.code).toBe('ONCE_PER_TURN_NOT_TRACKED');
+    expect(missingSource.ok).toBe(false);
+    if (!missingSource.ok) expect(missingSource.code).toBe('ONCE_PER_TURN_NOT_TRACKED');
+
+    const firstUse = executeAstOneShot(state, ast('BT-26', [
+      clause({
+        sourceText: 'เทิร์นละครั้ง: จั่วการ์ด 1 ใบ',
+        timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]), { actorId: 'p1', sourceInstanceId: 'p1-cons-1' });
+    expect(firstUse.ok).toBe(true);
+    expect(firstUse.state.players.p1.hand).toHaveLength(2);
+
+    const secondUse = executeAstOneShot(firstUse.state, ast('BT-26', [
+      clause({
+        sourceText: 'เทิร์นละครั้ง: จั่วการ์ด 1 ใบ',
+        timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]), { actorId: 'p1', sourceInstanceId: 'p1-cons-1' });
+    expect(secondUse.ok).toBe(false);
+    if (!secondUse.ok) expect(secondUse.code).toBe('ONCE_PER_TURN_ALREADY_USED');
   });
 
-  it('rejects effect kinds and cost kinds without a verified adapter mapping', () => {
+  it('supports mill cost atomically and rejects effect kinds without a verified adapter mapping', () => {
     const state = duelState();
     const unsupportedKind = executeAstOneShot(state, ast('BT-27', [
-      clause({ sourceText: 'ยกเลิก Magic ที่กำลังเล่น', effects: [{ kind: 'cancel_pending_magic' }] })
+      clause({ sourceText: 'ป้องกันการเปลี่ยนการควบคุม', effects: [{ kind: 'grant_control_change_immunity' }] })
     ]), { actorId: 'p1' });
     expect(unsupportedKind.ok).toBe(false);
     if (!unsupportedKind.ok) expect(unsupportedKind.code).toBe('UNSUPPORTED_EFFECT_KIND');
 
-    const unsupportedCost = executeAstOneShot(state, ast('BT-28', [
+    const millCost = executeAstOneShot(state, ast('BT-28', [
       clause({
-        sourceText: 'ธรณีสูบ 2 ใบ : จั่วการ์ด 1 ใบ',
-        cost: { kind: 'mill', count: 2 },
+        sourceText: 'ธรณีสูบ 1 ใบ : จั่วการ์ด 1 ใบ',
+        cost: { kind: 'mill', count: 1 },
         effects: [{ kind: 'draw_self', count: 1 }]
       })
     ]), { actorId: 'p1' });
-    expect(unsupportedCost.ok).toBe(false);
-    if (!unsupportedCost.ok) expect(unsupportedCost.code).toBe('UNSUPPORTED_COST_KIND');
-    expect(state.players.p1.deck).toHaveLength(2);
+    expect(millCost.ok).toBe(true);
+    expect(millCost.state.players.p1.hell).toHaveLength(1);
+    expect(millCost.state.players.p1.hand).toHaveLength(2);
   });
 
   it('never mutates GameState when compilation fails closed', () => {
@@ -628,11 +648,15 @@ describe('Phase 9.2 regression guard', () => {
     // suite (effectResolver, cardTextAdapter, phase4CardVerification, ...)
     // runs in the same `npm test` pass to prove zero engine regressions.
     expect(SUPPORTED_ONE_SHOT_AST_KINDS).toEqual([
-      'draw_self', 'modify_power', 'set_power', 'change_symbol',
-      'destroy_avatar', 'bounce_avatar', 'banish_avatar', 'destroy_construct',
-      'return_to_deck', 'scout_cards', 'mill_self', 'search_deck_to_hand',
-      'search_deck_or_hell_to_hand', 'recover_from_hell', 'summon_from_hell',
-      'grant_keyword', 'change_control'
+      'draw_self', 'modify_power', 'schedule_avatar_destruction', 'set_power', 'change_symbol',
+      'flip_life', 'destroy_avatar', 'bounce_avatar', 'banish_avatar',
+      'destroy_construct', 'bounce_construct', 'banish_construct',
+      'return_to_deck', 'sacrifice_avatar', 'scout_cards', 'mill_self',
+      'cancel_pending_magic', 'search_deck_to_hand', 'search_deck_or_hell_to_hand',
+      'recover_from_hell', 'summon_from_hell', 'grant_keyword',
+      'relocate_to_magic_zone', 'schedule_delayed_self_summon', 'swap_cost_power',
+      'destroy_magic_or_land_card', 'bounce_from_magic_zone', 'suppress_ready_after_attack',
+      'change_control'
     ]);
   });
 });

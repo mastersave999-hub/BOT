@@ -10,7 +10,14 @@ import {
   type EffectCacheStore
 } from './effectCache';
 import { normalizeCardText, validateCompiledAst, type AiEffectAst, type CompiledEffectAst } from './effectAst';
-import { executeAstOneShot, registerAstContinuousEffects, type AstAdapterContext } from './astEngineAdapter';
+import {
+  executeAstOneShot,
+  inspectAstInputRequirement,
+  registerAstContinuousEffects,
+  type AstActivationTiming,
+  type AstAdapterContext,
+  type AstInputRequirement
+} from './astEngineAdapter';
 import { isTransientCompileFailureReason } from './effectCompilerCore';
 import type { ExecutionMode } from './executionMode';
 
@@ -65,14 +72,24 @@ export type RuntimeFallbackOutcome =
     logs: string[];
     /** Where the compiled AST came from for this execution. */
     source: 'CACHE' | 'NETWORK';
-    kind: 'ONE_SHOT' | 'CONTINUOUS';
+    kind: 'ONE_SHOT' | 'CONTINUOUS' | 'MIXED';
     registeredContinuous?: number;
+  }
+  | {
+    outcome: 'NEEDS_INPUT';
+    state: GameState;
+    requirement: AstInputRequirement;
+    source: 'CACHE' | 'NETWORK';
   }
   | { outcome: 'MANUAL'; state: GameState; code: string; reason: string }
   | { outcome: 'SKIPPED'; state: GameState; reason: string };
 
 export interface RuntimeFallbackOptions {
   actorId: string;
+  /** Optional trigger/activation timing filter (SUMMON_JUTI, CONSTRUCT_BUILD, LAND_MAGIC, ACTIVATED, etc.). */
+  activationTiming?: AstActivationTiming;
+  /** Whether exact GEM cost was paid (for จุติ-พอดี). */
+  exactGemPaid?: boolean;
   /** Player-chosen targets, consumed in clause order. Never taken from the AI. */
   selectedTargetIds?: string[];
   /** Player-chosen cost cards, consumed in clause order. Never taken from the AI. */
@@ -125,6 +142,26 @@ export function loadPrecompiledEffectArtifact(artifact: unknown): { loaded: numb
   const { store, loaded, rejected } = createReadOnlyJsonArtifactStore(artifact);
   artifactStore = store;
   return { loaded, rejected };
+}
+
+let precompiledLoadAttempted = false;
+
+/**
+ * Best-effort browser loader: fetches `/precompiled-card-effects.json` once
+ * on client startup if present. Missing 404s or invalid JSON are ignored
+ * silently so matches without a precompiled artifact work identically.
+ */
+export async function ensurePrecompiledArtifactLoaded(): Promise<void> {
+  if (precompiledLoadAttempted || artifactStore !== null || typeof window === 'undefined') return;
+  precompiledLoadAttempted = true;
+  try {
+    const response = await fetch('/precompiled-card-effects.json', { cache: 'force-cache' });
+    if (!response.ok) return;
+    const json: unknown = await response.json();
+    loadPrecompiledEffectArtifact(json);
+  } catch {
+    // Optional artifact; silent no-op when absent.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -369,46 +406,95 @@ function executeCompiledAst(
   astSource: 'CACHE' | 'NETWORK'
 ): RuntimeFallbackOutcome {
   const shape = astExecutionShape(ast);
-  if (shape === 'MIXED') return manualOutcome(state, 'AI_AST_MIXED_CLAUSES');
+  const hasContinuous = shape === 'CONTINUOUS' || shape === 'MIXED';
+  const hasOneShot = shape === 'ONE_SHOT' || shape === 'MIXED';
 
   const context: AstAdapterContext = {
     actorId: options.actorId,
     sourceInstanceId: source.instanceId,
     sourceCardType: source.card.type,
+    ...(options.activationTiming ? { activationTiming: options.activationTiming } : {}),
+    ...(options.exactGemPaid !== undefined ? { exactGemPaid: options.exactGemPaid } : {}),
     ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
     ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
     ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
   };
 
-  if (shape === 'CONTINUOUS') {
-    const registration = registerAstContinuousEffects(state, ast, context);
+  let workingState = state;
+  let registeredCount = 0;
+  const logs: string[] = [];
+
+  // Register continuous effects first (except when explicitly activating an ACTIVATED ability,
+  // where continuous effects are already on the field card).
+  if (hasContinuous && options.activationTiming !== 'ACTIVATED') {
+    const registration = registerAstContinuousEffects(workingState, ast, context);
     if (!registration.ok) {
       const code = (registration as { code?: string }).code ?? 'UNKNOWN';
       return manualOutcome(state, `AI_REGISTRATION_${code}`);
     }
-    const recomputed = recomputeContinuousEffects(registration.state);
+    workingState = recomputeContinuousEffects(registration.state);
+    registeredCount = registration.registeredCount;
+    logs.push(`AI ลงทะเบียนผลต่อเนื่องของ "${source.card.name}" สำเร็จ (${registeredCount} ผล)`);
+  }
+
+  if (!hasOneShot) {
     return {
       outcome: 'EXECUTED',
-      state: recomputed,
-      logs: [`AI ลงทะเบียนผลต่อเนื่องของ "${source.card.name}" สำเร็จ (${registration.registeredCount} ผล)`],
+      state: workingState,
+      logs,
       source: astSource,
       kind: 'CONTINUOUS',
-      registeredContinuous: registration.registeredCount
+      registeredContinuous: registeredCount
     };
   }
 
   // executeAstOneShot compiles the plan with full preflight (zero Cost on any
   // rejection) and resolves it inside the gameTransaction rollback.
-  const result = executeAstOneShot(state, ast, context);
+  const result = executeAstOneShot(workingState, ast, context);
   if (!result.ok) {
+    if (result.code === 'NO_MATCHING_TIMING_CLAUSE') {
+      if (registeredCount > 0) {
+        return {
+          outcome: 'EXECUTED',
+          state: workingState,
+          logs,
+          source: astSource,
+          kind: 'CONTINUOUS',
+          registeredContinuous: registeredCount
+        };
+      }
+      if (options.activationTiming && options.activationTiming !== 'ACTIVATED' && options.activationTiming !== 'ANY') {
+        return {
+          outcome: 'SKIPPED',
+          state,
+          reason: `การ์ด "${source.card.name}" ไม่มีความสามารถที่ทำงานในจังหวะนี้`
+        };
+      }
+    }
+    if (result.code === 'MISSING_TARGET_BINDING' || result.code === 'MISSING_COST_BINDING') {
+      const requirement = inspectAstInputRequirement(workingState, ast, context);
+      if (requirement && requirement.candidateIds.length > 0) {
+        return {
+          outcome: 'NEEDS_INPUT',
+          state: workingState,
+          requirement,
+          source: astSource
+        };
+      }
+      return manualOutcome(state, 'AI_ADAPTER_NO_LEGAL_TARGET');
+    }
     return manualOutcome(state, result.code ? `AI_ADAPTER_${result.code}` : 'AI_ADAPTER_ENGINE_REJECTED');
   }
+
+  const finalState = recomputeContinuousEffects(result.state);
+  logs.push(`AI แก้ผล "${source.card.name}" สำเร็จตาม Rule Book 3.2`);
   return {
     outcome: 'EXECUTED',
-    state: result.state,
-    logs: [`AI แก้ผล "${source.card.name}" สำเร็จตาม Rule Book 3.2`],
+    state: finalState,
+    logs,
     source: astSource,
-    kind: 'ONE_SHOT'
+    kind: registeredCount > 0 ? 'MIXED' : 'ONE_SHOT',
+    ...(registeredCount > 0 ? { registeredContinuous: registeredCount } : {})
   };
 }
 
@@ -432,5 +518,7 @@ const THAI_FALLBACK_REASONS: Record<string, string> = {
   AI_COMPILE_UNVERIFIED: 'ผลคอมไพล์ AI ยังมีส่วนที่ไม่ยืนยัน — เปิดตัวแก้ผลด้วยมือ',
   AI_COMPILE_INVALID: 'ผลจาก AI ไม่ผ่านการตรวจสอบ schema — เปิดตัวแก้ผลด้วยมือ',
   AI_EXECUTION_MODE_BLOCKED: 'การ์ดนี้ถูกตั้งค่าให้แก้ผลด้วยมือ — เปิดตัวแก้ผลด้วยมือ',
-  AI_AST_MIXED_CLAUSES: 'ผลคอมไพล์ผสมผลชั่วขณะและผลต่อเนื่อง — เปิดตัวแก้ผลด้วยมือ'
+  AI_AST_MIXED_CLAUSES: 'ผลคอมไพล์ผสมผลชั่วขณะและผลต่อเนื่อง — เปิดตัวแก้ผลด้วยมือ',
+  AI_ADAPTER_ONCE_PER_TURN_ALREADY_USED: 'ความสามารถนี้ใช้ได้เทิร์นละครั้ง และใช้ไปแล้วในเทิร์นนี้',
+  AI_ADAPTER_NO_LEGAL_TARGET: 'ไม่มีเป้าหมายหรือเงื่อนไขที่ถูกต้องสำหรับความสามารถนี้ (All-or-Nothing)'
 };

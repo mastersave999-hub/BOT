@@ -299,7 +299,7 @@ describe('Phase 9.5 runtime fallback pipeline', () => {
     expect(fetchCalls).toBe(1);
   });
 
-  it('fails closed on adapter preflight rejection with zero state mutation', async () => {
+  it('prompts NEEDS_INPUT when a target is missing and fails closed to MANUAL when no legal target exists', async () => {
     const card = unverifiedMagicCard('BT-9507');
     const state = buildState([
       { id: 'p1', avatarZone: [instance(makeCard(), 'p1-avatar', 'p1')] },
@@ -313,24 +313,51 @@ describe('Phase 9.5 runtime fallback pipeline', () => {
     const outcome = await attemptRuntimeCardResolution(state, instance(card, 'm1', 'p1'), {
       actorId: 'p1', cache, fetchCompile: async () => ({ fallback: true, reason: 'TIMEOUT' })
     });
-    expect(outcome.outcome).toBe('MANUAL');
+    expect(outcome.outcome).toBe('NEEDS_INPUT');
     expect(outcome.state).toBe(state);
     expect(outcome.state.players['p2'].avatarZone[0].instanceId).toBe('p2-avatar');
+
+    const emptyField = buildState([{ id: 'p1' }, { id: 'p2' }]);
+    const noTargetOutcome = await attemptRuntimeCardResolution(emptyField, instance(card, 'm1', 'p1'), {
+      actorId: 'p1', cache, fetchCompile: async () => ({ fallback: true, reason: 'TIMEOUT' })
+    });
+    expect(noTargetOutcome.outcome).toBe('MANUAL');
+    expect(noTargetOutcome.state).toBe(emptyField);
   });
 
-  it('routes a mixed one-shot + continuous AST to manual instead of partially applying it', async () => {
-    const card = unverifiedMagicCard('BT-9508');
-    const state = buildState([{ id: 'p1' }, { id: 'p2' }]);
+  it('executes a mixed one-shot + continuous AST on a Land Magic source and rolls back if registration fails', async () => {
+    const landCard = makeCard({ printId: 'BT-9508-LAND', type: 'Magic', subtype: 'Land', mainEffect: UNPARSED_TEXT });
+    const landInstance = instance(landCard, 'land-mix-1', 'p1');
+    const fieldState = buildState([
+      { id: 'p1', deck: [instance(makeCard(), 'deck-1', 'p1')], avatarZone: [instance(makeCard(), 'p1-avatar', 'p1')] },
+      { id: 'p2' }
+    ], { landMagicZone: landInstance });
     const cache = new EffectCache(new InMemoryLruEffectCacheStore());
-    seedCompileCandidate(cache, card, ast(card.printId, [
+    seedCompileCandidate(cache, landCard, ast(landCard.printId, [
+      clause({ sourceText: UNPARSED_TEXT, effects: [{ kind: 'draw_self', count: 1 }] }),
+      clause({ sourceText: UNPARSED_TEXT, continuousEffects: [{ layer: 2, powerMod: 100, targetController: 'ANY' }] })
+    ]));
+    const executed = await attemptRuntimeCardResolution(fieldState, landInstance, {
+      actorId: 'p1', activationTiming: 'LAND_MAGIC', cache, fetchCompile: async () => ({ fallback: true, reason: 'TIMEOUT' })
+    });
+    expect(executed.outcome).toBe('EXECUTED');
+    if (executed.outcome === 'EXECUTED') {
+      expect(executed.kind).toBe('MIXED');
+      expect(executed.state.players.p1.hand).toHaveLength(1);
+      expect(executed.state.landMagicZone?.aiCompiledContinuousEffects).toHaveLength(1);
+    }
+
+    const normalCard = unverifiedMagicCard('BT-9508');
+    const emptyState = buildState([{ id: 'p1' }, { id: 'p2' }]);
+    seedCompileCandidate(cache, normalCard, ast(normalCard.printId, [
       clause({ sourceText: UNPARSED_TEXT, effects: [{ kind: 'draw_self', count: 1 }] }),
       clause({ sourceText: UNPARSED_TEXT, continuousEffects: [{ layer: 2, powerMod: 100 }] })
     ]));
-    const outcome = await attemptRuntimeCardResolution(state, instance(card, 'm1', 'p1'), {
+    const outcome = await attemptRuntimeCardResolution(emptyState, instance(normalCard, 'm1', 'p1'), {
       actorId: 'p1', cache, fetchCompile: async () => ({ fallback: true, reason: 'TIMEOUT' })
     });
     expect(outcome.outcome).toBe('MANUAL');
-    expect(outcome.state).toBe(state);
+    expect(outcome.state).toBe(emptyState);
   });
 
   it('AUTO_DISABLED blocks auto-execution while preserving the compiled cache entry', async () => {
