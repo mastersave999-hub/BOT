@@ -364,7 +364,7 @@ export function executeCardAbility(
   state: GameState,
   actorId: string,
   sourceCard: CardInstance,
-  triggerType: 'SUMMON_JUTI' | 'MAGIC_CAST' | 'LAND_MAGIC' | 'ON_ATTACK' | 'LAST_WORDS' | 'LIFE_FLIP' | 'CONSTRUCT_ACTIVATE',
+  triggerType: 'SUMMON_JUTI' | 'MAGIC_CAST' | 'LAND_MAGIC' | 'ON_ATTACK' | 'LAST_WORDS' | 'LIFE_FLIP' | 'CONSTRUCT_ACTIVATE' | 'CARD_TEXT_ACTIVATE',
   targetAvatarId?: string
 ): { state: GameState; logs: string[] } {
   const logs: string[] = [];
@@ -387,6 +387,7 @@ export function executeCardAbility(
       case 'LAST_WORDS': return parsed.hasLastWords;
       case 'LIFE_FLIP': return sourceCard.card.type === 'Life';
       case 'CONSTRUCT_ACTIVATE': return sourceCard.card.type === 'Construct';
+      case 'CARD_TEXT_ACTIVATE': return parseCardText(sourceCard.card).clauses.some(clause => clause.timing.mode === 'ACTIVATED');
       default: return false;
     }
   })();

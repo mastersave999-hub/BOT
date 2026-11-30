@@ -467,6 +467,7 @@ function parseClause(source: string): ParsedCardTextClause {
       keywords: [],
       keywordSpecs: [],
       timing: {},
+      conditions: [],
       recognizedInherentRule: true,
       quotedReferences: [],
       exactNameReferences: [],

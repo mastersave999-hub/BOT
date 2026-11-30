@@ -64,7 +64,7 @@ function getReactionTargetRequirement(card: Card): {
       return { requiresAvatarTarget: true, targetScope: 'OPPONENT_AVATAR', defaultSourceTarget: true };
     }
     if (effects.some(effect => effect.kind === 'kd04_020_battle_mod_recover') ||
-      effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.target === 'all_avatars')) {
+      effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'ALL_FIELD')) {
       return { requiresAvatarTarget: false, targetScope: 'NONE' };
     }
   }
