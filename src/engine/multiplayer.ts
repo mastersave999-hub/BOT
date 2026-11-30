@@ -254,6 +254,78 @@ function isEliminationSafePlayerOrder(previous: GameState, incoming: GameState):
   });
 }
 
+/**
+ * Deterministic JSON-ish serialization for state comparison across peers.
+ * Sorts object keys (a guest's view and the host's canonical are built through
+ * different construction paths) and renders Sets as sorted arrays.
+ */
+function stableStringify(value: unknown): string {
+  if (value instanceof Set) return JSON.stringify([...value].sort());
+  if (Array.isArray(value)) return `[${value.map(item => stableStringify(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Rule Book 3.2 p.19 — a guest resolving its opening-hand Mulligan is not the
+ * active turn player, so the regular active-player sync rule cannot judge it.
+ * The mulligan sync may only touch the sender's own hand/deck (bury selection,
+ * replacement draw, shuffle) and advance the Mulligan gate one seat.
+ */
+function isLegalMulliganSync(previous: GameState, incoming: GameState, senderId: string): boolean {
+  if (incoming.currentPhase !== previous.currentPhase ||
+    incoming.currentTurnPlayerIndex !== previous.currentTurnPlayerIndex ||
+    incoming.turnNumber !== previous.turnNumber ||
+    incoming.reactionWindow || previous.reactionWindow ||
+    incoming.pendingEndPhaseDiscardPlayerId || incoming.pendingDeckChoice ||
+    incoming.pendingHellChoice || incoming.pendingDeckSearchVerification ||
+    incoming.pendingExitPrevention || incoming.pendingManualOverride) return false;
+  // Every other player must be byte-equivalent to the sender's redacted view of
+  // the host canonical — the mulligan may not touch anyone else's zones.
+  const expectedView = redactLifeCardsForViewer(previous, senderId);
+  for (const playerId of Object.keys(previous.players)) {
+    if (playerId === senderId) continue;
+    if (stableStringify(incoming.players[playerId]) !== stableStringify(expectedView.players[playerId])) return false;
+  }
+  const before = previous.players[senderId];
+  const after = incoming.players[senderId];
+  if (!before || !after) return false;
+  // Hand size is preserved (bury N, draw N) and the hand∪deck instance multiset
+  // is conserved; replacements must come from the previous deck and buried cards
+  // must land in the deck.
+  if (after.hand.length !== before.hand.length) return false;
+  const zoneIds = (player: typeof before) => [...player.hand, ...player.deck].map(card => card.instanceId).sort();
+  if (JSON.stringify(zoneIds(before)) !== JSON.stringify(zoneIds(after))) return false;
+  const afterHandIds = new Set(after.hand.map(card => card.instanceId));
+  const afterDeckIds = new Set(after.deck.map(card => card.instanceId));
+  if (!before.hand.every(card => afterHandIds.has(card.instanceId) || afterDeckIds.has(card.instanceId))) return false;
+  if (!after.hand.every(card => before.hand.some(item => item.instanceId === card.instanceId) ||
+    before.deck.some(item => item.instanceId === card.instanceId))) return false;
+  // The sender's non-mulligan zones are untouched.
+  const { hand: _beforeHand, deck: _beforeDeck, ...beforeRest } = before;
+  const { hand: _afterHand, deck: _afterDeck, ...afterRest } = after;
+  if (stableStringify(beforeRest) !== stableStringify(afterRest)) return false;
+  // The Mulligan gate advances exactly one seat: sender marked completed.
+  const previousCompleted = previous.mulliganCompletedPlayerIds ?? [];
+  const expectedCompleted = [...previousCompleted, senderId].sort();
+  const incomingCompleted = [...(incoming.mulliganCompletedPlayerIds ?? [])].sort();
+  if (JSON.stringify(incomingCompleted) !== JSON.stringify(expectedCompleted)) return false;
+  const expectedPending = previous.playerOrder.find(id => !expectedCompleted.includes(id)) ?? undefined;
+  if ((incoming.pendingMulliganPlayerId ?? undefined) !== (expectedPending ?? undefined)) return false;
+  // Only one MULLIGAN log entry by the sender may be appended.
+  if (incoming.eventLog.length < previous.eventLog.length ||
+    incoming.eventLog.length > previous.eventLog.length + 1) return false;
+  if (stableStringify(incoming.eventLog.slice(0, previous.eventLog.length)) !== stableStringify(previous.eventLog)) return false;
+  const appended = incoming.eventLog.slice(previous.eventLog.length);
+  if (appended.some(entry => entry.type !== 'MULLIGAN' || entry.actorId !== senderId)) return false;
+  return true;
+}
+
 export function isLegalGameStateSync(previous: GameState, incoming: GameState, senderPlayerId: string): boolean {
   if (!isGameStateValidForSync(incoming) || incoming.id !== previous.id || incoming.mode !== previous.mode || incoming.ruleMode !== previous.ruleMode ||
     !isEliminationSafePlayerOrder(previous, incoming) ||
@@ -269,6 +341,11 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     }
   }
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];
+  // Opening-hand Mulligan: the pending Mulligan player is not the active turn
+  // player, so judge the sync against the mulligan invariants instead.
+  if (previous.pendingMulliganPlayerId) {
+    return senderPlayerId === previous.pendingMulliganPlayerId && isLegalMulliganSync(previous, incoming, senderPlayerId);
+  }
   if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention) return false;
   const outgoingPlayer = previous.players[activePlayerId];
   const incomingOutgoingPlayer = incoming.players[activePlayerId];
@@ -327,9 +404,13 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
       !['pendingEndPhaseDiscardPlayerId', 'pendingEndPhaseDiscardRevision', 'stateRevision'].includes(key)
     ));
     const expectedRevision = (previous.stateRevision ?? 0) + 1;
+    // A guest's sync carries redacted views of other players' hidden zones, so
+    // the "nothing else changed" compare must run against the same redacted
+    // projection of the host canonical (and key-order-insensitively).
+    const redactedPrevious = withoutDiscardMetadata(redactLifeCardsForViewer(previous, senderPlayerId));
     if (incoming.pendingEndPhaseDiscardPlayerId !== activePlayerId || previous.currentPhase !== 'END' || incoming.currentPhase !== 'END' ||
       incoming.stateRevision !== expectedRevision || incoming.pendingEndPhaseDiscardRevision !== expectedRevision ||
-      JSON.stringify(withoutDiscardMetadata(previous)) !== JSON.stringify(withoutDiscardMetadata(incoming))) return false;
+      stableStringify(redactedPrevious) !== stableStringify(withoutDiscardMetadata(incoming))) return false;
   }
   const endedTurn = incoming.currentTurnPlayerIndex !== previous.currentTurnPlayerIndex || incoming.turnNumber !== previous.turnNumber;
   if (previous.currentPhase === 'END' && endedTurn && outgoingPlayer.hand.length > 7) {
@@ -542,6 +623,10 @@ export type NetMessage =
   | { type: 'DECK_CHOICE_COMMAND'; command: DeckChoiceCommand }
   | { type: 'HELL_CHOICE_COMMAND'; command: HellChoiceCommand }
   | { type: 'MANUAL_OVERRIDE_COMMAND'; command: ManualOverrideCommand }
+  /** Guest -> host: ask the host to run the AI runtime fallback for a played card on the canonical state. */
+  | { type: 'AI_RESOLUTION_REQUEST'; requestId: string; actorId: string; sourceCardInstanceId: string }
+  /** Host -> guests: outcome of an AI resolution request (state changes ride the regular SYNC broadcast). */
+  | { type: 'AI_RESOLUTION_RESULT'; requestId: string; actorId: string; outcome: 'EXECUTED' | 'MANUAL'; reason?: string }
   | { type: 'PING' }
   | { type: 'LEAVE' };
 
@@ -688,6 +773,18 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (command.actions !== undefined && (command.actions as unknown[]).some(smugglesAstPayload)) return null;
       return decoded as NetMessage;
     }
+    if (message.type === 'AI_RESOLUTION_REQUEST' || message.type === 'AI_RESOLUTION_RESULT') {
+      if (typeof message.requestId !== 'string' || message.requestId.length === 0 || message.requestId.length > 128 ||
+        typeof message.actorId !== 'string' || message.actorId.length === 0 || message.actorId.length > 80) return null;
+      if (message.type === 'AI_RESOLUTION_REQUEST') {
+        if (typeof message.sourceCardInstanceId !== 'string' || message.sourceCardInstanceId.length === 0 ||
+          message.sourceCardInstanceId.length > 128) return null;
+      } else {
+        if (message.outcome !== 'EXECUTED' && message.outcome !== 'MANUAL') return null;
+        if (message.reason !== undefined && (typeof message.reason !== 'string' || message.reason.length > 300)) return null;
+      }
+      return decoded as NetMessage;
+    }
     if (message.type === 'EMOTE') {
       if (
         typeof message.senderId !== 'string' || message.senderId.length === 0 || message.senderId.length > 80 ||
@@ -709,7 +806,7 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (!message.state || typeof message.state !== 'object' || Array.isArray(message.state)) return null;
       return decoded as NetMessage;
     }
-    const knownTypes = ['HELLO', 'ROOM', 'REJECT', 'START', 'SYNC', 'PING', 'LEAVE'];
+    const knownTypes = ['HELLO', 'ROOM', 'REJECT', 'START', 'SYNC', 'AI_RESOLUTION_REQUEST', 'AI_RESOLUTION_RESULT', 'PING', 'LEAVE'];
     if (!knownTypes.includes(message.type)) return null;
     return decoded as NetMessage;
   } catch {

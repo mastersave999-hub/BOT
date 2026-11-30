@@ -12,6 +12,7 @@ import {
   restoreOwnLifeCardsFromSetup,
   type PlayerSetup
 } from '../src/engine/multiplayer.js';
+import { applyMulligan } from '../src/engine/mulligan.js';
 import type { Card, CardInstance, GameState, PlayerState } from '../src/engine/types.js';
 import { passReactionPriority } from '../src/engine/reactionEngine.js';
 
@@ -319,5 +320,75 @@ describe('multiplayer LIFE card privacy', () => {
     expect(restored.players['player-2'].lifeDeck.map(card => card.card.printId)).toEqual(
       lifeDeck.map(card => card.printId)
     );
+  });
+});
+
+describe('online guest sync legality', () => {
+  function makeHandCard(ownerId: string, index: number): CardInstance {
+    return {
+      ...makeLifeInstance(ownerId, index),
+      instanceId: `${ownerId}-hand-${index}`,
+      isFaceUp: true,
+      card: { ...makeCard(`Hand ${ownerId} ${index}`, `${ownerId}-hand-print-${index}`), type: 'Magic' }
+    };
+  }
+
+  function makeMulliganState(): GameState {
+    const state = makeState();
+    state.pendingMulliganPlayerId = 'player-1';
+    state.players['player-1'].hand = Array.from({ length: 5 }, (_, index) => makeHandCard('player-1', index));
+    state.players['player-1'].deck = Array.from({ length: 5 }, (_, index) => ({
+      ...makeHandCard('player-1', index + 5),
+      instanceId: `player-1-deck-${index}`,
+      isFaceUp: false
+    }));
+    state.players['player-2'].hand = Array.from({ length: 5 }, (_, index) => makeHandCard('player-2', index));
+    state.players['player-2'].deck = Array.from({ length: 5 }, (_, index) => ({
+      ...makeHandCard('player-2', index + 5),
+      instanceId: `player-2-deck-${index}`,
+      isFaceUp: false
+    }));
+    return state;
+  }
+
+  it('accepts a guest Mulligan sync from the pending Mulligan player', () => {
+    const host = makeMulliganState();
+    const hostAfter = applyMulligan(host, 'player-1', []).state;
+    expect(hostAfter.pendingMulliganPlayerId).toBe('player-2');
+    // The guest acts on its redacted view of the host broadcast.
+    const guestView = redactLifeCardsForViewer(hostAfter, 'player-2');
+    const guestAfter = applyMulligan(guestView, 'player-2', [guestView.players['player-2'].hand[0].instanceId]).state;
+    expect(isGameStateValidForSync(guestAfter)).toBe(true);
+    expect(isLegalGameStateSync(hostAfter, guestAfter, 'player-2')).toBe(true);
+    expect(guestAfter.pendingMulliganPlayerId).toBeUndefined();
+
+    // Tampering with another player's zones through the mulligan sync is rejected.
+    const tampered = structuredClone(guestAfter);
+    tampered.players['player-1'].hand = [makeHandCard('player-1', 99)];
+    expect(isLegalGameStateSync(hostAfter, tampered, 'player-2')).toBe(false);
+    // A non-pending player may not mulligan.
+    expect(isLegalGameStateSync(hostAfter, guestAfter, 'player-1')).toBe(false);
+  });
+
+  it('accepts a guest End Phase discard sync despite redacted hidden zones', () => {
+    const host = makeState();
+    host.currentTurnPlayerIndex = 1;
+    host.currentPhase = 'END';
+    host.stateRevision = 4;
+    host.players['player-2'].hand = Array.from({ length: 9 }, (_, index) => makeHandCard('player-2', index));
+    // The guest's local view: other players' hidden zones are redacted.
+    const guestView = redactLifeCardsForViewer(host, 'player-2');
+    const discardState: GameState = {
+      ...guestView,
+      stateRevision: 5,
+      pendingEndPhaseDiscardPlayerId: 'player-2',
+      pendingEndPhaseDiscardRevision: 5
+    };
+    expect(isGameStateValidForSync(discardState)).toBe(true);
+    expect(isLegalGameStateSync(host, discardState, 'player-2')).toBe(true);
+    // Any other change smuggled alongside the discard metadata is rejected.
+    const tampered = structuredClone(discardState);
+    tampered.players['player-1'].avatarZone = [makeHandCard('player-1', 50)];
+    expect(isLegalGameStateSync(host, tampered, 'player-2')).toBe(false);
   });
 });
