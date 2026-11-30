@@ -268,6 +268,9 @@ const MANUAL_TABS: Array<{ id: 'deck' | 'field' | 'hand' | 'life' | 'ability'; l
 
 const MAX_MANUAL_STEPS = 8;
 
+/** Combat keywords most manual statuses grant; the input accepts any custom keyword too. */
+const MANUAL_KEYWORD_OPTIONS = ['เตะไข่', 'ลูกฮึด', 'สามัคคี', 'แทงหลัง', 'โล่มนุษย์', 'คู่หู'];
+
 const inputClass = 'w-full min-w-0 px-2 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-[11px] text-slate-200';
 const addStepClass = 'flex items-center justify-center gap-1 w-full py-2 rounded-lg bg-amber-600/80 hover:bg-amber-500 border border-amber-400/60 text-slate-950 text-[11px] font-bold disabled:opacity-40 disabled:hover:bg-amber-600/80';
 const groupClass = 'rounded-lg border border-slate-800 bg-slate-950 p-2 space-y-1.5';
@@ -317,6 +320,8 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
   const [controlTargetId, setControlTargetId] = useState<string>(opponentId ?? actorId);
   const [symbolValue, setSymbolValue] = useState('');
   const [symbolDuration, setSymbolDuration] = useState<'END_OF_TURN' | 'PERMANENT'>('END_OF_TURN');
+  const [keywordValue, setKeywordValue] = useState('');
+  const [keywordDuration, setKeywordDuration] = useState<'END_OF_TURN' | 'PERMANENT'>('END_OF_TURN');
   const [abilityIndex, setAbilityIndex] = useState(0);
   const [abilityCostId, setAbilityCostId] = useState('');
   const [abilityTargetId, setAbilityTargetId] = useState('');
@@ -562,6 +567,45 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
           onClick={() => { addStep({ kind: 'MANUAL_SET_SYMBOL', instanceId: targetId, symbol: symbolValue.trim(), duration: symbolDuration }); setSymbolValue(''); }}
           className={addStepClass}
         ><Plus className="w-3.5 h-3.5" /> เพิ่มขั้นตอนเปลี่ยน Symbol</button>
+      </div>
+      <div className={groupClass}>
+        <p className={groupTitleClass}>เพิ่ม/ลบ สถานะบน Avatar (เตะไข่, ลูกฮึด, สามัคคี, …)</p>
+        <div className="grid grid-cols-2 gap-1.5">
+          <div>
+            <input
+              aria-label="ชื่อสถานะ (Keyword)"
+              list="manual-keyword-options"
+              placeholder="สถานะ เช่น เตะไข่"
+              value={keywordValue}
+              onChange={event => setKeywordValue(event.target.value)}
+              className={inputClass}
+            />
+            <datalist id="manual-keyword-options">
+              {MANUAL_KEYWORD_OPTIONS.map(keyword => <option key={keyword} value={keyword} />)}
+            </datalist>
+          </div>
+          <select aria-label="ระยะเวลาของสถานะ" value={keywordDuration} onChange={event => setKeywordDuration(event.target.value as 'END_OF_TURN' | 'PERMANENT')} className={inputClass}>
+            <option value="END_OF_TURN">จนจบเทิร์น</option>
+            <option value="PERMANENT">ต่อเนื่อง (จนถูกลบ/ออกจากสนาม)</option>
+          </select>
+        </div>
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            disabled={!target || !keywordValue.trim() || queueFull}
+            onClick={() => { addStep({ kind: 'MANUAL_GRANT_KEYWORD', instanceId: targetId, keyword: keywordValue.trim(), duration: keywordDuration }); setKeywordValue(''); }}
+            className={addStepClass}
+          ><Plus className="w-3.5 h-3.5" /> เพิ่มสถานะ</button>
+          <button
+            type="button"
+            disabled={!target || !keywordValue.trim() || queueFull}
+            onClick={() => { addStep({ kind: 'MANUAL_REMOVE_KEYWORD', instanceId: targetId, keyword: keywordValue.trim() }); setKeywordValue(''); }}
+            className="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-[11px] font-bold disabled:opacity-40"
+          >
+            ลบสถานะที่เคยให้
+          </button>
+        </div>
+        <p className="text-[9px] text-slate-500">สถานะที่เพิ่มจะแสดงเป็นป้ายใต้ Avatar บนสนาม และเอนจินใช้ตรวจสอบการโจมตี/ต่อสู้ทันที (ลบได้เฉพาะสถานะที่ถูก &ldquo;ให้&rdquo; ไว้ ไม่ใช่คีย์เวิร์ดที่พิมพ์บนการ์ด)</p>
       </div>
     </div>
   ) : activeTab === 'hand' ? (

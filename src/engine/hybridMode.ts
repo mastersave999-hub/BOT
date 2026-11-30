@@ -201,6 +201,10 @@ export function describeManualOverrideAction(state: GameState, action: ManualOve
       return `เปลี่ยนผู้ควบคุม "${cardName(action.instanceId)}" ให้ ${nameOf(action.newControllerId)} ชั่วคราวจนจบเทิร์น`;
     case 'MANUAL_SET_SYMBOL':
       return `เปลี่ยน Symbol ของ "${cardName(action.instanceId)}" เป็น {${action.symbol}}${action.duration === 'END_OF_TURN' ? ' จนจบเทิร์น' : ''}`;
+    case 'MANUAL_GRANT_KEYWORD':
+      return `เพิ่มสถานะ "${action.keyword}" ให้ "${cardName(action.instanceId)}"${action.duration === 'END_OF_TURN' ? ' จนจบเทิร์น' : ' (ต่อเนื่อง)'}`;
+    case 'MANUAL_REMOVE_KEYWORD':
+      return `ลบสถานะ "${action.keyword}" ที่ถูกให้ไว้ออกจาก "${cardName(action.instanceId)}"`;
     case 'MANUAL_ACTIVATE_ABILITY': {
       const costLabel = action.costInstanceIds.length ? ` จ่าย Cost: ทิ้ง ${action.costInstanceIds.map(cardName).join(', ')}` : '';
       const targetLabel = action.targetInstanceIds.length ? ` เป้าหมาย: ${action.targetInstanceIds.map(cardName).join(', ')}` : '';
@@ -337,6 +341,19 @@ function validateManualOverrideAction(state: GameState, actorId: string, action:
       if (!found || found.zone !== 'avatarZone') return 'Symbol target must be an Avatar on an Avatar Zone';
       return null;
     }
+    case 'MANUAL_GRANT_KEYWORD': {
+      if (typeof action.keyword !== 'string' || !action.keyword.trim() || action.keyword.trim().length > 32) return 'Invalid keyword value';
+      if (!['END_OF_TURN', 'PERMANENT'].includes(action.duration)) return 'Invalid keyword grant duration';
+      const found = findInstance(state, action.instanceId);
+      if (!found || found.zone !== 'avatarZone') return 'Keyword target must be an Avatar on an Avatar Zone';
+      return null;
+    }
+    case 'MANUAL_REMOVE_KEYWORD': {
+      if (typeof action.keyword !== 'string' || !action.keyword.trim() || action.keyword.trim().length > 32) return 'Invalid keyword value';
+      const found = findInstance(state, action.instanceId);
+      if (!found || found.zone !== 'avatarZone') return 'Keyword target must be an Avatar on an Avatar Zone';
+      return null;
+    }
     case 'MANUAL_ACTIVATE_ABILITY': {
       if (!Number.isSafeInteger(action.abilityIndex) || action.abilityIndex < 0) return 'Invalid ability index';
       if (!Array.isArray(action.costInstanceIds) || !Array.isArray(action.targetInstanceIds)) return 'Invalid ability bindings';
@@ -391,9 +408,11 @@ function appendEventLog(state: GameState, descriptions: string[], actorId: strin
 }
 
 /**
- * Stages a manual override queue for the active player. Every step is validated against Rule Book
- * limits (zone capacity is enforced again at application time) and the whole queue waits for
- * opponent approval, then applies all-or-nothing.
+ * Stages a manual override queue. Any player may submit at any time — during an
+ * opponent's turn or with a reaction window open — because the anti-cheat
+ * Confirm/Reject approval from every other player still gates the application.
+ * Every step is validated against Rule Book limits (zone capacity is enforced
+ * again at application time) and the whole queue applies all-or-nothing.
  */
 export function beginManualOverrideQueue(
   state: GameState,
@@ -404,9 +423,7 @@ export function beginManualOverrideQueue(
 ): ManualOverrideResult {
   if (state.ruleMode === 'AUTO_STRICT') return { ok: false, state, reason: 'โหมด Auto-Strict ปิดการใช้ Manual Override' };
   if (!state.players[actorId]) return { ok: false, state, reason: 'Manual override actor does not exist' };
-  if (state.playerOrder[state.currentTurnPlayerIndex] !== actorId) return { ok: false, state, reason: 'Only the active player may submit a manual override' };
   if (!noPendingChoice(state)) return { ok: false, state, reason: 'Another game action is pending' };
-  if (state.reactionWindow) return { ok: false, state, reason: 'A reaction window is open' };
   if (!validCommandId(commandId)) return { ok: false, state, reason: 'Invalid manual override command identifier' };
   if ((state.processedCommandIds ?? []).includes(commandId)) return { ok: false, state, reason: 'Duplicate manual override command' };
   if (!Array.isArray(actions) || actions.length === 0 || actions.length > 8) {
@@ -695,6 +712,47 @@ function applyOverrideStep(
                   ...(action.duration === 'END_OF_TURN' ? { expiresAt: 'END_OF_TURN' as const } : {})
                 }]
               }
+            : card)
+        }
+      }
+    };
+  } else if (action.kind === 'MANUAL_GRANT_KEYWORD') {
+    const found = findInstance(next, action.instanceId);
+    if (!found || found.zone !== 'avatarZone') return { ok: false, state, reason: 'Keyword target disappeared' };
+    const player = next.players[found.playerId];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [found.playerId]: {
+          ...player,
+          avatarZone: player.avatarZone.map(card => card.instanceId === action.instanceId
+            ? {
+              ...card,
+              keywordGrants: [...(card.keywordGrants ?? []), {
+                keyword: action.keyword.trim(),
+                sourceCardId: `manual-keyword:${pending.commandId}`,
+                // "จนจบเทิร์น" expires during the current turn's End Phase sweep
+                // (turnEngine drops grants with expiresAtTurnNumber <= turnNumber).
+                ...(action.duration === 'END_OF_TURN' ? { expiresAtTurnNumber: next.turnNumber } : {})
+              }]
+            }
+            : card)
+        }
+      }
+    };
+  } else if (action.kind === 'MANUAL_REMOVE_KEYWORD') {
+    const found = findInstance(next, action.instanceId);
+    if (!found || found.zone !== 'avatarZone') return { ok: false, state, reason: 'Keyword target disappeared' };
+    const player = next.players[found.playerId];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [found.playerId]: {
+          ...player,
+          avatarZone: player.avatarZone.map(card => card.instanceId === action.instanceId
+            ? { ...card, keywordGrants: (card.keywordGrants ?? []).filter(grant => grant.keyword !== action.keyword.trim()) }
             : card)
         }
       }

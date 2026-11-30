@@ -347,6 +347,10 @@ export type ManualOverrideAction =
   | { kind: 'MANUAL_CHANGE_CONTROL_TEMPORARY'; instanceId: string; newControllerId: string }
   /** Phase 8.1: Symbol override on a field Avatar via a layer modifier; the printed Symbol is never mutated. */
   | { kind: 'MANUAL_SET_SYMBOL'; instanceId: string; symbol: string; duration: 'END_OF_TURN' | 'PERMANENT' }
+  /** Manual status grant: adds a combat keyword (เตะไข่, ลูกฮึด, สามัคคี, …) to a field Avatar via keywordGrants. */
+  | { kind: 'MANUAL_GRANT_KEYWORD'; instanceId: string; keyword: string; duration: 'END_OF_TURN' | 'PERMANENT' }
+  /** Manual status removal: strips granted keyword entries (never the printed text) from a field Avatar. */
+  | { kind: 'MANUAL_REMOVE_KEYWORD'; instanceId: string; keyword: string }
   /** Phase 8.1: executes a fully parsed activated ability through the engine pipeline (costs, targets, once-per-turn). */
   | { kind: 'MANUAL_ACTIVATE_ABILITY'; sourceInstanceId: string; abilityIndex: number; costInstanceIds: string[]; targetInstanceIds: string[] }
   /** Universal Manual Resolver: summon an Avatar from hand into a chosen Avatar Zone slot (1-based). */

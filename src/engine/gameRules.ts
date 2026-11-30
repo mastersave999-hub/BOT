@@ -334,6 +334,11 @@ export function validateGameState(state: GameState): string | null {
       (candidate.kind === 'MANUAL_SET_SYMBOL' && typeof candidate.instanceId === 'string' &&
         typeof candidate.symbol === 'string' && candidate.symbol.trim().length > 0 && candidate.symbol.length <= 32 &&
         ['END_OF_TURN', 'PERMANENT'].includes(candidate.duration)) ||
+      (candidate.kind === 'MANUAL_GRANT_KEYWORD' && typeof candidate.instanceId === 'string' &&
+        typeof candidate.keyword === 'string' && candidate.keyword.trim().length > 0 && candidate.keyword.length <= 32 &&
+        ['END_OF_TURN', 'PERMANENT'].includes(candidate.duration)) ||
+      (candidate.kind === 'MANUAL_REMOVE_KEYWORD' && typeof candidate.instanceId === 'string' &&
+        typeof candidate.keyword === 'string' && candidate.keyword.trim().length > 0 && candidate.keyword.length <= 32) ||
       (candidate.kind === 'MANUAL_ACTIVATE_ABILITY' && typeof candidate.sourceInstanceId === 'string' &&
         Number.isSafeInteger(candidate.abilityIndex) && candidate.abilityIndex >= 0 &&
         Array.isArray(candidate.costInstanceIds) && candidate.costInstanceIds.every(id => typeof id === 'string') &&
@@ -347,8 +352,9 @@ export function validateGameState(state: GameState): string | null {
     const queueValid = pending.actions === undefined || (Array.isArray(pending.actions) && pending.actions.length >= 1 &&
       pending.actions.length <= 8 && pending.actions.every(step => actionShapeValid(step)) &&
       !pending.actions.slice(0, -1).some(step => CHOICE_OPENING_KINDS.includes(step.kind)));
+    // Any player may stage an override at any time (even off-turn or during a
+    // reaction window); the Confirm/Reject approvals remain the anti-cheat gate.
     if (!actionShapeValid(action) || !queueValid || !state.players[pending.actorId] ||
-      state.playerOrder[state.currentTurnPlayerIndex] !== pending.actorId ||
       !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       typeof pending.commandId !== 'string' || !pending.commandId || pending.commandId.length > 128 ||
       !Array.isArray(pending.approvals) || !Array.isArray(pending.rejections) ||
