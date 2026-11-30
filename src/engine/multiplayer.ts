@@ -306,9 +306,17 @@ function isLegalMulliganSync(previous: GameState, incoming: GameState, senderId:
   if (!before.hand.every(card => afterHandIds.has(card.instanceId) || afterDeckIds.has(card.instanceId))) return false;
   if (!after.hand.every(card => before.hand.some(item => item.instanceId === card.instanceId) ||
     before.deck.some(item => item.instanceId === card.instanceId))) return false;
-  // The sender's non-mulligan zones are untouched.
-  const { hand: _beforeHand, deck: _beforeDeck, ...beforeRest } = before;
-  const { hand: _afterHand, deck: _afterDeck, ...afterRest } = after;
+  // The sender's non-mulligan zones are untouched. Face-down LIFE cards are the
+  // one exception: the host canonical only holds redacted placeholders for them
+  // (the sender's setup is redacted at HELLO), while the sender legitimately
+  // restores its own real LIFE identities locally. Compare face-down LIFE cards
+  // by everything except the hidden card payload; face-up LIFE cards stay strict.
+  const normalizeOwnLifeDeck = (player: typeof before): typeof before => ({
+    ...player,
+    lifeDeck: player.lifeDeck.map(card => card.isFaceUp ? card : { ...card, card: FACE_DOWN_LIFE_CARD })
+  });
+  const { hand: _beforeHand, deck: _beforeDeck, ...beforeRest } = normalizeOwnLifeDeck(before);
+  const { hand: _afterHand, deck: _afterDeck, ...afterRest } = normalizeOwnLifeDeck(after);
   if (stableStringify(beforeRest) !== stableStringify(afterRest)) return false;
   // The Mulligan gate advances exactly one seat: sender marked completed.
   const previousCompleted = previous.mulliganCompletedPlayerIds ?? [];
