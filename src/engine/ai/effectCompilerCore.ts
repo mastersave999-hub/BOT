@@ -24,7 +24,7 @@ import { requestGeminiText } from './geminiClient';
  */
 
 /** Bumped whenever COMPILE_SYSTEM_PROMPT or COMPILE_RESPONSE_SCHEMA changes. */
-export const EFFECT_COMPILER_PROMPT_VERSION = '3';
+export const EFFECT_COMPILER_PROMPT_VERSION = '5';
 
 const nameRefSchema = {
   type: 'OBJECT',
@@ -90,7 +90,10 @@ const timingSchema = {
     eventSubject: { type: 'STRING', enum: ['SOURCE'] },
     phase: { type: 'STRING', enum: ['DRAW', 'MAIN', 'BATTLE', 'END'] },
     requiresExactGemPaid: { type: 'BOOLEAN' }
-  }
+  },
+  // Gemini structured output omits non-required fields entirely; a missing
+  // mode would make the timing unusable downstream.
+  required: ['mode']
 } as const
 
 const effectSchema = {
@@ -134,7 +137,9 @@ const effectSchema = {
 const continuousEffectSchema = {
   type: 'OBJECT',
   properties: {
-    layer: { type: 'INTEGER', enum: [1, 2] },
+    // Gemini structured output rejects enum on non-STRING types; the prompt
+    // already constrains layer to 1 or 2.
+    layer: { type: 'INTEGER' },
     powerMod: { type: 'INTEGER' },
     symbolMod: { type: 'STRING' },
     targetCardType: { type: 'STRING', enum: ['Avatar', 'Construct', 'Life'] },
@@ -164,7 +169,10 @@ const clauseSchema = {
     continuousEffects: { type: 'ARRAY', items: continuousEffectSchema },
     unresolved: { type: 'ARRAY', items: { type: 'STRING' } }
   },
-  required: ['sourceText']
+  // Every array must be REQUIRED in the structured-output schema: Gemini
+  // omits optional fields entirely, which previously produced clauses with
+  // no effects and no unresolved entries (EMPTY_CLAUSE rejections).
+  required: ['sourceText', 'timing', 'conditions', 'effects', 'continuousEffects', 'unresolved']
 } as const
 
 /** Structured-output schema enforced on the Gemini response. */
@@ -209,7 +217,16 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
    - ชื่อในเครื่องหมายคำพูด "..." = kind "quoted-word" (DELIMITED_WORD_SEQUENCE), ชื่อเต็มไม่มีคำพูด = kind "exact-name" (EXACT_CARD_NAME)
 6. ใช้เฉพาะ effect kind, condition, cost และ selector ที่ schema อนุญาต ห้ามสร้าง kind ใหม่ ห้ามส่ง instanceId, GameState หรือโค้ด
 7. หากส่วนใดแปลไม่ได้หรือไม่มั่นใจ ให้ระบุใน unresolved ของ clause นั้น หรือ unsupportedReasons ห้ามเดาและห้ามแปลบางส่วนแล้วอ้างว่าสำเร็จ
-8. ตอบ JSON ตาม schema เท่านั้น`
+   - ส่วนที่คุณแปลได้แล้ว ห้ามใส่ซ้ำใน unresolved: unresolved มีไว้เฉพาะส่วนที่แปลไม่ได้จริง ถ้าแปลได้ครบทุกส่วน ให้ unresolved เป็น array ว่าง
+8. ตอบ JSON ตาม schema เท่านั้น
+
+ตัวอย่างผลลัพธ์ที่สมบูรณ์ (รูปแบบอ้างอิงเท่านั้น ห้ามคัดลอกค่าไปใช้กับการ์ดอื่น):
+- ข้อความ "อัตโนมัติ เมื่อ Avatar ใบนี้ โจมตี : POWER +1" →
+  {"sourceText":"อัตโนมัติ เมื่อ Avatar ใบนี้ โจมตี : POWER +1","timing":{"mode":"AUTOMATIC","event":"ATTACK_DECLARED","eventSubject":"SOURCE"},"conditions":[],"selector":null,"effects":[{"kind":"modify_power","amount":1,"target":"source_avatar","duration":"END_OF_BATTLE"}],"continuousEffects":[],"unresolved":[]}
+- ข้อความ "จุติ (เมื่อ Avatar ตัวนี้ถูกอัญเชิญลงสนามแบบจ่าย Cost) : เลือก Avatar 1 ใบ POWER -4 จนจบเทิร์น" →
+  {"sourceText":"จุติ (เมื่อ Avatar ตัวนี้ถูกอัญเชิญลงสนามแบบจ่าย Cost) : เลือก Avatar 1 ใบ POWER -4 จนจบเทิร์น","timing":{"mode":"AUTOMATIC","event":"AVATAR_SUMMONED","requiresExactGemPaid":true},"conditions":[],"selector":{"controller":"either","cardTypes":["Avatar"],"zones":["บนสนาม"]},"effects":[{"kind":"modify_power","amount":-4,"target":"selected_avatar","duration":"END_OF_TURN","selectionMin":1,"selectionMax":1}],"continuousEffects":[],"unresolved":[]}
+- ข้อความ "ต่อเนื่อง Avatar {symbol เทพ} บนสนามทุกใบ POWER +1" →
+  {"sourceText":"ต่อเนื่อง Avatar {symbol เทพ} บนสนามทุกใบ POWER +1","timing":{"mode":"CONTINUOUS"},"conditions":[],"selector":null,"effects":[],"continuousEffects":[{"layer":2,"powerMod":1,"targetCardType":"Avatar","targetController":"ANY","targetSymbol":"เทพ"}],"unresolved":[]}`
 
 export function buildCompileUserPrompt(input: unknown): string {
   return [
