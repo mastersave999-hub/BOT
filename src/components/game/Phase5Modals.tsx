@@ -197,7 +197,7 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
       <div role="dialog" aria-modal="true" aria-labelledby="hell-choice-title" className="rounded-2xl border border-red-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85vh] overflow-y-auto shadow-2xl">
         <div className="flex items-center justify-between border-b border-red-500/20 pb-2">
           <h3 id="hell-choice-title" className="font-bold text-sm text-red-400">
-            เลือกจากนรก ({pending.effectKind === 'summon_from_hell' ? 'อัญเชิญจากนรก' : 'นำกลับจากนรก'}) — {pending.minSelect} ใบ
+            เลือกจากนรก ({pending.effectKind === 'summon_from_hell' ? 'อัญเชิญจากนรก' : pending.effectKind === 'banish_from_hell' ? 'เนรเทศจากนรก' : 'นำกลับจากนรก'}) — {pending.minSelect} ใบ
           </h3>
         </div>
         <p className="text-[11px] text-slate-400">{destinationLabel}</p>
@@ -241,7 +241,7 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
 interface ManualOverrideControlsProps {
   state: GameState;
   actorId: string;
-  manualCard: { instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING' } | null;
+  manualCard: { instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING'; fallbackReason?: string } | null;
   /** Accepts a single action or a Phase 8 multi-step queue resolved with one confirmation. */
   onSubmit: (action: ManualOverrideAction | ManualOverrideAction[], context?: ManualOverrideContext) => void;
   onClose: () => void;
@@ -814,6 +814,14 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
                 </span>
               </p>
               <p className="text-[10px] text-slate-200 whitespace-pre-line max-h-24 overflow-y-auto">{manualCard.card.mainEffect}</p>
+              {manualCard.fallbackReason && (
+                <p
+                  data-testid="manual-fallback-reason"
+                  className="rounded border border-amber-400/50 bg-amber-950/60 px-2 py-1 text-[10px] font-semibold text-amber-200"
+                >
+                  สาเหตุที่เปิด Manual: {manualCard.fallbackReason}
+                </p>
+              )}
               <p className="text-[9px] text-slate-500">ทุกขั้นตอนถูกบันทึกใน Match Action Log และต้องได้รับการยืนยันจากคู่แข่งก่อนนำไปใช้ (All-or-Nothing ตามกติกา หน้า 12)</p>
             </div>
           </div>
@@ -891,6 +899,9 @@ export const ManualOverrideBanner: React.FC<ManualOverrideBannerProps> = ({ pend
           {context?.cardName ? ` · ${context.cardName} (${context.cardStatus ?? 'Manual Effect Resolution'})` : ''}
         </p>
         <p className="text-[11px] text-amber-200">{describeManualOverrideAction(state, pending.action)}</p>
+        {context?.fallbackReason && (
+          <p className="text-[10px] font-semibold text-red-200">สาเหตุ: {context.fallbackReason}</p>
+        )}
         {context?.cardText && <p className="text-[10px] text-amber-300/80 line-clamp-2">{context.cardText}</p>}
       </div>
       {isActor ? (

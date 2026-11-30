@@ -23,6 +23,27 @@ export function getUnsupportedEffectReason(card: Card): string | undefined {
   return UNSUPPORTED_EFFECT_PATTERNS.find(([, pattern]) => pattern.test(card.mainEffect || ''))?.[0];
 }
 
+export interface AvatarTriggerHints {
+  hasOnSummon: boolean;
+  hasOnAttack: boolean;
+  hasOnDestroy: boolean;
+}
+
+/**
+ * Lightweight trigger-timing detector used by Playmat to invoke runtimeFallback
+ * for unverified Avatars on ON_SUMMON, ON_ATTACK, and ON_DESTROY without falsely
+ * matching parenthetical keyword reminder text (e.g. สามัคคี's "...ที่สั่งโจมตี").
+ */
+export function detectAvatarTriggerHints(card: Card): AvatarTriggerHints {
+  const raw = card.mainEffect || '';
+  const withoutParens = raw.replace(/\([^)]*\)/g, '');
+  const hasOnSummon = /จุติ|เมื่อ\s*(?:Avatar\s*(?:ตัวนี้|ใบนี้)?|การ์ดใบนี้)?\s*(?:ถูก)?(?:อัญเชิญ|เข้าสนาม|ลงสนาม)/.test(withoutParens);
+  const hasOnAttack = /เมื่อ\s*(?:Avatar\s*(?:ตัวนี้|ใบนี้)?|การ์ดใบนี้)?\s*(?:เป็นเป้าหมายโจมตีหรือ)?(?:สั่ง)?โจมตี(?!สำเร็จ)/.test(withoutParens);
+  const hasOnDestroy = raw.includes('คำสั่งเสีย') ||
+    /เมื่อ(?:\s*(?:Avatar|การ์ด)\s*(?:ตัวนี้|ใบนี้)?)?[^:\n]{0,30}(?<!ไม่|จะ)ถูกทำลาย/.test(withoutParens);
+  return { hasOnSummon, hasOnAttack, hasOnDestroy };
+}
+
 export interface AbilityParseResult {
   hasJuti: boolean;           // จุติ (On summon with cost)
   hasLastWords: boolean;      // คำสั่งเสีย (On destroy)
@@ -326,6 +347,12 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'destroy_opponent_avatars': return `${source.name}: ทำลาย Avatar ฝ่ายตรงข้ามทั้งหมด`;
     case 'recover_from_hell': return `${source.name}: นำการ์ดจากนรกกลับ${effect.destination === 'hand' ? 'ขึ้นมือ' : 'เข้า Deck'}`;
     case 'summon_from_hell': return `${source.name}: อัญเชิญ Avatar จากนรก`;
+    case 'banish_from_hell': return `${source.name}: ส่งการ์ดจากนรกไปมิติมืด`;
+    case 'search_deck': return `${source.name}: ค้นหาการ์ดจาก Deck ขึ้นมือแล้วสับ Deck`;
+    case 'return_to_hand': return `${source.name}: นำการ์ดเป้าหมายกลับขึ้นมือ`;
+    case 'send_to_dark_dimension': return `${source.name}: ส่งการ์ดเป้าหมายไปมิติมืด`;
+    case 'create_token': return `${source.name}: สร้าง Token "${effect.name}" ลงบน Avatar Zone`;
+    case 'if_condition': return `${source.name}: ตรวจสอบเงื่อนไขและแก้ผลตามเงื่อนไข`;
     case 'flip_life': return `${source.name}: ${effect.face === 'up' ? 'หงาย' : 'คว่ำ'} LIFE Card ${effect.count} ใบ`;
     case 'grant_keyword': return `${source.name}: ให้ ${effect.keyword} แก่ Avatar เป้าหมาย`;
     case 'relocate_avatar_to_magic_zone': return `${source.name}: นำ Avatar เข้าสู่ Magic Zone`;

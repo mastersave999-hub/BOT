@@ -368,6 +368,7 @@ export interface ManualOverrideContext {
   cardName?: string;
   cardText?: string;
   cardStatus?: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING';
+  fallbackReason?: string;
 }
 
 /** A submitted manual override awaits Confirm/Reject approval from every other player. */
@@ -405,14 +406,14 @@ export interface PendingDeckChoice {
 }
 
 export interface PendingHellChoice {
-  effectKind: 'recover_from_hell' | 'summon_from_hell';
+  effectKind: 'recover_from_hell' | 'summon_from_hell' | 'banish_from_hell';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
   candidateInstanceIds: string[];
   minSelect: number;
   maxSelect: number;
-  cardType: 'Avatar' | 'Construct' | 'Magic';
+  cardType: 'Avatar' | 'Construct' | 'Magic' | 'ANY';
   names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>;
   /** Optional Magic subtype filter ("นำ Normal Magic … จากนรก"). */
   magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';

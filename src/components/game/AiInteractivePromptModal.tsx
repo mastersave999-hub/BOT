@@ -20,6 +20,8 @@ export interface PendingAiInteractivePrompt {
   logType: string;
   baseState: GameState;
   preLogs?: string[];
+  triggerEvent?: 'AVATAR_SUMMONED' | 'ATTACK_DECLARED' | 'AVATAR_DESTROYED';
+  includeJuti?: boolean;
 }
 
 interface AiInteractivePromptModalProps {

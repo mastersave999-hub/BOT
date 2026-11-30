@@ -24,7 +24,7 @@ import { requestGeminiText } from './geminiClient';
  */
 
 /** Bumped whenever COMPILE_SYSTEM_PROMPT or COMPILE_RESPONSE_SCHEMA changes. */
-export const EFFECT_COMPILER_PROMPT_VERSION = '2';
+export const EFFECT_COMPILER_PROMPT_VERSION = '3';
 
 const nameRefSchema = {
   type: 'OBJECT',
@@ -41,9 +41,10 @@ const selectorSchema = {
   properties: {
     controller: { type: 'STRING', enum: ['self', 'opponent', 'either'] },
     cardTypes: { type: 'ARRAY', items: { type: 'STRING' } },
-    zones: { type: 'ARRAY', items: { type: 'STRING', enum: ['บนสนาม', 'ในนรก', 'จาก Deck', 'บนมือ', 'LIFE', 'Magic Zone', 'Avatar Zone', 'Construct Zone'] } },
+    zones: { type: 'ARRAY', items: { type: 'STRING', enum: ['บนสนาม', 'ในนรก', 'ในมิติดำ', 'จาก Deck', 'บนมือ', 'LIFE', 'Magic Zone', 'Avatar Zone', 'Construct Zone', 'Land Magic Zone'] } },
     name: nameRefSchema,
     symbol: { type: 'STRING' },
+    color: { type: 'STRING' },
     cost: { type: 'OBJECT', properties: { comparison: { type: 'STRING', enum: ['at_most', 'at_least'] }, value: { type: 'INTEGER' } }, required: ['comparison', 'value'] },
     rested: { type: 'BOOLEAN' },
     keywords: { type: 'ARRAY', items: { type: 'STRING' } }
@@ -54,16 +55,17 @@ const selectorSchema = {
 const conditionSchema = {
   type: 'OBJECT',
   properties: {
-    kind: { type: 'STRING', enum: ['avatar_name', 'avatar_symbol', 'hell_count', 'zone_count', 'construct_name', 'critical'] },
+    kind: { type: 'STRING', enum: ['avatar_name', 'avatar_symbol', 'avatar_color', 'hell_count', 'zone_count', 'construct_name', 'critical'] },
     controller: { type: 'STRING', enum: ['self', 'opponent'] },
     name: nameRefSchema,
     symbol: { type: 'STRING' },
+    color: { type: 'STRING' },
     minimum: { type: 'INTEGER' },
     cardType: { type: 'STRING', enum: ['Avatar', 'Construct', 'Magic'] },
     nameIncludes: { type: 'STRING' },
     matching: { type: 'STRING', enum: ['DELIMITED_WORD_SEQUENCE', 'EXACT_CARD_NAME'] },
-    zone: { type: 'STRING', enum: ['avatarZone', 'hand', 'lifeDeck'] },
-    comparison: { type: 'STRING', enum: ['at_least', 'at_most'] },
+    zone: { type: 'STRING', enum: ['avatarZone', 'constructZone', 'magicZone', 'hand', 'lifeDeck', 'hell'] },
+    comparison: { type: 'STRING', enum: ['at_least', 'at_most', 'equals'] },
     value: { type: 'INTEGER' }
   },
   required: ['kind']
@@ -94,40 +96,58 @@ const timingSchema = {
   }
 } as const
 
+const leafEffectProperties = {
+  kind: { type: 'STRING', enum: AI_EFFECT_KINDS.filter(k => k !== 'if_condition') },
+  count: { type: 'INTEGER' },
+  amount: { type: 'INTEGER' },
+  value: { type: 'INTEGER' },
+  power: { type: 'INTEGER' },
+  target: { type: 'STRING', enum: ['selected_avatar', 'source_avatar', 'selected_construct', 'selected_card', 'event_subject', 'all_own_avatars'] },
+  duration: { type: 'STRING', enum: ['END_OF_BATTLE', 'END_OF_TURN', 'NEXT_DRAW_PHASE', 'PERMANENT'] },
+  symbol: { type: 'STRING' },
+  color: { type: 'STRING' },
+  keyword: { type: 'STRING' },
+  cardType: { type: 'STRING', enum: ['Avatar', 'Construct', 'Magic', 'ANY'] },
+  magicSubtype: { type: 'STRING', enum: ['Normal', 'Modification', 'React', 'Land'] },
+  name: nameRefSchema,
+  alternateNames: { type: 'ARRAY', items: nameRefSchema },
+  face: { type: 'STRING', enum: ['up', 'down'] },
+  player: { type: 'STRING', enum: ['self', 'opponent'] },
+  allowWhileCritical: { type: 'BOOLEAN' },
+  random: { type: 'BOOLEAN' },
+  shuffle: { type: 'BOOLEAN' },
+  position: { type: 'STRING', enum: ['shuffle', 'top', 'bottom'] },
+  destination: { type: 'STRING', enum: ['hand', 'deck_top', 'deck_bottom', 'banish', 'hell', 'deck'] },
+  deckPosition: { type: 'STRING', enum: ['top', 'bottom'] },
+  selectionMin: { type: 'INTEGER' },
+  selectionMax: { type: 'INTEGER' },
+  selectionSelector: selectorSchema,
+  unselectedDeckPosition: { type: 'STRING', enum: ['top', 'bottom', 'shuffle'] },
+  rested: { type: 'BOOLEAN' },
+  powerAtMost: { type: 'INTEGER' },
+  costAtMost: { type: 'INTEGER' },
+  costAtLeast: { type: 'INTEGER' },
+  expiresAtTurnNumberOffset: { type: 'INTEGER' },
+  attackerPowerLessThan: { type: 'INTEGER' },
+  sourceCardType: { type: 'STRING', enum: ['Magic'] },
+  phase: { type: 'STRING', enum: ['END'] },
+  selector: selectorSchema
+} as const
+
+const leafEffectSchema = {
+  type: 'OBJECT',
+  properties: leafEffectProperties,
+  required: ['kind']
+} as const
+
 const effectSchema = {
   type: 'OBJECT',
   properties: {
+    ...leafEffectProperties,
     kind: { type: 'STRING', enum: [...AI_EFFECT_KINDS] },
-    count: { type: 'INTEGER' },
-    amount: { type: 'INTEGER' },
-    value: { type: 'INTEGER' },
-    target: { type: 'STRING', enum: ['selected_avatar', 'source_avatar', 'selected_construct', 'selected_card', 'event_subject', 'all_own_avatars'] },
-    duration: { type: 'STRING', enum: ['END_OF_BATTLE', 'END_OF_TURN', 'NEXT_DRAW_PHASE', 'PERMANENT'] },
-    symbol: { type: 'STRING' },
-    keyword: { type: 'STRING' },
-    cardType: { type: 'STRING', enum: ['Avatar', 'Construct', 'Magic'] },
-    magicSubtype: { type: 'STRING', enum: ['Normal', 'Modification', 'React', 'Land'] },
-    name: nameRefSchema,
-    alternateNames: { type: 'ARRAY', items: nameRefSchema },
-    face: { type: 'STRING', enum: ['up', 'down'] },
-    player: { type: 'STRING', enum: ['self', 'opponent'] },
-    allowWhileCritical: { type: 'BOOLEAN' },
-    random: { type: 'BOOLEAN' },
-    shuffle: { type: 'BOOLEAN' },
-    position: { type: 'STRING', enum: ['shuffle', 'top', 'bottom'] },
-    destination: { type: 'STRING', enum: ['hand', 'deck_top', 'deck_bottom', 'banish', 'hell', 'deck'] },
-    deckPosition: { type: 'STRING', enum: ['top', 'bottom'] },
-    selectionMin: { type: 'INTEGER' },
-    selectionMax: { type: 'INTEGER' },
-    selectionSelector: selectorSchema,
-    unselectedDeckPosition: { type: 'STRING', enum: ['top', 'bottom', 'shuffle'] },
-    rested: { type: 'BOOLEAN' },
-    powerAtMost: { type: 'INTEGER' },
-    expiresAtTurnNumberOffset: { type: 'INTEGER' },
-    attackerPowerLessThan: { type: 'INTEGER' },
-    sourceCardType: { type: 'STRING', enum: ['Magic'] },
-    phase: { type: 'STRING', enum: ['END'] },
-    selector: selectorSchema
+    conditions: { type: 'ARRAY', items: conditionSchema },
+    thenEffects: { type: 'ARRAY', items: leafEffectSchema },
+    elseEffects: { type: 'ARRAY', items: leafEffectSchema }
   },
   required: ['kind']
 } as const
@@ -186,8 +206,19 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
 กฎที่ต้องยึดตาม Rulebook v3.2:
 - แยกความสามารถเป็น clause ตามลำดับที่ปรากฏในข้อความ ห้ามรวมหรือเรียงใหม่ และ sourceText ต้องคัดลอกจากข้อความต้นฉบับตรงตัวอักษร
 - Cost อยู่ก่อนเครื่องหมาย ":" (All-or-Nothing, pp.12-13) ให้ใส่ใน cost ส่วนหลังเครื่องหมายเป็น effects (เช่น "ทิ้ง Gem รวมกันให้ได้ N" ใช้ kind="pay_gem" และ amount=N)
-- timing: "ต่อเนื่อง"=CONTINUOUS, "สั่งใช้"=ACTIVATED, "อัตโนมัติ"/"จุติ"/"คำสั่งเสีย"/"เมื่อ..."=AUTOMATIC พร้อม event ที่ตรงกัน, "เทิร์นละครั้ง"=frequency ONCE_PER_TURN
+- timing: "ต่อเนื่อง"=CONTINUOUS, "สั่งใช้"=ACTIVATED, "อัตโนมัติ"/"จุติ"/"คำสั่งเสีย"/"เมื่อ..."=AUTOMATIC พร้อม event ที่ตรงกัน ("เมื่อเข้าสนาม"/"จุติ"=AVATAR_SUMMONED, "เมื่อโจมตี"=ATTACK_DECLARED, "คำสั่งเสีย"/"เมื่อถูกทำลาย"=AVATAR_DESTROYED), "เทิร์นละครั้ง"=frequency ONCE_PER_TURN
 - continuousEffects: ใช้ layer 1 เฉพาะผลต่อ Avatar ตัว source เอง (targetSelf=true) ส่วนผลต่อการ์ดอื่นเป็น layer 2 (pp.15-16) ห้ามแก้ Base POWER ของการ์ด
+- แนวทางการแปลงความสามารถหลักเป็น AST:
+  * หยิบ/นำการ์ดจากนรกขึ้นมือ/กลับ Deck: kind="recover_from_hell" (cardType="Avatar"|"Construct"|"Magic"|"ANY", destination="hand"|"deck_top"|"deck_bottom"|"banish")
+  * อัญเชิญ Avatar จากนรก: kind="summon_from_hell" (cardType="Avatar", count=1, rested=true/false)
+  * ส่งการ์ดในนรกไปมิติมืด/เนรเทศจากนรก: kind="banish_from_hell" (count=N, cardType/color/symbol/costAtMost ตามเงื่อนไข)
+  * ค้นหาการ์ดจาก Deck (ตามสี/เผ่า/ประเภท/Cost/ชื่อ) ขึ้นมือแล้วสับ Deck: kind="search_deck" (count=N, cardType/color/symbol/costAtMost/name)
+  * ดีด/นำการ์ดบนสนามกลับขึ้นมือ: kind="return_to_hand" (target="selected_avatar"|"selected_construct"|"selected_card"|"source_avatar") หรือ "bounce_avatar"
+  * ส่งการ์ดไปมิติมืด: kind="send_to_dark_dimension" (target="selected_avatar"|"selected_construct"|"selected_card"|"event_subject") และใส่ selector.zones (เช่น ["บนสนาม"] หรือ ["ในนรก"])
+  * สร้าง Token บน Avatar Zone: kind="create_token" (name, power, color, symbol, count, rested)
+  * เปลี่ยน Symbol: kind="change_symbol" (symbol, target="selected_avatar"|"source_avatar", duration)
+  * มอบความสามารถ/Keyword ("ลูกฮึด", "สามัคคี", "เตะไข่", "ทะลวง", "อมตะ", "โล่มนุษย์", "แทงหลัง"): kind="grant_keyword" (keyword, target="selected_avatar"|"source_avatar"|"all_own_avatars")
+  * เงื่อนไข "ถ้า..."/"หาก..." ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น เช็ก avatar_symbol / avatar_color / zone_count (avatarZone, constructZone, magicZone, hand, lifeDeck, hell) / hell_count
 - ใช้เฉพาะ effect kind, condition, cost และ selector ที่ schema อนุญาต ห้ามสร้าง kind ใหม่ ห้ามส่ง instanceId, GameState หรือโค้ด
 - หากส่วนใดแปลไม่ได้หรือไม่มั่นใจ ให้ระบุใน unresolved ของ clause นั้น หรือ unsupportedReasons ห้ามเดาและห้ามแปลบางส่วนแล้วอ้างว่าสำเร็จ
 - ตอบ JSON ตาม schema เท่านั้น`

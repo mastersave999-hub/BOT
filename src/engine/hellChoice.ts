@@ -21,7 +21,7 @@ function matchesName(name: string, reference: NonNullable<PendingHellChoice['nam
 export function beginHellChoice(state: GameState, request: HellChoiceRequest): HellChoiceResult {
   const player = state.players[request.playerId];
   if (!player || !state.players[request.actorId] || !state.players[request.authorizedViewerId] ||
-    (request.playerId !== request.actorId && request.destination !== 'magicZone')) {
+    (request.playerId !== request.actorId && request.destination !== 'magicZone' && request.destination !== 'banish')) {
     return { ok: false, state, reason: 'Hell choice player does not exist' };
   }
   if (request.destinationPlayerId !== undefined && !state.players[request.destinationPlayerId]) {
@@ -34,7 +34,8 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     state.pendingEndPhaseDiscardPlayerId || state.pendingExitPrevention) {
     return { ok: false, state, reason: 'Another game action is pending' };
   }
-  const candidates = player.hell.filter(card => card.card.type === request.cardType &&
+  const candidates = player.hell.filter(card =>
+    (request.cardType === 'ANY' ? card.card.type !== 'Life' : card.card.type === request.cardType) &&
     (!request.names?.length || request.names.some(reference => matchesName(card.card.name, reference))) &&
     (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
     (!request.symbol || card.card.symbol?.includes(request.symbol)) &&
@@ -108,7 +109,7 @@ export function resolveHellChoice(
     const moveOrder = pending.destination === 'deck_top' ? [...selectedInstanceIds].reverse() : selectedInstanceIds;
     for (const instanceId of moveOrder) {
       const card = next.players[pending.playerId].hell.find(item => item.instanceId === instanceId);
-      if (!card || card.card.type !== pending.cardType ||
+      if (!card || (pending.cardType === 'ANY' ? card.card.type === 'Life' : card.card.type !== pending.cardType) ||
         (pending.magicSubtype && card.card.subtype !== pending.magicSubtype) ||
         (pending.symbol && !card.card.symbol?.includes(pending.symbol)) ||
         (pending.powerAtMost !== undefined && card.card.power > pending.powerAtMost) ||

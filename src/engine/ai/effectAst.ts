@@ -47,6 +47,12 @@ export const AI_EFFECT_KINDS = [
   'search_deck_or_hell_to_hand',
   'recover_from_hell',
   'summon_from_hell',
+  'banish_from_hell',
+  'search_deck',
+  'return_to_hand',
+  'send_to_dark_dimension',
+  'create_token',
+  'if_condition',
   'destroy_avatar',
   'bounce_avatar',
   'banish_avatar',
@@ -85,9 +91,10 @@ const nameReferenceSchema = z.discriminatedUnion('kind', [
 const selectorSchema = z.object({
   controller: z.enum(['self', 'opponent', 'either']),
   cardTypes: z.array(z.string().min(1).max(40)).max(6),
-  zones: z.array(z.enum(['บนสนาม', 'ในนรก', 'จาก Deck', 'บนมือ', 'LIFE', 'Magic Zone', 'Avatar Zone', 'Construct Zone'])).max(4),
+  zones: z.array(z.enum(['บนสนาม', 'ในนรก', 'ในมิติดำ', 'จาก Deck', 'บนมือ', 'LIFE', 'Magic Zone', 'Avatar Zone', 'Construct Zone', 'Land Magic Zone'])).max(5),
   name: nameReferenceSchema.optional(),
   symbol: z.string().min(1).max(60).optional(),
+  color: z.string().min(1).max(40).optional(),
   cost: z.object({
     comparison: z.enum(['at_most', 'at_least']),
     value: z.number().int().min(0).max(99)
@@ -99,6 +106,7 @@ const selectorSchema = z.object({
 const conditionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('avatar_name'), controller: z.enum(['self', 'opponent']), name: nameReferenceSchema }),
   z.object({ kind: z.literal('avatar_symbol'), controller: z.enum(['self', 'opponent']), symbol: z.string().min(1).max(60) }),
+  z.object({ kind: z.literal('avatar_color'), controller: z.enum(['self', 'opponent']), color: z.string().min(1).max(40) }),
   z.object({
     kind: z.literal('hell_count'),
     controller: z.enum(['self', 'opponent']),
@@ -110,8 +118,8 @@ const conditionSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('zone_count'),
     controller: z.enum(['self', 'opponent']),
-    zone: z.enum(['avatarZone', 'hand', 'lifeDeck']),
-    comparison: z.enum(['at_least', 'at_most']),
+    zone: z.enum(['avatarZone', 'constructZone', 'magicZone', 'hand', 'lifeDeck', 'hell']),
+    comparison: z.enum(['at_least', 'at_most', 'equals']),
     value: z.number().int().min(0).max(99)
   }),
   z.object({ kind: z.literal('construct_name'), controller: z.enum(['self', 'opponent']), name: nameReferenceSchema }),
@@ -140,7 +148,7 @@ const timingSchema = z.object({
 
 const durationSchema = z.enum(['END_OF_BATTLE', 'END_OF_TURN', 'NEXT_DRAW_PHASE', 'PERMANENT']);
 
-const effectSchema = z.discriminatedUnion('kind', [
+const leafEffectVariants = [
   z.object({ kind: z.literal('draw_self'), count: z.number().int().min(0).max(20) }),
   z.object({
     kind: z.literal('modify_power'),
@@ -150,7 +158,7 @@ const effectSchema = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('schedule_avatar_destruction'), target: z.literal('selected_avatar'), phase: z.literal('END') }),
   z.object({ kind: z.literal('set_power'), value: z.number().int().min(0).max(999), target: z.literal('selected_avatar'), duration: durationSchema }),
-  z.object({ kind: z.literal('change_symbol'), symbol: z.string().min(1).max(60), target: z.literal('selected_avatar'), duration: durationSchema }),
+  z.object({ kind: z.literal('change_symbol'), symbol: z.string().min(1).max(60), target: z.enum(['selected_avatar', 'source_avatar']), duration: durationSchema }),
   z.object({ kind: z.literal('change_control'), target: z.literal('selected_avatar'), duration: durationSchema }),
   z.object({
     kind: z.literal('flip_life'),
@@ -168,6 +176,17 @@ const effectSchema = z.discriminatedUnion('kind', [
     shuffle: z.boolean()
   }),
   z.object({
+    kind: z.literal('search_deck'),
+    cardType: z.enum(['Avatar', 'Construct', 'Magic']).optional(),
+    magicSubtype: z.enum(['Normal', 'Modification', 'React', 'Land']).optional(),
+    name: nameReferenceSchema.optional(),
+    color: z.string().min(1).max(40).optional(),
+    symbol: z.string().min(1).max(60).optional(),
+    costAtMost: z.number().int().min(0).max(99).optional(),
+    costAtLeast: z.number().int().min(0).max(99).optional(),
+    count: z.number().int().min(1).max(10)
+  }),
+  z.object({
     kind: z.literal('search_deck_or_hell_to_hand'),
     cardType: z.string().min(1).max(40),
     name: nameReferenceSchema,
@@ -175,12 +194,26 @@ const effectSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('recover_from_hell'),
-    cardType: z.enum(['Avatar', 'Construct', 'Magic']),
+    cardType: z.enum(['Avatar', 'Construct', 'Magic', 'ANY']).optional(),
     magicSubtype: z.enum(['Normal', 'Modification', 'React', 'Land']).optional(),
     name: nameReferenceSchema.optional(),
     alternateNames: z.array(nameReferenceSchema).max(4).optional(),
+    costAtMost: z.number().int().min(0).max(99).optional(),
+    costAtLeast: z.number().int().min(0).max(99).optional(),
     count: z.number().int().min(1).max(10),
     destination: z.enum(['hand', 'deck_top', 'deck_bottom', 'banish'])
+  }),
+  z.object({
+    kind: z.literal('banish_from_hell'),
+    cardType: z.enum(['Avatar', 'Construct', 'Magic', 'ANY']).optional(),
+    magicSubtype: z.enum(['Normal', 'Modification', 'React', 'Land']).optional(),
+    name: nameReferenceSchema.optional(),
+    alternateNames: z.array(nameReferenceSchema).max(4).optional(),
+    color: z.string().min(1).max(40).optional(),
+    symbol: z.string().min(1).max(60).optional(),
+    costAtMost: z.number().int().min(0).max(99).optional(),
+    costAtLeast: z.number().int().min(0).max(99).optional(),
+    count: z.number().int().min(1).max(10)
   }),
   z.object({
     kind: z.literal('summon_from_hell'),
@@ -193,6 +226,17 @@ const effectSchema = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.enum(['destroy_avatar', 'bounce_avatar', 'banish_avatar']), target: z.enum(['selected_avatar', 'event_subject']) }),
   z.object({ kind: z.enum(['destroy_construct', 'bounce_construct', 'banish_construct']), target: z.literal('selected_construct') }),
+  z.object({ kind: z.literal('return_to_hand'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar']) }),
+  z.object({ kind: z.literal('send_to_dark_dimension'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar', 'event_subject']) }),
+  z.object({
+    kind: z.literal('create_token'),
+    name: z.string().min(1).max(120),
+    power: z.number().int().min(0).max(999).default(1),
+    color: z.string().min(1).max(40).default('ไร้สี'),
+    symbol: z.string().min(1).max(60).optional(),
+    count: z.number().int().min(1).max(6).default(1),
+    rested: z.boolean().optional()
+  }),
   z.object({
     kind: z.literal('return_to_deck'),
     target: z.literal('selected_card'),
@@ -230,6 +274,18 @@ const effectSchema = z.discriminatedUnion('kind', [
     sourceCardType: z.literal('Magic').optional()
   }),
   z.object({ kind: z.literal('grant_control_change_immunity') })
+] as const;
+
+const leafEffectSchema = z.discriminatedUnion('kind', leafEffectVariants);
+
+const effectSchema = z.discriminatedUnion('kind', [
+  ...leafEffectVariants,
+  z.object({
+    kind: z.literal('if_condition'),
+    conditions: z.array(conditionSchema).min(1).max(4),
+    thenEffects: z.array(leafEffectSchema).min(1).max(6),
+    elseEffects: z.array(leafEffectSchema).max(6).optional()
+  })
 ]);
 
 /** Mirrors `ContinuousPowerEffect` from types.ts — no new aura primitives. */

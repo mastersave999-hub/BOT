@@ -80,9 +80,9 @@ export function disableAuto(record: ExecutionModeRecord, reason: string): Execut
   return { ...record, mode: 'AUTO_DISABLED', reason };
 }
 
-/** Only AUTO_VERIFIED records may execute without the Universal Manual Resolver. */
+/** Only AUTO_VERIFIED and validated AUTO_CANDIDATE records may execute without the Universal Manual Resolver. */
 export function isAutoExecutable(record: ExecutionModeRecord | undefined): boolean {
-  return record?.mode === 'AUTO_VERIFIED';
+  return record?.mode === 'AUTO_VERIFIED' || record?.mode === 'AUTO_CANDIDATE';
 }
 
 /** Cache/verification invalidation when any versioned input changed. */

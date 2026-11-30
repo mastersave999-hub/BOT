@@ -35,6 +35,7 @@ import { confirmAttackTarget, declareAttack, describeShieldRedirect, payCombatKe
 import { resolveAvatarCombat } from '../../engine/combatEngine';
 import {
   parseCardAbility,
+  detectAvatarTriggerHints,
   avatarHasKeyword,
   recomputeContinuousAuras,
   executeCardAbility
@@ -67,7 +68,8 @@ import {
   inspectCompiledActivatedClauses,
   peekRuntimeCompileStatus,
   shouldAttemptAiResolution,
-  type ActivatedClauseInspectorEntry
+  type ActivatedClauseInspectorEntry,
+  type AiAvatarTriggerEvent
 } from '../../engine/ai/runtimeFallback';
 import type { AiEffectAst } from '../../engine/ai/effectAst';
 import { executeAstClause, findActiveFieldSource } from '../../engine/ai/astEngineAdapter';
@@ -748,8 +750,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [leftTick, setLeftTick] = useState<number>(0);
   // Phase 5: Deck/Hell choice submission guard and Hybrid manual resolution tracking.
   const [submittedChoiceRevision, setSubmittedChoiceRevision] = useState<number | null>(null);
-  const [manualResolution, setManualResolution] = useState<{ instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING' } | null>(null);
+  const [manualResolution, setManualResolution] = useState<{ instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING'; fallbackReason?: string } | null>(null);
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
+  const handledAiDestroyEventsRef = useRef<Set<string>>(new Set());
   // Phase 9.5: non-blocking indicator while the AI runtime fallback compiles/resolves.
   const [aiResolvingInstanceId, setAiResolvingInstanceId] = useState<string | null>(null);
   // Phase 10: interactive Cost/Target prompt and field activated ability inspector.
@@ -1392,6 +1395,28 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         handledTypedAudio = true;
         dispatchAudioForEvents(freshEngineEvents, meId);
         enqueueStrikeEvents(freshEngineEvents);
+        if (activeRuleMode === 'HYBRID' && !winnerName && (!link || isHost)) {
+          for (const ev of freshEngineEvents) {
+            if (ev.type === 'AVATAR_DESTROYED' && ev.controllerId === meId && !ev.wasAbilitiesBlanked) {
+              if (handledAiDestroyEventsRef.current.has(ev.eventId)) continue;
+              handledAiDestroyEventsRef.current.add(ev.eventId);
+              const ownerPlayer = gameState.players[ev.ownerId];
+              const destroyedInstance = ownerPlayer?.hell.find(c => c.instanceId === ev.instanceId);
+              if (!destroyedInstance) continue;
+              const destroyClassification = classifyCard(destroyedInstance.card);
+              if (
+                destroyClassification.status !== 'VERIFIED_WORKING' &&
+                shouldAttemptAiResolution(destroyedInstance.card) &&
+                detectAvatarTriggerHints(destroyedInstance.card).hasOnDestroy
+              ) {
+                offerAiResolutionOrManual(destroyedInstance, gameState, destroyClassification, 'ABILITY', {
+                  triggerEvent: 'AVATAR_DESTROYED',
+                  requireMatchedTrigger: true
+                });
+              }
+            }
+          }
+        }
       }
     } else if (lastSeq < prevGameEventSeqRef.current) {
       prevGameEventSeqRef.current = lastSeq;
@@ -1491,10 +1516,20 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // fallback first (cache -> /api/ai/resolve-card -> continuous registration +
   // immediate one-shot / interactive target & cost bridging). Falls back to
   // Universal Manual Resolver only when genuinely uncompilable/unsupported.
-  const offerAiResolutionOrManual = (source: CardInstance, snapshot: GameState, classification: CardClassification, logType = 'MAGIC') => {
+  const offerAiResolutionOrManual = (
+    source: CardInstance,
+    snapshot: GameState,
+    classification: CardClassification,
+    logType = 'MAGIC',
+    aiOptions?: { triggerEvent?: AiAvatarTriggerEvent; includeJuti?: boolean; requireMatchedTrigger?: boolean }
+  ) => {
     setAiResolvingInstanceId(source.instanceId);
     showNotification('กำลังแปลความสามารถด้วย AI...');
-    void attemptInteractivePlacementResolution(snapshot, source, { actorId: meId }).then(outcome => {
+    void attemptInteractivePlacementResolution(snapshot, source, {
+      actorId: meId,
+      ...(aiOptions?.triggerEvent ? { triggerEvent: aiOptions.triggerEvent } : {}),
+      ...(aiOptions?.includeJuti !== undefined ? { includeJuti: aiOptions.includeJuti } : {})
+    }).then(outcome => {
       setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
       if (outcome.outcome === 'EXECUTED') {
         setGameState(current => current === snapshot ? appendLogs(outcome.state, outcome.logs, logType) : current);
@@ -1513,7 +1548,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           mode: 'PLACEMENT',
           logType,
           baseState,
-          preLogs: outcome.logs
+          preLogs: outcome.logs,
+          ...(aiOptions?.triggerEvent ? { triggerEvent: aiOptions.triggerEvent } : {}),
+          ...(aiOptions?.includeJuti !== undefined ? { includeJuti: aiOptions.includeJuti } : {})
         });
         showNotification(`กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`);
         return;
@@ -1525,12 +1562,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         showNotification(outcome.reason);
         return;
       }
-      if (outcome.outcome === 'SKIPPED') return;
+      if (outcome.outcome === 'SKIPPED') {
+        if (aiOptions?.requireMatchedTrigger) {
+          showNotification(outcome.reason);
+          setManualResolution({
+            instanceId: source.instanceId,
+            card: source.card,
+            status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED',
+            fallbackReason: outcome.reason
+          });
+        }
+        return;
+      }
       if (outcome.outcome === 'MANUAL') showNotification(outcome.reason);
       setManualResolution({
         instanceId: source.instanceId,
         card: source.card,
-        status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
+        status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED',
+        ...(outcome.outcome === 'MANUAL' ? { fallbackReason: outcome.reason } : {})
       });
     });
   };
@@ -1567,7 +1616,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       }
       if (outcome.outcome === 'MANUAL') {
         showNotification(outcome.reason);
-        openManualOverrideEscapeHatch(source);
+        openManualOverrideEscapeHatch(source, outcome.reason);
         return;
       }
       if (outcome.outcome === 'EXECUTED') {
@@ -1618,7 +1667,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       actorId: meId,
       ast: prompt.ast,
       costInstanceIds: selection.costInstanceIds,
-      selectedTargetIds: selection.selectedTargetIds
+      selectedTargetIds: selection.selectedTargetIds,
+      ...(prompt.triggerEvent ? { triggerEvent: prompt.triggerEvent } : {}),
+      ...(prompt.includeJuti !== undefined ? { includeJuti: prompt.includeJuti } : {})
     }).then(outcome => {
       if (outcome.outcome === 'EXECUTED') {
         setGameState(appendLogs(outcome.state, [...(prompt.preLogs ?? []), ...outcome.logs], prompt.logType));
@@ -1640,7 +1691,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       }
       if (outcome.outcome === 'MANUAL') {
         showNotification(outcome.reason);
-        openManualOverrideEscapeHatch(prompt.sourceCard);
+        openManualOverrideEscapeHatch(prompt.sourceCard, outcome.reason);
       }
     });
   };
@@ -1664,7 +1715,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     !gameState.pendingManualOverride && !gameState.pendingEndPhaseDiscardPlayerId &&
     !gameState.pendingExitPrevention && !gameState.pendingDeckSearchVerification;
 
-  const openManualOverrideEscapeHatch = (source: CardInstance) => {
+  const openManualOverrideEscapeHatch = (source: CardInstance, fallbackReason?: string) => {
     if (!canUseManualEscapeHatch) {
       showNotification('ตอนนี้ยังเปิดช่องทางแก้ผลด้วยมือไม่ได้');
       return;
@@ -1673,7 +1724,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     setManualResolution({
       instanceId: source.instanceId,
       card: source.card,
-      status: status === 'AMBIGUOUS' ? 'AMBIGUOUS' : status === 'VERIFIED_WORKING' ? 'VERIFIED_WORKING' : 'UNSUPPORTED'
+      status: status === 'AMBIGUOUS' ? 'AMBIGUOUS' : status === 'VERIFIED_WORKING' ? 'VERIFIED_WORKING' : 'UNSUPPORTED',
+      ...(fallbackReason ? { fallbackReason } : {})
     });
     setInspectedCard(null);
     setManualControlsOpen(true);
@@ -1825,21 +1877,38 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
     let nextState = state;
-    if (action?.type === 'SUMMON_JUTI' && action.paidCost && parseCardAbility(action.sourceCard.card).hasJuti) {
+    if (action?.type === 'SUMMON_JUTI') {
       const parsed = parseCardAbility(action.sourceCard.card);
-      if (parsed.needsTargetAvatar) {
+      const jutiClassification = classifyCard(action.sourceCard.card);
+      const summonHints = detectAvatarTriggerHints(action.sourceCard.card);
+      if (
+        activeRuleMode === 'HYBRID' &&
+        jutiClassification.status !== 'VERIFIED_WORKING' &&
+        shouldAttemptAiResolution(action.sourceCard.card) &&
+        ((action.paidCost && parsed.hasJuti) || summonHints.hasOnSummon || parsed.hasContinuous)
+      ) {
         setGameState(nextState);
-        setPendingAbility({
-          sourceCard: action.sourceCard,
-          triggerType: 'SUMMON_JUTI',
-          targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
-          prompt: `ความสามารถ จุติ ของ "${action.sourceCard.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+        offerAiResolutionOrManual(action.sourceCard, nextState, jutiClassification, 'ABILITY', {
+          triggerEvent: 'AVATAR_SUMMONED',
+          includeJuti: action.paidCost
         });
         return;
       }
-      const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, 'SUMMON_JUTI');
-      nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
-      noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
+      if (action.paidCost && parsed.hasJuti) {
+        if (parsed.needsTargetAvatar) {
+          setGameState(nextState);
+          setPendingAbility({
+            sourceCard: action.sourceCard,
+            triggerType: 'SUMMON_JUTI',
+            targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
+            prompt: `ความสามารถ จุติ ของ "${action.sourceCard.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+          });
+          return;
+        }
+        const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, 'SUMMON_JUTI');
+        nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
+        noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
+      }
     } else if (action?.type === 'RESOLVE_MAGIC') {
       const subtype = effectiveMagicSubtype(action.sourceCard.card);
       if (subtype === 'Land') {
@@ -1962,7 +2031,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               setManualResolution({
                 instanceId: action.sourceCard.instanceId,
                 card: action.sourceCard.card,
-                status: classifyCard(action.sourceCard.card).status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
+                status: classifyCard(action.sourceCard.card).status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED',
+                fallbackReason: outcome.reason
               });
             }
           });
@@ -1991,6 +2061,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     } else if (action?.type === 'START_ATTACK') {
       const attacker = nextState.players[action.actorId]?.avatarZone.find(card => card.instanceId === action.sourceCard.instanceId);
       if (attacker) {
+        const atkClassification = classifyCard(attacker.card);
+        const atkHints = detectAvatarTriggerHints(attacker.card);
+        if (
+          activeRuleMode === 'HYBRID' &&
+          atkClassification.status !== 'VERIFIED_WORKING' &&
+          atkHints.hasOnAttack &&
+          shouldAttemptAiResolution(attacker.card)
+        ) {
+          if (action.actorId === meId) {
+            setSelectedAttackerId(attacker.instanceId);
+            setAttackCommittedId(attacker.instanceId);
+          }
+          setGameState(nextState);
+          showNotification(`เลือก "${attacker.card.name}" โจมตี! คลิกเป้าหมายฝ่ายตรงข้ามหรือ LIFE`);
+          offerAiResolutionOrManual(attacker, nextState, atkClassification, 'ABILITY', {
+            triggerEvent: 'ATTACK_DECLARED',
+            requireMatchedTrigger: true
+          });
+          return;
+        }
         const parsed = parseCardAbility(attacker.card);
         if (parsed.hasOnAttack) {
           const ability = executeCardAbility(nextState, action.actorId, attacker, 'ON_ATTACK');
@@ -2578,6 +2668,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       'CARD_SUMMONED'
     );
 
+    const summonClassification = classifyCard(summoned.card);
+    const summonHints = detectAvatarTriggerHints(summoned.card);
+    const hasAiSummonTrigger =
+      activeRuleMode === 'HYBRID' &&
+      summonClassification.status !== 'VERIFIED_WORKING' &&
+      shouldAttemptAiResolution(summoned.card) &&
+      ((paidCost && parsed.hasJuti) || summonHints.hasOnSummon || parsed.hasContinuous);
+
     const summonWindow = openReactionWindow(
       nextState,
       {
@@ -2587,13 +2685,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         targetCardName: summoned.card.name,
         sourceCardName: summoned.card.name
       },
-      paidCost && parsed.hasJuti
+      (paidCost && parsed.hasJuti) || hasAiSummonTrigger
         ? { type: 'SUMMON_JUTI', actorId: meId, sourceCard: summoned, paidCost }
         : undefined
     );
     if (summonWindow !== nextState) {
       setGameState(summonWindow);
       showNotification(`อัญเชิญ "${summoned.card.name}" — เปิด Reaction Window ให้ผู้เล่นตามลำดับสิทธิ์`);
+      return;
+    }
+
+    if (hasAiSummonTrigger) {
+      setGameState(nextState);
+      showNotification(`อัญเชิญ "${handCard.card.name}" สำเร็จ!`);
+      offerAiResolutionOrManual(summoned, nextState, summonClassification, 'ABILITY', {
+        triggerEvent: 'AVATAR_SUMMONED',
+        includeJuti: paidCost
+      });
       return;
     }
 
@@ -2903,6 +3011,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     // Trigger "เมื่อโจมตี" (ON_ATTACK) after the confirmed declaration; the Layer 3
     // Snapshot was already taken by declareAttack, so ability POWER gains land on top.
     let nextState: GameState = declared;
+    const atkClassification = classifyCard(avatar.card);
+    const atkHints = detectAvatarTriggerHints(avatar.card);
+    if (
+      activeRuleMode === 'HYBRID' &&
+      atkClassification.status !== 'VERIFIED_WORKING' &&
+      atkHints.hasOnAttack &&
+      shouldAttemptAiResolution(avatar.card)
+    ) {
+      setGameState(nextState);
+      showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" แล้ว — Avatar เข้าสภาพนอน คลิก Avatar, Construct ฝ่ายตรงข้าม หรือ LIFE`);
+      offerAiResolutionOrManual(avatar, nextState, atkClassification, 'ABILITY', {
+        triggerEvent: 'ATTACK_DECLARED',
+        requireMatchedTrigger: true
+      });
+      return;
+    }
     const parsed = parseCardAbility(avatar.card);
     if (parsed.hasOnAttack) {
       const res = executeCardAbility(nextState, meId, avatar, 'ON_ATTACK');
@@ -3832,6 +3956,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <span className="ml-1.5 rounded border border-amber-400/70 bg-red-950/90 px-1.5 py-0.5 text-[9px] font-black tracking-widest text-amber-300">{manualResolution.status}</span>
             </p>
             <p className="text-[10px] text-amber-200 line-clamp-2">{manualResolution.card.mainEffect}</p>
+            {manualResolution.fallbackReason && (
+              <p data-testid="manual-banner-fallback-reason" className="mt-0.5 text-[10px] font-semibold text-amber-100">
+                สาเหตุที่เปิด Manual: {manualResolution.fallbackReason}
+              </p>
+            )}
           </div>
           {isMyTurn && !gameState.reactionWindow && !gameState.pendingDeckChoice && !gameState.pendingHellChoice && (
             <button type="button" onClick={() => setManualControlsOpen(true)} className="rounded bg-amber-400 px-3 py-1.5 font-bold text-slate-950">
@@ -5326,7 +5455,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             cardInstanceId: manualResolution.instanceId,
             cardName: manualResolution.card.name,
             cardText: manualResolution.card.mainEffect,
-            cardStatus: manualResolution.status
+            cardStatus: manualResolution.status,
+            ...(manualResolution.fallbackReason ? { fallbackReason: manualResolution.fallbackReason } : {})
           } : undefined))}
           onClose={() => setManualControlsOpen(false)}
         />

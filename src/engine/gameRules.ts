@@ -368,17 +368,19 @@ export function validateGameState(state: GameState): string | null {
     const pending = state.pendingHellChoice;
     const player = state.players[pending.playerId];
     if (!player || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['recover_from_hell', 'summon_from_hell'].includes(pending.effectKind) ||
-      !['Avatar', 'Construct', 'Magic'].includes(pending.cardType) ||
+      !['recover_from_hell', 'summon_from_hell', 'banish_from_hell'].includes(pending.effectKind) ||
+      !['Avatar', 'Construct', 'Magic', 'ANY'].includes(pending.cardType) ||
       !['deck_top', 'deck_bottom', 'hand', 'banish', 'avatarZone', 'magicZone'].includes(pending.destination) ||
       (pending.destinationPlayerId !== undefined && !state.players[pending.destinationPlayerId]) ||
       (pending.destination === 'avatarZone' && (pending.effectKind !== 'summon_from_hell' || pending.cardType !== 'Avatar')) ||
       (pending.effectKind === 'summon_from_hell' && pending.destination !== 'avatarZone') ||
+      (pending.effectKind === 'banish_from_hell' && pending.destination !== 'banish') ||
       !Array.isArray(pending.candidateInstanceIds) || !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       !Number.isSafeInteger(pending.minSelect) || !Number.isSafeInteger(pending.maxSelect) || pending.minSelect < 0 ||
       pending.maxSelect < pending.minSelect || pending.maxSelect > pending.candidateInstanceIds.length ||
       new Set(pending.candidateInstanceIds).size !== pending.candidateInstanceIds.length ||
-      pending.candidateInstanceIds.some(id => typeof id !== 'string' || !player.hell.some(card => card.instanceId === id && card.card.type === pending.cardType)) ||
+      pending.candidateInstanceIds.some(id => typeof id !== 'string' || !player.hell.some(card => card.instanceId === id &&
+        (pending.cardType === 'ANY' ? card.card.type !== 'Life' : card.card.type === pending.cardType))) ||
       (pending.names !== undefined && (!Array.isArray(pending.names) || pending.names.some(name => !name.value ||
         !['DELIMITED_WORD_SEQUENCE', 'EXACT_CARD_NAME'].includes(name.matching)))) ||
       (pending.symbol !== undefined && !pending.symbol.trim()) ||

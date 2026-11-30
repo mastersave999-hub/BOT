@@ -632,7 +632,9 @@ describe('Phase 9.2 regression guard', () => {
       'destroy_avatar', 'bounce_avatar', 'banish_avatar', 'destroy_construct',
       'return_to_deck', 'scout_cards', 'mill_self', 'search_deck_to_hand',
       'search_deck_or_hell_to_hand', 'recover_from_hell', 'summon_from_hell',
-      'grant_keyword', 'change_control'
+      'grant_keyword', 'change_control',
+      'banish_from_hell', 'search_deck', 'return_to_hand',
+      'send_to_dark_dimension', 'create_token', 'if_condition'
     ]);
   });
 });

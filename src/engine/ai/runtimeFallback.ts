@@ -79,6 +79,8 @@ export type RuntimeFallbackOutcome =
   | { outcome: 'MANUAL'; state: GameState; code: string; reason: string }
   | { outcome: 'SKIPPED'; state: GameState; reason: string };
 
+export type AiAvatarTriggerEvent = 'AVATAR_SUMMONED' | 'ATTACK_DECLARED' | 'AVATAR_DESTROYED';
+
 export interface RuntimeFallbackOptions {
   actorId: string;
   /** Player-chosen targets, consumed in clause order. Never taken from the AI. */
@@ -86,6 +88,10 @@ export interface RuntimeFallbackOptions {
   /** Player-chosen cost cards, consumed in clause order. Never taken from the AI. */
   costInstanceIds?: string[];
   eventSubjectInstanceId?: string;
+  /** Avatar trigger timing when invoking runtimeFallback on summon, attack, or destroy. */
+  triggerEvent?: AiAvatarTriggerEvent;
+  /** When false, skip จุติ / EXACT_COST clauses during AVATAR_SUMMONED (e.g. free summon). */
+  includeJuti?: boolean;
   /** Injectable compile transport (tests); defaults to `/api/ai/resolve-card`. */
   fetchCompile?: (printId: string) => Promise<RuntimeCompileResponse>;
   /** Injectable cache (tests); defaults to the module singleton. */
@@ -154,7 +160,7 @@ export function clearRuntimeExecutionMode(printId: string): void {
   runtimeExecutionModes.delete(printId);
 }
 
-function modeAllowsAutoExecution(mode: ExecutionMode | undefined): boolean {
+export function modeAllowsAutoExecution(mode: ExecutionMode | undefined): boolean {
   return mode === undefined || !AUTO_BLOCKED_MODES.includes(mode);
 }
 
@@ -223,30 +229,47 @@ export async function compileCardAstForRuntime(
   if (lookup.hit) {
     const entry = lookup.entry;
     if (entry.status === 'NEEDS_MANUAL' || !entry.ast) {
-      return { ok: false, code: 'AI_COMPILE_NEEDS_MANUAL', reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL') };
+      return {
+        ok: false,
+        code: 'AI_COMPILE_NEEDS_MANUAL',
+        reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL', entry.failureReasons.join(' | '))
+      };
     }
     if (entry.status === 'COMPILED_UNVERIFIED') {
-      return { ok: false, code: 'AI_COMPILE_UNVERIFIED', reason: thaiFallbackReason('AI_COMPILE_UNVERIFIED') };
+      return {
+        ok: false,
+        code: 'AI_COMPILE_UNVERIFIED',
+        reason: thaiFallbackReason('AI_COMPILE_UNVERIFIED', entry.failureReasons.join(' | '))
+      };
     }
     const overrideMode = getRuntimeExecutionMode(card.printId);
     if (!modeAllowsAutoExecution(overrideMode)) {
-      return { ok: false, code: 'AI_EXECUTION_MODE_BLOCKED', reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED') };
+      return {
+        ok: false,
+        code: 'AI_EXECUTION_MODE_BLOCKED',
+        reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${overrideMode}`)
+      };
     }
     return { ok: true, ast: entry.ast, source: 'CACHE' };
   }
 
   const response = await fetchCompileResponse(card.printId, options.fetchCompile);
   if (response.kind === 'TRANSIENT') {
-    return { ok: false, code: 'AI_COMPILE_TRANSIENT', reason: thaiFallbackReason('AI_COMPILE_TRANSIENT') };
+    return { ok: false, code: 'AI_COMPILE_TRANSIENT', reason: thaiFallbackReason('AI_COMPILE_TRANSIENT', response.reason) };
   }
   if (response.kind === 'FALLBACK') {
     cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [response.reason] });
-    return { ok: false, code: 'AI_COMPILE_NEEDS_MANUAL', reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL') };
+    return { ok: false, code: 'AI_COMPILE_NEEDS_MANUAL', reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL', response.reason) };
   }
   const compile = response.compile;
   if (compile.status !== 'COMPILE_CANDIDATE' || compile.fullySupported !== true) {
-    cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: compileFailureReasons(compile) });
-    return { ok: false, code: 'AI_COMPILE_NEEDS_MANUAL', reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL') };
+    const reasons = compileFailureReasons(compile);
+    cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons });
+    return {
+      ok: false,
+      code: 'AI_COMPILE_NEEDS_MANUAL',
+      reason: thaiFallbackReason('AI_COMPILE_NEEDS_MANUAL', reasons.join(' | ') || `status=${compile.status}`)
+    };
   }
   const validation = validateCompiledAst({
     status: 'COMPILE_CANDIDATE',
@@ -255,8 +278,9 @@ export async function compileCardAstForRuntime(
     unsupportedReasons: compile.unsupportedReasons ?? []
   }, effectText, card.printId);
   if (!validation.ok || !validation.ast) {
-    cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [validation.reason ?? 'AST_VALIDATION_FAILED'] });
-    return { ok: false, code: 'AI_COMPILE_INVALID', reason: thaiFallbackReason('AI_COMPILE_INVALID') };
+    const validationDetail = validation.reason ?? 'AST_VALIDATION_FAILED';
+    cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [validationDetail] });
+    return { ok: false, code: 'AI_COMPILE_INVALID', reason: thaiFallbackReason('AI_COMPILE_INVALID', validationDetail) };
   }
   const compiled = validation.ast;
   const ast = rawAstOf(compiled);
@@ -264,7 +288,11 @@ export async function compileCardAstForRuntime(
 
   const executionMode = getRuntimeExecutionMode(card.printId) ?? compile.executionMode;
   if (!modeAllowsAutoExecution(executionMode)) {
-    return { ok: false, code: 'AI_EXECUTION_MODE_BLOCKED', reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED') };
+    return {
+      ok: false,
+      code: 'AI_EXECUTION_MODE_BLOCKED',
+      reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${executionMode}`)
+    };
   }
   return { ok: true, ast, source: 'NETWORK' };
 }
@@ -375,11 +403,12 @@ export async function attemptActivatedClauseExecution(
 
   const req = analyzeAstClauseRequirements(state, ast, clauseIndex, context);
   if (req.status === 'UNSUPPORTED') {
+    const code = req.code ? `AI_ADAPTER_${req.code}` : 'AI_ADAPTER_UNSUPPORTED';
     return {
       outcome: 'MANUAL',
       state,
-      code: req.code ? `AI_ADAPTER_${req.code}` : 'AI_ADAPTER_UNSUPPORTED',
-      reason: req.reason ?? thaiFallbackReason('AI_ADAPTER_UNSUPPORTED')
+      code,
+      reason: thaiFallbackReason(code, req.reason)
     };
   }
   if (req.status === 'UNAVAILABLE') {
@@ -402,11 +431,12 @@ export async function attemptActivatedClauseExecution(
 
   const result = executeAstClause(state, ast, clauseIndex, context);
   if (!result.ok) {
+    const code = result.code ? `AI_ADAPTER_${result.code}` : 'AI_ADAPTER_ENGINE_REJECTED';
     return {
       outcome: 'MANUAL',
       state,
-      code: result.code ? `AI_ADAPTER_${result.code}` : 'AI_ADAPTER_ENGINE_REJECTED',
-      reason: result.reason ?? thaiFallbackReason('AI_ADAPTER_ENGINE_REJECTED')
+      code,
+      reason: thaiFallbackReason(code, result.reason)
     };
   }
   return {
@@ -467,34 +497,63 @@ export async function attemptInteractivePlacementResolution(
   const logs: string[] = [];
   let registeredContinuous = 0;
 
-  const hasContinuous = ast.clauses.some(clause => clause.continuousEffects.length > 0);
+  const triggerEvent: AiAvatarTriggerEvent | undefined = card.type === 'Avatar'
+    ? (options.triggerEvent ?? 'AVATAR_SUMMONED')
+    : undefined;
+  const shouldRegisterContinuous = card.type !== 'Avatar' || triggerEvent === 'AVATAR_SUMMONED';
+  const hasContinuous = shouldRegisterContinuous && ast.clauses.some(clause => clause.continuousEffects.length > 0);
   if (hasContinuous) {
     const registration = registerAstContinuousEffects(workingState, ast, context);
     if (!registration.ok) {
-      const code = (registration as { code?: string }).code ?? 'UNKNOWN';
-      return { outcome: 'MANUAL', state, code: `AI_REGISTRATION_${code}`, reason: thaiFallbackReason(`AI_REGISTRATION_${code}`) };
+      const regFailure = registration as { code?: string; reason?: string };
+      const code = regFailure.code ?? 'UNKNOWN';
+      return {
+        outcome: 'MANUAL',
+        state,
+        code: `AI_REGISTRATION_${code}`,
+        reason: thaiFallbackReason(`AI_REGISTRATION_${code}`, regFailure.reason)
+      };
     }
     workingState = recomputeContinuousEffects(registration.state);
     registeredContinuous = registration.registeredCount;
     logs.push(`AI ลงทะเบียนผลต่อเนื่องของ "${card.name}" สำเร็จ (${registeredContinuous} ผล)`);
   }
 
-  // Placement/cast one-shot clauses exclude CONTINUOUS and ACTIVATED/ONCE_PER_TURN
+  // Placement/cast/trigger one-shot clauses exclude CONTINUOUS and ACTIVATED/ONCE_PER_TURN
   // (activated abilities are triggered later via "สั่งใช้ความสามารถ").
   const immediateClauseIndices: number[] = [];
   ast.clauses.forEach((clause, index) => {
     if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') return;
     if (isActivatedAstClause(clause)) return;
     if (clause.effects.length === 0) return;
-    // On Avatar summon, non-summon events (e.g. LAST_WORDS, ATTACK_DECLARED) wait for their event.
-    if (card.type === 'Avatar' && clause.timing?.event &&
-      clause.timing.event !== 'AVATAR_SUMMONED' && clause.timing.event !== 'EXACT_COST') {
-      return;
+    if (card.type === 'Avatar') {
+      if (triggerEvent === 'ATTACK_DECLARED') {
+        if (clause.timing?.event !== 'ATTACK_DECLARED' && clause.timing?.event !== 'BATTLE_STARTED') return;
+      } else if (triggerEvent === 'AVATAR_DESTROYED') {
+        if (clause.timing?.event !== 'AVATAR_DESTROYED' && clause.timing?.event !== 'AVATAR_DESTROYED_IN_BATTLE') return;
+      } else {
+        // AVATAR_SUMMONED: non-summon events (e.g. AVATAR_DESTROYED, ATTACK_DECLARED) wait for their event.
+        if (clause.timing?.event &&
+          clause.timing.event !== 'AVATAR_SUMMONED' && clause.timing.event !== 'EXACT_COST') {
+          return;
+        }
+        if (options.includeJuti === false &&
+          (clause.timing?.event === 'EXACT_COST' || /^\s*จุติ/.test(clause.sourceText))) {
+          return;
+        }
+      }
     }
     immediateClauseIndices.push(index);
   });
 
   if (immediateClauseIndices.length === 0) {
+    if (card.type === 'Avatar' && (triggerEvent === 'ATTACK_DECLARED' || triggerEvent === 'AVATAR_DESTROYED')) {
+      return {
+        outcome: 'SKIPPED',
+        state: workingState,
+        reason: `ไม่พบความสามารถจังหวะ ${triggerEvent} ในผลคอมไพล์ของ "${card.name}"`
+      };
+    }
     return {
       outcome: 'EXECUTED',
       state: workingState,
@@ -511,11 +570,12 @@ export async function attemptInteractivePlacementResolution(
   for (const clauseIndex of immediateClauseIndices) {
     const req = analyzeAstClauseRequirements(workingState, ast, clauseIndex, context);
     if (req.status === 'UNSUPPORTED') {
+      const code = req.code ? `AI_ADAPTER_${req.code}` : 'AI_ADAPTER_UNSUPPORTED';
       return {
         outcome: 'MANUAL',
         state,
-        code: req.code ? `AI_ADAPTER_${req.code}` : 'AI_ADAPTER_UNSUPPORTED',
-        reason: req.reason ?? thaiFallbackReason('AI_ADAPTER_UNSUPPORTED')
+        code,
+        reason: thaiFallbackReason(code, req.reason)
       };
     }
     if (req.status === 'UNAVAILABLE') {
@@ -539,11 +599,12 @@ export async function attemptInteractivePlacementResolution(
     }
     const exec = executeAstClause(workingState, ast, clauseIndex, context);
     if (!exec.ok) {
+      const code = exec.code ? `AI_ADAPTER_${exec.code}` : 'AI_ADAPTER_ENGINE_REJECTED';
       return {
         outcome: 'MANUAL',
         state,
-        code: exec.code ? `AI_ADAPTER_${exec.code}` : 'AI_ADAPTER_ENGINE_REJECTED',
-        reason: exec.reason ?? thaiFallbackReason('AI_ADAPTER_ENGINE_REJECTED')
+        code,
+        reason: thaiFallbackReason(code, exec.reason)
       };
     }
     workingState = exec.state;
@@ -591,10 +652,10 @@ export async function attemptRuntimeCardResolution(
   if (lookup.hit) {
     const entry = lookup.entry;
     if (entry.status === 'NEEDS_MANUAL' || !entry.ast) {
-      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL');
+      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', entry.failureReasons.join(' | '));
     }
     if (entry.status === 'COMPILED_UNVERIFIED') {
-      return manualOutcome(state, 'AI_COMPILE_UNVERIFIED');
+      return manualOutcome(state, 'AI_COMPILE_UNVERIFIED', entry.failureReasons.join(' | '));
     }
     ast = entry.ast;
   } else {
@@ -602,11 +663,11 @@ export async function attemptRuntimeCardResolution(
     const response = await fetchCompileResponse(card.printId, options.fetchCompile);
     if (response.kind === 'TRANSIENT') {
       // Transient failures are NEVER cached — retrying later must be possible.
-      return manualOutcome(state, 'AI_COMPILE_TRANSIENT');
+      return manualOutcome(state, 'AI_COMPILE_TRANSIENT', response.reason);
     }
     if (response.kind === 'FALLBACK') {
       cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [response.reason] });
-      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL');
+      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', response.reason);
     }
     // Defense in depth: re-validate the wire payload against the LOCAL schema,
     // grounding rules, and layer invariants before anything is cached or run.
@@ -614,8 +675,9 @@ export async function attemptRuntimeCardResolution(
     // strict AST core fields are fed through the strictObject schema.
     const compile = response.compile;
     if (compile.status !== 'COMPILE_CANDIDATE' || compile.fullySupported !== true) {
-      cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: compileFailureReasons(compile) });
-      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL');
+      const reasons = compileFailureReasons(compile);
+      cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons });
+      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', reasons.join(' | ') || `status=${compile.status}`);
     }
     const validation = validateCompiledAst({
       status: 'COMPILE_CANDIDATE',
@@ -624,15 +686,16 @@ export async function attemptRuntimeCardResolution(
       unsupportedReasons: compile.unsupportedReasons ?? []
     }, effectText, card.printId);
     if (!validation.ok || !validation.ast) {
-      cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [validation.reason ?? 'AST_VALIDATION_FAILED'] });
-      return manualOutcome(state, 'AI_COMPILE_INVALID');
+      const validationDetail = validation.reason ?? 'AST_VALIDATION_FAILED';
+      cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [validationDetail] });
+      return manualOutcome(state, 'AI_COMPILE_INVALID', validationDetail);
     }
     const compiled = validation.ast;
     const executionMode = getRuntimeExecutionMode(card.printId) ?? compile.executionMode;
     if (!modeAllowsAutoExecution(executionMode)) {
       // Preserve the compiled definition in the cache; only execution is blocked.
       cache.putCompile({ printId: card.printId, mainEffect: effectText, context, ast: rawAstOf(compiled), fullySupported: true });
-      return manualOutcome(state, 'AI_EXECUTION_MODE_BLOCKED');
+      return manualOutcome(state, 'AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${executionMode}`);
     }
     ast = rawAstOf(compiled);
     cache.putCompile({ printId: card.printId, mainEffect: effectText, context, ast, fullySupported: true });
@@ -641,7 +704,7 @@ export async function attemptRuntimeCardResolution(
   // The override registry also gates cache hits (rollback without cache loss).
   const overrideMode = getRuntimeExecutionMode(card.printId);
   if (!modeAllowsAutoExecution(overrideMode)) {
-    return manualOutcome(state, 'AI_EXECUTION_MODE_BLOCKED');
+    return manualOutcome(state, 'AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${overrideMode}`);
   }
 
   return executeCompiledAst(state, ast, source, options, astSource);
@@ -653,7 +716,7 @@ export async function attemptRuntimeCardResolution(
 
 type FetchOutcome =
   | { kind: 'FALLBACK'; reason: string }
-  | { kind: 'TRANSIENT' }
+  | { kind: 'TRANSIENT'; reason: string }
   | { kind: 'COMPILE'; compile: CompiledEffectAst & { executionMode?: ExecutionMode } };
 
 async function fetchCompileResponse(
@@ -663,20 +726,23 @@ async function fetchCompileResponse(
   let response: RuntimeCompileResponse;
   try {
     response = inject ? await inject(printId) : await defaultFetchCompile(printId);
-  } catch {
-    return { kind: 'TRANSIENT' };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'NETWORK_ERROR';
+    return { kind: 'TRANSIENT', reason: detail || 'NETWORK_ERROR' };
   }
   if (!response || typeof response !== 'object' || typeof (response as { fallback?: unknown }).fallback !== 'boolean') {
     // A malformed transport payload is infrastructure noise, not a card fact.
-    return { kind: 'TRANSIENT' };
+    return { kind: 'TRANSIENT', reason: 'INVALID_RESPONSE' };
   }
   if (response.fallback) {
-    return isTransientReason(response.reason) ? { kind: 'TRANSIENT' } : { kind: 'FALLBACK', reason: response.reason };
+    return isTransientReason(response.reason)
+      ? { kind: 'TRANSIENT', reason: response.reason }
+      : { kind: 'FALLBACK', reason: response.reason };
   }
   // strict:false: discriminated-union narrowing is unreliable, so read the
   // compile payload through an explicit cast after the fallback check above.
   const compile = (response as { compile?: CompiledEffectAst & { executionMode?: ExecutionMode } }).compile;
-  if (!compile || typeof compile !== 'object') return { kind: 'TRANSIENT' };
+  if (!compile || typeof compile !== 'object') return { kind: 'TRANSIENT', reason: 'INVALID_RESPONSE' };
   return { kind: 'COMPILE', compile };
 }
 
@@ -755,8 +821,9 @@ function executeCompiledAst(
   if (shape === 'CONTINUOUS') {
     const registration = registerAstContinuousEffects(state, ast, context);
     if (!registration.ok) {
-      const code = (registration as { code?: string }).code ?? 'UNKNOWN';
-      return manualOutcome(state, `AI_REGISTRATION_${code}`);
+      const regFailure = registration as { code?: string; reason?: string };
+      const code = regFailure.code ?? 'UNKNOWN';
+      return manualOutcome(state, `AI_REGISTRATION_${code}`, regFailure.reason);
     }
     const recomputed = recomputeContinuousEffects(registration.state);
     return {
@@ -773,7 +840,11 @@ function executeCompiledAst(
   // rejection) and resolves it inside the gameTransaction rollback.
   const result = executeAstOneShot(state, ast, context);
   if (!result.ok) {
-    return manualOutcome(state, result.code ? `AI_ADAPTER_${result.code}` : 'AI_ADAPTER_ENGINE_REJECTED');
+    return manualOutcome(
+      state,
+      result.code ? `AI_ADAPTER_${result.code}` : 'AI_ADAPTER_ENGINE_REJECTED',
+      result.reason
+    );
   }
   return {
     outcome: 'EXECUTED',
@@ -784,18 +855,36 @@ function executeCompiledAst(
   };
 }
 
-function manualOutcome(state: GameState, code: string): RuntimeFallbackOutcome {
-  return { outcome: 'MANUAL', state, code, reason: thaiFallbackReason(code) };
+function manualOutcome(state: GameState, code: string, detail?: string): RuntimeFallbackOutcome {
+  return { outcome: 'MANUAL', state, code, reason: thaiFallbackReason(code, detail) };
+}
+
+export function describeFallbackDetail(detail?: string): string {
+  const trimmed = detail?.trim();
+  if (!trimmed) return '';
+  if (trimmed === 'MISSING_API_KEY') return 'Missing GEMINI_API_KEY (ยังไม่ได้ตั้งค่าคีย์บนเซิร์ฟเวอร์)';
+  if (trimmed === 'TIMEOUT') return 'API Timeout (คำขอหมดเวลา 5 วินาที)';
+  if (trimmed === 'RATE_LIMITED') return 'Rate Limited (429 — เรียก API ถี่เกินกำหนด)';
+  if (trimmed === 'NETWORK_ERROR') return 'Network Error (เชื่อมต่อ API ไม่สำเร็จ)';
+  if (trimmed === 'INVALID_RESPONSE') return 'Invalid API Response (รูปแบบข้อมูลจาก API ไม่ถูกต้อง)';
+  if (trimmed === 'CARD_NOT_FOUND') return 'ไม่พบการ์ดในคลัง (CARD_NOT_FOUND)';
+  if (trimmed === 'NO_EFFECT_TEXT' || trimmed === 'EMPTY_EFFECT_TEXT') return 'การ์ดไม่มีข้อความความสามารถให้คอมไพล์';
+  if (trimmed === 'AST_VALIDATION_FAILED') return 'ผลคอมไพล์ไม่ผ่านการตรวจสอบ Schema/Grounding';
+  const httpMatch = /^HTTP_(\d+)$/.exec(trimmed);
+  if (httpMatch) return `HTTP ${httpMatch[1]} Error จาก /api/ai/resolve-card`;
+  return trimmed;
 }
 
 /** Concise Thai fallback reasons shown before the Universal Manual Resolver opens. */
-export function thaiFallbackReason(code: string): string {
+export function thaiFallbackReason(code: string, detail?: string): string {
   const known = THAI_FALLBACK_REASONS[code];
-  if (known) return known;
-  if (code.startsWith('AI_ADAPTER_') || code.startsWith('AI_REGISTRATION_')) {
-    return 'เอนจินตรวจสอบผลจาก AI แล้วไม่ผ่าน (ไม่มีการเปลี่ยนแปลงสถานะเกม) — เปิดตัวแก้ผลด้วยมือ';
-  }
-  return 'การแก้ผลอัตโนมัติด้วย AI ไม่สำเร็จ — เปิดตัวแก้ผลด้วยมือ';
+  const base = known ?? (
+    code.startsWith('AI_ADAPTER_') || code.startsWith('AI_REGISTRATION_')
+      ? 'เอนจินตรวจสอบผลจาก AI แล้วไม่ผ่าน (ไม่มีการเปลี่ยนแปลงสถานะเกม) — เปิดตัวแก้ผลด้วยมือ'
+      : 'การแก้ผลอัตโนมัติด้วย AI ไม่สำเร็จ — เปิดตัวแก้ผลด้วยมือ'
+  );
+  const formattedDetail = describeFallbackDetail(detail);
+  return formattedDetail ? `${base} [${formattedDetail}]` : base;
 }
 
 const THAI_FALLBACK_REASONS: Record<string, string> = {
