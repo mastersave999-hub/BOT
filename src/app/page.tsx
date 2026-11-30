@@ -416,6 +416,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
         deckOptions={deckSlots}
         onSelectDeck={handleLoadSavedDeck}
         initialRoomCode={inviteRoomCode}
+        user={user}
         buildState={buildOnlineState}
         onMatchReady={(session) => {
           setInviteRoomCode('');
