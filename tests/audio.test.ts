@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   attachBattleAudioSubscriber,
   audioManager,
+  BackgroundMusicManager,
   dispatchAudioForEvents,
   mapGameEventToSound,
   WebAudioManager,
@@ -311,5 +312,78 @@ describe('WebAudioManager & Battle Event Audio Dispatch', () => {
       { type: 'ATTACK_DECLARED', attackerId: 'p1-a', targetId: 'p2-d', playerId: 'p1', eventId: 'after-unsub' },
     ]);
     expect(playSpy.mock.calls.length).toBe(callsAfterUnsubscribe);
+  });
+
+  it('pauses lobby music when the page is hidden and resumes when it becomes visible again', () => {
+    const windowListeners = new Map<string, Set<() => void>>();
+    const documentListeners = new Map<string, Set<() => void>>();
+    let hidden = false;
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, handler: () => void) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type)!.add(handler);
+      },
+      removeEventListener: (type: string, handler: () => void) => {
+        windowListeners.get(type)?.delete(handler);
+      },
+    });
+    vi.stubGlobal('document', {
+      get hidden() {
+        return hidden;
+      },
+      addEventListener: (type: string, handler: () => void) => {
+        if (!documentListeners.has(type)) documentListeners.set(type, new Set());
+        documentListeners.get(type)!.add(handler);
+      },
+      removeEventListener: (type: string, handler: () => void) => {
+        documentListeners.get(type)?.delete(handler);
+      },
+    });
+
+    const audio = {
+      src: '',
+      loop: true,
+      volume: 1,
+      muted: false,
+      paused: true,
+      preload: 'auto' as const,
+      currentTime: 0,
+      play: async () => {
+        audio.paused = false;
+      },
+      pause: () => {
+        audio.paused = true;
+      },
+    };
+    const sfx = new WebAudioManager({ storage: null });
+    const music = new BackgroundMusicManager({ createAudio: () => audio, sfxManager: sfx });
+
+    try {
+      music.setActive(true);
+      expect(audio.paused).toBe(false);
+
+      // Leaving the app (tab/app switch, PWA backgrounded) pauses the music.
+      hidden = true;
+      for (const handler of documentListeners.get('visibilitychange') ?? []) handler();
+      expect(audio.paused).toBe(true);
+
+      // Coming back resumes the track from the music manager's own state.
+      hidden = false;
+      for (const handler of documentListeners.get('visibilitychange') ?? []) handler();
+      expect(audio.paused).toBe(false);
+
+      // pagehide (e.g. closing the PWA) pauses as well.
+      for (const handler of windowListeners.get('pagehide') ?? []) handler();
+      expect(audio.paused).toBe(true);
+
+      // Deactivating the music detaches the lifecycle listeners entirely.
+      music.setActive(false);
+      expect(documentListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+      expect(windowListeners.get('pagehide')?.size ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      music.resetForTesting();
+      sfx.resetForTesting();
+    }
   });
 });

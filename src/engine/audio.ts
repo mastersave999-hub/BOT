@@ -629,6 +629,8 @@ export class BackgroundMusicManager {
   private active = false;
   private unsubscribePrefs: (() => void) | null = null;
   private clearGestureUnlock: (() => void) | null = null;
+  private handleVisibilityChange: (() => void) | null = null;
+  private handlePageHide: (() => void) | null = null;
 
   constructor(options: BackgroundMusicOptions = {}) {
     this.src = options.src ?? LOBBY_BGM_SRC;
@@ -688,10 +690,51 @@ export class BackgroundMusicManager {
     }
     this.active = active;
     if (!active) {
+      this.detachLifecycleListeners();
       this.pause(true);
       return;
     }
+    this.attachLifecycleListeners();
     this.syncPlayback();
+  }
+
+  /**
+   * Music belongs to the app: pause it whenever the page is hidden (tab
+   * switch, app switch, or the PWA being backgrounded) and resume through
+   * `syncPlayback` when the user comes back.
+   */
+  private attachLifecycleListeners(): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (this.handleVisibilityChange) return;
+    this.handleVisibilityChange = () => {
+      if (document.hidden) {
+        this.pauseForBackground();
+      } else {
+        this.syncPlayback();
+      }
+    };
+    this.handlePageHide = () => this.pauseForBackground();
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    window.addEventListener('pagehide', this.handlePageHide);
+  }
+
+  private detachLifecycleListeners(): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (this.handleVisibilityChange) {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      this.handleVisibilityChange = null;
+    }
+    if (this.handlePageHide) {
+      window.removeEventListener('pagehide', this.handlePageHide);
+      this.handlePageHide = null;
+    }
+  }
+
+  /** Pauses without resetting the position so returning resumes the track. */
+  private pauseForBackground(): void {
+    if (this.audio && !this.audio.paused) {
+      this.audio.pause();
+    }
   }
 
   getVolume(): number {
@@ -779,6 +822,7 @@ export class BackgroundMusicManager {
 
   dispose(): void {
     this.active = false;
+    this.detachLifecycleListeners();
     this.pause(true);
     if (this.unsubscribePrefs) {
       this.unsubscribePrefs();
