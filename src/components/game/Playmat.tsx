@@ -173,6 +173,25 @@ interface PendingSummonSlot {
   paidCost: boolean;
 }
 
+// Online guests wait this long for the host's AI-resolution verdict before
+// falling back to the manual resolver UI.
+const AI_RESOLUTION_TIMEOUT_MS = 20000;
+
+/** Host-side lookup for an AI resolution request: search every player's zones (attached cards included). */
+const findCardInstanceAnywhere = (state: GameState, instanceId: string): CardInstance | null => {
+  for (const player of Object.values(state.players)) {
+    const zones = [player.avatarZone, player.constructZone, player.magicZone, player.hell, player.darkDimension, player.hand, player.deck, player.lifeDeck];
+    const pending = zones.flat();
+    while (pending.length > 0) {
+      const card = pending.pop()!;
+      if (card.instanceId === instanceId) return card;
+      pending.push(...card.attachedInstances);
+    }
+  }
+  if (state.landMagicZone?.instanceId === instanceId) return state.landMagicZone;
+  return null;
+};
+
 const PHASE_STEPS = [
   { phase: 'DRAW', label: 'DRAW', description: 'จั่ว' },
   { phase: 'MAIN', label: 'MAIN', description: 'หลัก' },
@@ -670,6 +689,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
   // Phase 9.5: non-blocking indicator while the AI runtime fallback compiles/resolves.
   const [aiResolvingInstanceId, setAiResolvingInstanceId] = useState<string | null>(null);
+  // Online AI resolution routing: guests never resolve on their own (redacted)
+  // view — they ask the host, whose canonical state holds every hidden zone.
+  // The request is queued here and flushed by the effect AFTER the SYNC effect
+  // so the host has the card-play state before resolving.
+  const gameStateRef = useRef(gameState);
+  const pendingAiRequestsRef = useRef<Array<{
+    requestId: string;
+    prevState: GameState;
+    source: { instanceId: string; card: Card };
+    status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING';
+  }>>([]);
+  const awaitingAiResultsRef = useRef<Map<string, {
+    source: { instanceId: string; card: Card };
+    status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING';
+    timeout: ReturnType<typeof setTimeout>;
+  }>>(new Map());
   const activeRuleMode = gameState.ruleMode ?? 'HYBRID';
   // Phase 6 tap-first hand: first tap selects/previews, the action dock executes.
   const [selectedHandCardId, setSelectedHandCardId] = useState<string | null>(null);
@@ -678,6 +713,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [selectedTargetPlayerId, setSelectedTargetPlayerId] = useState<string | null>(null);
   // Pause menu (local matches): freezes the AI loop and blocks the board behind an overlay.
   const [isPaused, setIsPaused] = useState(false);
+
+  useEffect(() => {
+    gameStateRef.current = gameState;
+  }, [gameState]);
 
   useEffect(() => {
     setAttackCommittedId(current => (current !== null && current !== selectedAttackerId ? null : current));
@@ -868,6 +907,60 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         applyLocalRematchReset(restoredState);
         return;
       }
+      if (msg.type === 'AI_RESOLUTION_REQUEST') {
+        if (!isHost || !senderPlayerId || msg.actorId !== senderPlayerId) return;
+        const actorId = senderPlayerId;
+        const { requestId, sourceCardInstanceId } = msg;
+        // The card-play SYNC may still be in flight; wait until the source card
+        // has left the actor's hand (bounded retries), then resolve on the
+        // canonical state, which holds every hidden zone in full.
+        let attempts = 0;
+        const attemptResolution = () => {
+          const state = gameStateRef.current;
+          if (state.players[actorId]?.hand.some(card => card.instanceId === sourceCardInstanceId)) {
+            if (++attempts <= 20) setTimeout(attemptResolution, 250);
+            return;
+          }
+          const source = findCardInstanceAnywhere(state, sourceCardInstanceId);
+          if (!source) {
+            link.send({ type: 'AI_RESOLUTION_RESULT', requestId, actorId, outcome: 'MANUAL', reason: 'ไม่พบการ์ดที่ต้องแก้ผลบนสนาม' });
+            return;
+          }
+          setAiResolvingInstanceId(source.instanceId);
+          void attemptRuntimeCardResolution(state, source, { actorId }).then(outcome => {
+            setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
+            if (outcome.outcome === 'EXECUTED') {
+              // Apply only if the canonical state has not moved on since.
+              setGameState(current => current === state ? appendLogs(outcome.state, outcome.logs, 'MAGIC', actorId) : current);
+              link.send({ type: 'AI_RESOLUTION_RESULT', requestId, actorId, outcome: 'EXECUTED' });
+            } else {
+              link.send({ type: 'AI_RESOLUTION_RESULT', requestId, actorId, outcome: 'MANUAL', reason: outcome.reason });
+            }
+          });
+        };
+        attemptResolution();
+        return;
+      }
+      if (msg.type === 'AI_RESOLUTION_RESULT') {
+        if (isHost || msg.actorId !== meId) return;
+        const awaiting = awaitingAiResultsRef.current.get(msg.requestId);
+        if (!awaiting) return;
+        awaitingAiResultsRef.current.delete(msg.requestId);
+        clearTimeout(awaiting.timeout);
+        setAiResolvingInstanceId(current => (current === awaiting.source.instanceId ? null : current));
+        if (msg.outcome === 'EXECUTED') {
+          // The resolved state arrives through the regular host SYNC broadcast.
+          showNotification(`AI แก้ผล "${awaiting.source.card.name}" สำเร็จ`);
+        } else {
+          if (msg.reason) showNotification(msg.reason);
+          setManualResolution({
+            instanceId: awaiting.source.instanceId,
+            card: awaiting.source.card,
+            status: awaiting.status
+          });
+        }
+        return;
+      }
       if (msg.type !== 'SYNC') return;
       if (isHost && gameState.reactionWindow) return;
       if (!isGameStateValidForSync(msg.state) || (isHost && (!senderPlayerId || !isLegalGameStateSync(gameState, msg.state, senderPlayerId)))) return;
@@ -959,6 +1052,41 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (gameState === initialGameStateRef.current || gameState === baselineStateRef.current) return;
     link.send({ type: 'SYNC', state: gameState, winner: winnerName });
   }, [gameState, winnerName, link]);
+
+  // Online guest: flush queued AI-resolution requests. Declared AFTER the SYNC
+  // effect so the host receives the card-play state before the resolution
+  // request (effects run in declaration order within the same commit).
+  useEffect(() => {
+    const queued = pendingAiRequestsRef.current;
+    if (!link || isHost || queued.length === 0) return;
+    if (gameState === queued[0].prevState) return;
+    pendingAiRequestsRef.current = [];
+    queued.forEach(request => {
+      const timeout = setTimeout(() => {
+        const awaiting = awaitingAiResultsRef.current.get(request.requestId);
+        if (!awaiting) return;
+        awaitingAiResultsRef.current.delete(request.requestId);
+        setAiResolvingInstanceId(current => (current === request.source.instanceId ? null : current));
+        showNotification('AI ไม่ตอบกลับ — เปิดช่องทางแก้ผลด้วยมือแทน');
+        setManualResolution({
+          instanceId: request.source.instanceId,
+          card: request.source.card,
+          status: request.status
+        });
+      }, AI_RESOLUTION_TIMEOUT_MS);
+      awaitingAiResultsRef.current.set(request.requestId, {
+        source: request.source,
+        status: request.status,
+        timeout
+      });
+      link.send({
+        type: 'AI_RESOLUTION_REQUEST',
+        requestId: request.requestId,
+        actorId: meId,
+        sourceCardInstanceId: request.source.instanceId
+      });
+    });
+  }, [gameState, link, isHost, meId]);
 
   // Local matches autosave so a page reload can resume the unfinished match (see HomeShell).
   useEffect(() => {
@@ -1303,6 +1431,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const offerAiResolutionOrManual = (source: CardInstance, snapshot: GameState, classification: CardClassification, logType = 'MAGIC') => {
     setAiResolvingInstanceId(source.instanceId);
     showNotification('กำลังแปลความสามารถด้วย AI...');
+    if (link && !isHost) {
+      // Online guest: the host owns the canonical (unredacted) state, so the AI
+      // runtime must resolve there. A guest-side result would be computed from a
+      // redacted snapshot and dropped by the host's SYNC echo anyway. The queued
+      // request is flushed by the effect below, after the play SYNC has been sent.
+      pendingAiRequestsRef.current = [...pendingAiRequestsRef.current, {
+        requestId: globalThis.crypto.randomUUID(),
+        prevState: gameState,
+        source: { instanceId: source.instanceId, card: source.card },
+        status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED'
+      }];
+      return;
+    }
     void attemptRuntimeCardResolution(snapshot, source, { actorId: meId }).then(outcome => {
       setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
       if (outcome.outcome === 'EXECUTED') {
