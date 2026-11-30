@@ -466,19 +466,23 @@ const AvatarStatusChips: React.FC<{ avatar: CardInstance }> = ({ avatar }) => {
  */
 const OpponentSummaryPod: React.FC<{
   pod: OpponentPodModel;
+  canAttackLife?: boolean;
+  onAttackLife?: () => void;
   onToggle: () => void;
   onInspectHell: () => void;
   onInspectVoid: () => void;
   onInspectMagic: () => void;
   onInspectConstruct: () => void;
-}> = ({ pod, onToggle, onInspectHell, onInspectVoid, onInspectMagic, onInspectConstruct }) => {
+}> = ({ pod, canAttackLife = false, onAttackLife, onToggle, onInspectHell, onInspectVoid, onInspectMagic, onInspectConstruct }) => {
   const subtitle = pod.isEliminated
     ? pod.eliminationReason ?? 'ออกจากการประลอง'
-    : pod.isTargetable
-      ? 'แตะเพื่อเลือกเป้าโจมตี'
-      : pod.isFocused
-        ? 'แตะเพื่อยุบบอร์ด'
-        : 'แตะเพื่อดูบอร์ดเต็ม';
+    : canAttackLife
+      ? 'ตี LIFE ได้โดยตรง — แตะปุ่ม "ตี LIFE"'
+      : pod.isTargetable
+        ? 'แตะเพื่อเลือกเป้าโจมตี'
+        : pod.isFocused
+          ? 'แตะเพื่อยุบบอร์ด'
+          : 'แตะเพื่อดูบอร์ดเต็ม';
   return (
     <div
       className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-1.5 py-1 text-[10px] transition ${
@@ -527,6 +531,20 @@ const OpponentSummaryPod: React.FC<{
           <span className="text-amber-300">DECK {pod.deckCount}</span>
         </span>
       </button>
+      {canAttackLife && onAttackLife && !pod.isEliminated && (
+        <button
+          type="button"
+          onClick={event => {
+            event.stopPropagation();
+            onAttackLife();
+          }}
+          aria-label={`โจมตี LIFE ของ ${pod.name}`}
+          className="flex min-h-8 shrink-0 items-center gap-1 rounded-md border border-red-300/60 bg-red-600 px-2 py-1 text-[10px] font-black text-white shadow transition hover:bg-red-500 active:scale-95"
+        >
+          <Shield className="h-3 w-3" />
+          <span>ตี LIFE</span>
+        </button>
+      )}
       {pod.isEliminated ? (
         <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[8px] font-bold text-slate-300">
           {formatEliminatedBadge(pod.eliminationRound)}
@@ -661,6 +679,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // attack has been declared through the ประกาศโจมตี button (when PENDING).
   const isAttackDeclared = !!pendingAttackId || (!!attackCommittedId && selectedAttackerId === attackCommittedId &&
     gameState.battleContext?.attackerInstanceId === attackCommittedId);
+  const activeDeclaredAttackerId = pendingAttackId ?? (
+    selectedAttackerId && attackCommittedId === selectedAttackerId &&
+    gameState.battleContext?.attackerInstanceId === selectedAttackerId &&
+    gameState.battleContext?.targetType === 'PENDING'
+      ? selectedAttackerId
+      : null
+  );
+  const canAttackOpponentLife = (targetPlayerId: string): boolean => {
+    if (!isAttackDeclared || !activeDeclaredAttackerId) return false;
+    return validateAttackTarget(gameState, activeDeclaredAttackerId, { type: 'LIFE', playerId: targetPlayerId }) === null;
+  };
   // PR3 mobile strip: seat-ordered opponents (eliminated players included) rendered
   // as summary pods on compact phones once the match has 2+ opponents.
   const stripPlayerIds = useMemo(() => getStripPlayerIds(gameState, meId), [gameState, meId]);
@@ -2955,9 +2984,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         : null
     );
     if (!activeAttackerId) {
-      showNotification(selectedAttackerId
-        ? 'กดปุ่ม "ประกาศโจมตี" เพื่อประกาศการโจมตีก่อนเลือกเป้าหมาย'
-        : 'กรุณาเลือก Avatar ของคุณที่จะโจมตีก่อน');
+      if (selectedAttackerId) {
+        const blockReason = validateAttackTarget(gameState, selectedAttackerId, { type: 'LIFE', playerId: targetPlayerId });
+        showNotification(blockReason ?? 'กดปุ่ม "ประกาศโจมตี" ด้านล่างก่อน จากนั้นกด "โจมตี LIFE"');
+      } else {
+        const readyLifeAttacker =
+          me.avatarZone.find(c => !c.isRested && validateAttackTarget(gameState, c.instanceId, { type: 'LIFE', playerId: targetPlayerId }) === null) ??
+          (me.avatarZone.filter(c => !c.isRested).length === 1 ? me.avatarZone.find(c => !c.isRested) : undefined);
+        if (readyLifeAttacker && !gameState.battleContext) {
+          setSelectedAttackerId(readyLifeAttacker.instanceId);
+          setSelectedTargetPlayerId(targetPlayerId);
+          const blockReason = validateAttackTarget(gameState, readyLifeAttacker.instanceId, { type: 'LIFE', playerId: targetPlayerId });
+          showNotification(blockReason ?? `เลือก "${readyLifeAttacker.card.name}" แล้ว — กด "ประกาศโจมตี" ด้านล่างเพื่อตี LIFE`);
+        } else {
+          showNotification('กรุณาเลือก Avatar ของคุณที่จะโจมตีก่อน');
+        }
+      }
       return;
     }
 
@@ -3135,7 +3177,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {/* Avatars + played Magic chips (scrollable when crowded) */}
             <div className="bot-zone flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar rounded-lg px-1 py-1">
               {boardPlayer.avatarZone.length === 0 ? (
-                <span className="font-mono text-[9px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
+                canAttackOpponentLife(boardPlayerId) ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAttackLifeZone(boardPlayerId)}
+                    className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-red-400/70 bg-red-600/90 px-2 py-1 text-[10px] font-black text-white shadow animate-pulse transition hover:bg-red-500 active:scale-95"
+                  >
+                    <Shield className="h-3 w-3" />
+                    <span>ตี LIFE โดยตรง!</span>
+                  </button>
+                ) : (
+                  <span className="font-mono text-[9px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
+                )
               ) : (
                 boardPlayer.avatarZone.map(avatar => (
                   <div key={avatar.instanceId} className="relative flex flex-col items-center">
@@ -3166,9 +3219,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {/* LIFE horizontal fan */}
             <div
               onClick={() => handleAttackLifeZone(boardPlayerId)}
-              className={`flex w-16 shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border-2 bg-slate-950/90 p-0.5 transition ${
-                isAttackDeclared
-                  ? 'animate-pulse border-red-500 bg-red-950/30 ring-2 ring-red-500/40'
+              className={`flex w-[4.5rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border-2 bg-slate-950/90 p-0.5 transition ${
+                canAttackOpponentLife(boardPlayerId)
+                  ? 'animate-pulse border-red-500 bg-red-950/40 ring-2 ring-red-500/50 hover:bg-red-900/50'
                   : 'border-slate-800 hover:border-red-500/50'
               }`}
               title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
@@ -3176,6 +3229,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <span className="flex items-center gap-0.5 text-[8px] font-black tracking-wider text-red-300">
                 <Shield className="h-2.5 w-2.5" /> LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}
               </span>
+              {canAttackOpponentLife(boardPlayerId) && (
+                <span className="rounded bg-red-600 px-1 py-px text-[7px] font-black text-white shadow">
+                  ตี LIFE!
+                </span>
+              )}
               <div className="flex w-full items-center justify-center overflow-hidden">
                 {boardPlayer.lifeDeck.map((lifeCard, idx) => (
                   <LifeCardTile
@@ -3307,7 +3365,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {/* Opponent Avatar Zone (Avatar max 4, total with Tokens max 6 — Rule Book 3.2 Board Area 1) */}
             <div className={`bot-zone relative flex items-center justify-center gap-2 rounded-xl p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}>
               {boardPlayer.avatarZone.length === 0 ? (
-                <span className="font-mono text-[10px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
+                canAttackOpponentLife(boardPlayerId) ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAttackLifeZone(boardPlayerId)}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-400/70 bg-red-600/90 px-4 py-2 text-xs font-black text-white shadow-[0_0_16px_rgba(239,68,68,0.4)] animate-pulse transition hover:bg-red-500 active:scale-95"
+                  >
+                    <Shield className="h-4 w-4" />
+                    <span>โจมตี LIFE โดยตรง!</span>
+                  </button>
+                ) : (
+                  <span className="font-mono text-[10px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
+                )
               ) : (
                 boardPlayer.avatarZone.map(avatar => (
                   <div key={avatar.instanceId} className="relative flex flex-col items-center">
@@ -3335,8 +3404,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           <div
             onClick={() => handleAttackLifeZone(boardPlayerId)}
             className={`col-span-2 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 bg-slate-950/90 p-1.5 transition ${
-              isAttackDeclared
-                ? 'animate-pulse border-red-500 bg-red-950/30 ring-2 ring-red-500/40'
+              canAttackOpponentLife(boardPlayerId)
+                ? 'animate-pulse border-red-500 bg-red-950/40 ring-2 ring-red-500/50 hover:bg-red-900/50'
                 : 'border-slate-800 hover:border-red-500/50'
             }`}
             title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
@@ -3344,6 +3413,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             <span className="mb-1 flex items-center gap-0.5 text-[10px] font-black tracking-wider text-red-300">
               <Shield className="h-3 w-3" /> LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}
             </span>
+            {canAttackOpponentLife(boardPlayerId) && (
+              <span className="mb-1 rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-black text-white shadow">
+                ตี LIFE!
+              </span>
+            )}
             <div className="flex w-full items-center justify-center overflow-hidden">
               {boardPlayer.lifeDeck.map((lifeCard, idx) => (
                 <LifeCardTile
@@ -3587,11 +3661,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <div key={pod.playerId} role="listitem" className="space-y-1">
                   <OpponentSummaryPod
                     pod={pod}
-        onToggle={() => handleOpponentPodTap(pod)}
-        onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
-        onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
-        onInspectMagic={() => setShowMagicModalPlayerId(pod.playerId)}
-        onInspectConstruct={() => setShowConstructModalPlayerId(pod.playerId)}
+                    canAttackLife={canAttackOpponentLife(pod.playerId)}
+                    onAttackLife={() => handleAttackLifeZone(pod.playerId)}
+                    onToggle={() => handleOpponentPodTap(pod)}
+                    onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
+                    onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
+                    onInspectMagic={() => setShowMagicModalPlayerId(pod.playerId)}
+                    onInspectConstruct={() => setShowConstructModalPlayerId(pod.playerId)}
                   />
                   {pod.isFocused && renderOpponentBoard(pod.playerId, true)}
                 </div>
@@ -3936,20 +4012,49 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     เป้าหมาย: {gameState.players[selectedTargetPlayerId].name}
                   </span>
                 )}
-                {isDeclared ? (
-                  <>
-                    <span className="text-[10px] text-red-200">ประกาศโจมตีแล้ว (เข้าสภาพนอน) — คลิกเป้าหมายฝ่ายตรงข้าม (Avatar หรือ LIFE)</span>
-                    {pendingHelper && helperKeyword && (
-                      <button
-                        type="button"
-                        onClick={payHelper}
-                        className="rounded-lg bg-orange-600 px-3 py-1.5 text-[11px] font-bold text-white shadow transition hover:bg-orange-500"
-                      >
-                        ใช้ {helperKeyword} — "{pendingHelper.card.name}"
-                      </button>
-                    )}
-                  </>
-                ) : legalAvatarActions.length > 0 ? (
+                {isDeclared ? (() => {
+                  const legalLifeTargets = opponentIds.filter(oppId =>
+                    validateAttackTarget(gameState, attackAvatar.instanceId, { type: 'LIFE', playerId: oppId }) === null
+                  );
+                  return (
+                    <>
+                      {legalLifeTargets.map(oppId => {
+                        const oppPlayer = gameState.players[oppId];
+                        if (!oppPlayer) return null;
+                        const remainingLife = oppPlayer.lifeDeck.filter(c => !c.isFaceUp).length;
+                        return (
+                          <button
+                            key={`life-target-${oppId}`}
+                            type="button"
+                            onClick={() => handleAttackLifeZone(oppId)}
+                            className="flex min-h-9 items-center gap-1.5 rounded-lg border border-red-300/60 bg-red-600 px-3.5 py-1.5 text-xs font-black text-white shadow-[0_0_16px_rgba(239,68,68,0.45)] transition hover:bg-red-500 active:scale-95"
+                          >
+                            <Shield className="h-3.5 w-3.5" />
+                            <span>
+                              {opponentIds.length === 1
+                                ? `โจมตี LIFE คู่แข่ง! (${remainingLife > 0 ? `เหลือ ${remainingLife}` : 'สาหัส!'})`
+                                : `โจมตี LIFE ${oppPlayer.name} (${remainingLife > 0 ? `เหลือ ${remainingLife}` : 'สาหัส!'})`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <span className="text-[10px] text-red-200">
+                        {legalLifeTargets.length > 0
+                          ? 'ประกาศโจมตีแล้ว — กดปุ่มโจมตี LIFE ด้านบน หรือแตะเป้าฝ่ายตรงข้าม'
+                          : 'ประกาศโจมตีแล้ว — ยังมี Avatar ขวางอยู่ แตะ Avatar คู่แข่งเพื่อโจมตี'}
+                      </span>
+                      {pendingHelper && helperKeyword && (
+                        <button
+                          type="button"
+                          onClick={payHelper}
+                          className="rounded-lg bg-orange-600 px-3 py-1.5 text-[11px] font-bold text-white shadow transition hover:bg-orange-500"
+                        >
+                          ใช้ {helperKeyword} — &quot;{pendingHelper.card.name}&quot;
+                        </button>
+                      )}
+                    </>
+                  );
+                })() : legalAvatarActions.length > 0 ? (
                   legalAvatarActions.map(action => (
                     <button
                       key={action.kind}
