@@ -29,7 +29,13 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
   useEffect(() => {
     if (!sliderOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node | null;
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+      const inside = containerRef.current && (
+        path.includes(containerRef.current) ||
+        (target ? containerRef.current.contains(target) : false)
+      );
+      if (!inside) {
         setSliderOpen(false);
       }
     };
@@ -109,6 +115,8 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
         <div
           role="dialog"
           aria-label="ปรับระดับเสียงเพลงล็อบบี้"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
           className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-amber-500/35 bg-slate-950/95 p-3 text-left shadow-2xl backdrop-blur-md"
         >
           <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-300">
