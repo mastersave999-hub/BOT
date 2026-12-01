@@ -19,6 +19,31 @@ export interface GemPaymentValidation {
   effectiveSelectedIds?: string[];
 }
 
+const COLORLESS_GEM_COLORS = new Set(['ไร้สี', 'สีขาว', 'ขาว', 'colorless', 'white']);
+
+export function isColorlessGemColor(color: string | null | undefined): boolean {
+  if (!color) return false;
+  return COLORLESS_GEM_COLORS.has(color.trim().toLowerCase());
+}
+
+export function resolveEffectiveGemColor(
+  paymentCard: CardInstance,
+  options: GemPaymentOptions = {}
+): string {
+  if (options.colorlessGemInstanceIds?.has(paymentCard.instanceId)) {
+    return 'ไร้สี';
+  }
+  const rawGemColor = paymentCard.card.gemColor?.trim();
+  if (rawGemColor) {
+    return isColorlessGemColor(rawGemColor) ? 'ไร้สี' : rawGemColor;
+  }
+  const rawCardColor = paymentCard.card.color?.trim();
+  if (rawCardColor) {
+    return isColorlessGemColor(rawCardColor) ? 'ไร้สี' : rawCardColor;
+  }
+  return 'ไร้สี';
+}
+
 export function getGemPaymentCardUnavailableReason(
   paymentCard: CardInstance,
   targetCard: CardInstance,
@@ -27,14 +52,17 @@ export function getGemPaymentCardUnavailableReason(
   if (targetCard.card.type !== 'Avatar' && targetCard.card.type !== 'Construct') {
     return 'GEM ใช้ได้กับ Avatar หรือ Construct เท่านั้น';
   }
+  // Rule Book 3.2 pp.3–4, 7, 17: ANY hand card (Avatar, Magic, Construct) with GEM >= 1 may pay Cost.
+  if (paymentCard.card.type !== 'Avatar' && paymentCard.card.type !== 'Magic' && paymentCard.card.type !== 'Construct') {
+    return 'การ์ดประเภทนี้ไม่สามารถใช้จ่าย GEM Cost ได้';
+  }
 
   const gem = paymentCard.card.gem ?? 0;
-  if (!Number.isFinite(gem) || gem <= 0) return 'GEM 0 ไม่สามารถใช้จ่าย Cost ได้';
+  if (!Number.isFinite(gem) || gem < 1) return 'GEM 0 ไม่สามารถใช้จ่าย Cost ได้';
 
-  const gemColor = options.colorlessGemInstanceIds?.has(paymentCard.instanceId)
-    ? 'ไร้สี'
-    : (paymentCard.card.gemColor ?? paymentCard.card.color);
-  if (gemColor !== 'ไร้สี' && gemColor !== targetCard.card.color) {
+  const gemColor = resolveEffectiveGemColor(paymentCard, options);
+  const targetColor = targetCard.card.color?.trim() ?? '';
+  if (gemColor !== 'ไร้สี' && gemColor !== targetColor) {
     return `GEM สี${gemColor} ใช้ได้กับการ์ดสี${gemColor}เท่านั้น`;
   }
 
@@ -53,10 +81,8 @@ export function getSelectedGemTotal(hand: CardInstance[], selectedIds: string[])
 /**
  * Trims a covering GEM selection down to its minimal legal payment (Rule Book
  * 3.2 p.6: once the Cost is covered the player may not pay more — e.g. Cost 4
- * cannot be paid with GEM 4 + GEM 1). The smallest GEM cards are dropped one at
- * a time while the rest still covers the Cost, so every remaining card stays
- * necessary. Same-color and ไร้สี (colorless) GEMs count exactly as validated
- * by `getGemPaymentCardUnavailableReason`.
+ * cannot be paid with GEM 4 + GEM 1). Retained for helpers that auto-pick a
+ * minimal subset from a larger candidate pool.
  */
 export function trimGemPaymentToMinimal(
   hand: CardInstance[],
@@ -66,9 +92,9 @@ export function trimGemPaymentToMinimal(
   options: GemPaymentOptions = {}
 ): string[] {
   const byId = new Map(hand.map(card => [card.instanceId, card]));
-  const selected = selectedIds.map(id => byId.get(id)).filter((card): card is CardInstance => !!card);
-  // Greedy pass over the smallest GEMs first; the returned ids keep the
-  // player's original selection order so logs and the UI stay predictable.
+  const selected = selectedIds
+    .map(id => byId.get(id))
+    .filter((card): card is CardInstance => !!card && getGemPaymentCardUnavailableReason(card, targetCard, options) === null);
   const removed = new Set<string>();
   let total = selected.reduce((sum, card) => sum + (card.card.gem ?? 0), 0);
   const ascending = [...selected].sort((left, right) => (left.card.gem ?? 0) - (right.card.gem ?? 0));
@@ -107,19 +133,20 @@ export function validateGemPayment(
   if (selectedTotal < requiredCost) {
     return { ...invalid, total: selectedTotal };
   }
-  // The selection covers the Cost: resolve it to the minimal legal payment so a
-  // player who selected every matching-color / colorless GEM in hand is never
-  // dead-ended by the p.6 "no overpayment" rule (the trimmed cards stay in hand).
-  const effectiveIds = trimGemPaymentToMinimal(hand, targetCard, selectedIds, requiredCost, options);
-  const effectiveCards = effectiveIds
-    .map(instanceId => paymentCards.find(card => card?.instanceId === instanceId))
-    .filter((card): card is CardInstance => !!card);
-  const total = effectiveCards.reduce((sum, card) => sum + (card.card.gem ?? 0), 0);
+
+  // Rule Book 3.2 pp.6–7, 17 (minimal-payment constraint): once Cost is covered,
+  // no unnecessary extra card may be discarded (e.g. Cost 4 allows GEM 3 + GEM 2,
+  // but rejects GEM 4 + GEM 1).
+  const smallestGem = Math.min(...paymentCards.map(card => card?.card.gem ?? 0));
+  if (selectedTotal - smallestGem >= requiredCost) {
+    return { ...invalid, total: selectedTotal };
+  }
+
   return {
     valid: true,
-    total,
-    exactGemPaid: total === requiredCost,
-    effectiveSelectedIds: effectiveIds
+    total: selectedTotal,
+    exactGemPaid: selectedTotal === requiredCost,
+    effectiveSelectedIds: [...selectedIds]
   };
 }
 

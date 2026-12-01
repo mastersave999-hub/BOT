@@ -64,6 +64,7 @@ function eventSubjectId(event: GameEvent): string | undefined {
   const instanceId = (event as { instanceId?: unknown }).instanceId;
   if (typeof instanceId === 'string') return instanceId;
   if (event.type === 'ATTACK_DECLARED' || event.type === 'BATTLE_ENDED') return event.attackerId;
+  if (event.type === 'ATTACK_TARGET_CONFIRMED') return event.targetId;
   return undefined;
 }
 
@@ -115,6 +116,7 @@ function reactionTriggerForEvent(state: GameState, event: GameEvent): ReactionTr
   if (!actorId || !state.players[actorId]) return undefined;
   if (event.type === 'AVATAR_SUMMONED') return { type: 'AVATAR_SUMMONED', actorId, targetInstanceId: event.instanceId };
   if (event.type === 'ATTACK_DECLARED') return { type: 'ATTACK_DECLARED', actorId, targetInstanceId: event.targetId };
+  if (event.type === 'ATTACK_TARGET_CONFIRMED') return { type: 'AVATAR_TARGETED', actorId, targetInstanceId: event.targetId };
   if (event.type === 'MAGIC_PLAYED') return { type: 'MAGIC_PLAYED', actorId, sourceInstanceId: event.instanceId };
   if (event.type === 'AVATAR_DESTROYED') return { type: 'AVATAR_DESTROYED', actorId, targetInstanceId: event.instanceId };
   if (event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') {

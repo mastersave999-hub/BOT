@@ -1,4 +1,5 @@
 import type { Card, CardInstance, GameState } from './types';
+import { abortCombatIfParticipantsMissing } from './combatEngine';
 import {
   applySummonCostHooks,
   changeAvatarControl,
@@ -2005,5 +2006,5 @@ export function resolveEffectPlan(
     return result.state;
   }, events);
   if (transaction.ok === false) return fail(state, failure?.reason ?? transaction.reason);
-  return { ok: true, state: transaction.state, logs: [] };
+  return { ok: true, state: abortCombatIfParticipantsMissing(transaction.state), logs: [] };
 }

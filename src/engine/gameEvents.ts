@@ -11,6 +11,7 @@ type GameEventPayload =
   | { type: 'AVATAR_SUMMONED'; instanceId: string; playerId: string; exactGemPaid?: boolean }
   | { type: 'TOKEN_CREATED' | 'TOKEN_DESTROYED'; instanceId: string; playerId: string }
   | { type: 'ATTACK_DECLARED'; attackerId: string; targetId: string; playerId: string }
+  | { type: 'ATTACK_TARGET_CONFIRMED'; attackerId: string; targetType: 'AVATAR' | 'CONSTRUCT' | 'LIFE'; targetId: string; targetPlayerId: string; playerId: string }
   | {
       type: 'BATTLE_ENDED';
       attackerId: string;

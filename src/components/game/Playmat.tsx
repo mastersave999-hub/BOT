@@ -33,8 +33,19 @@ import { CardView } from './CardView';
 import { CardDetailModal } from './CardDetailModal';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
 import { executeDrawPhase, eliminatePlayer, finishEndPhaseTurn, mainPhaseAdvanceLabel, nextPhaseAfterMain, transitionGamePhase } from '../../engine/turnEngine';
-import { battlePower, confirmAttackTarget, declareAttack, describeShieldRedirect, payCombatKeyword, resolveDeclaredBattle, validateAttackTarget } from '../../engine/combatKeywords';
-import { resolveAvatarCombat } from '../../engine/combatEngine';
+import {
+  battlePower,
+  computeBattleNetPowerStep4,
+  confirmAttackTarget,
+  confirmAttackTargetStep3,
+  declareAttack,
+  describeShieldRedirect,
+  enterCombatStep5,
+  payCombatKeyword,
+  resolveDeclaredBattle,
+  validateAttackTarget
+} from '../../engine/combatKeywords';
+import { abortCombatIfParticipantsMissing, resolveAvatarCombat } from '../../engine/combatEngine';
 import {
   parseCardAbility,
   detectAvatarTriggerHints,
@@ -51,6 +62,7 @@ import { applySummonCostHooks, beginEndPhaseDiscard, declineExitPrevention, disc
 import {
   getGemPaymentCardUnavailableReason,
   getSelectedGemTotal,
+  resolveEffectiveGemColor,
   validateGemPayment
 } from '../../engine/gemPayment';
 import { resolveDeckChoice, type DeckOperationResult } from '../../engine/deckOperations';
@@ -750,6 +762,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       ? selectedAttackerId
       : null
   );
+  // Immediate Combat Abortion UI Guard (Rulebook pp. 22–23): whenever battleContext
+  // is cleared (e.g. by a React Magic, effect, or Universal Manual Resolver sending
+  // the attacker/target off the field), immediately release all UI attack locks.
+  useEffect(() => {
+    if (!gameState.battleContext && attackCommittedId) {
+      setAttackCommittedId(null);
+      setSelectedAttackerId(null);
+      setPendingHelperInstanceId(null);
+      return;
+    }
+    const myAvatars = gameState.players[meId]?.avatarZone ?? [];
+    if (selectedAttackerId && !myAvatars.some(card => card.instanceId === selectedAttackerId)) {
+      setSelectedAttackerId(null);
+      setAttackCommittedId(null);
+      setPendingHelperInstanceId(null);
+    }
+  }, [gameState.battleContext, gameState.players, meId, attackCommittedId, selectedAttackerId]);
   const canAttackOpponentLife = (targetPlayerId: string): boolean => {
     if (!isAttackDeclared || !activeDeclaredAttackerId) return false;
     return validateAttackTarget(gameState, activeDeclaredAttackerId, { type: 'LIFE', playerId: targetPlayerId }) === null;
@@ -2082,7 +2111,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   ): { state: GameState; events: string[] } => {
     const attacker = state.players[attackerPlayerId]?.avatarZone.find(card => card.instanceId === attackerInstanceId);
     const target = state.players[targetPlayerId]?.avatarZone.find(card => card.instanceId === targetAvatarId);
-    if (!attacker || !target) return { state, events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`] };
+    if (!attacker || !target) {
+      return {
+        state: abortCombatIfParticipantsMissing(state),
+        events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`]
+      };
+    }
     // Standardized flow: the attack was already declared (rested + snapshot) by the
     // ประกาศโจมตี button, so this step only confirms the target on the PENDING
     // declaration and resolves the battle through the deterministic engine.
@@ -2150,7 +2184,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   ): { state: GameState; events: string[] } => {
     const attacker = state.players[attackerPlayerId]?.avatarZone.find(card => card.instanceId === attackerInstanceId);
     const target = state.players[targetPlayerId]?.constructZone.find(card => card.instanceId === targetConstructId);
-    if (!attacker || !target) return { state, events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`] };
+    if (!attacker || !target) {
+      return {
+        state: abortCombatIfParticipantsMissing(state),
+        events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`]
+      };
+    }
     const context = state.battleContext;
     let declared: GameState;
     if (context && context.attackerInstanceId === attackerInstanceId && context.targetType === 'PENDING') {
@@ -3743,8 +3782,28 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
 
+    // Attack Step 3 (Rulebook p.22): Confirm Attack Target & trigger เมื่อถูกโจมตี / เป็นเป้าหมายการโจมตี.
+    const step3 = confirmAttackTargetStep3(gameState, {
+      target: { type: 'AVATAR', playerId: targetPlayerId, instanceId: avatar.instanceId }
+    });
+    if (!step3.ok) {
+      showNotification('reason' in step3 ? step3.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง');
+      return;
+    }
+    let battleState = step3.logs.length > 0
+      ? appendLogs(step3.state, step3.logs, 'ABILITY', targetPlayerId)
+      : step3.state;
+    if (step3.aborted) {
+      setGameState(battleState);
+      setSelectedAttackerId(null);
+      setAttackCommittedId(null);
+      setPendingHelperInstanceId(null);
+      showNotification('การโจมตีสิ้นสุดลงเนื่องจากผู้เข้าร่วมไม่อยู่บนสนาม');
+      return;
+    }
+
     const targetWindow = openReactionWindow(
-      gameState,
+      battleState,
       {
         type: 'AVATAR_TARGETED',
         actorId: meId,
@@ -3760,13 +3819,46 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         targetAvatarId: avatar.instanceId
       }
     );
-    if (targetWindow !== gameState) {
+    if (targetWindow !== battleState) {
       setGameState(targetWindow);
       showNotification(`"${avatar.card.name}" เป็นเป้าหมายโจมตี — เปิด Reaction Window`);
       return;
     }
 
-    const combatResult = resolveCombatAction(gameState, meId, targetPlayerId, attacker.instanceId, avatar.instanceId);
+    // Attack Step 4 (Rulebook p.22): Compute Net POWER (POWER สุทธิ).
+    const step4 = computeBattleNetPowerStep4(battleState);
+    if (!step4.ok) {
+      showNotification('reason' in step4 ? step4.reason : 'ไม่สามารถคำนวณ POWER สุทธิได้');
+      return;
+    }
+    battleState = step4.state;
+    if (step4.aborted) {
+      setGameState(battleState);
+      setSelectedAttackerId(null);
+      setAttackCommittedId(null);
+      setPendingHelperInstanceId(null);
+      showNotification('การโจมตีสิ้นสุดลงเนื่องจากผู้เข้าร่วมไม่อยู่บนสนาม');
+      return;
+    }
+
+    // Combat Step (Rulebook p.23 — Avatar vs. Avatar ONLY): Open Combat Reaction Window
+    // with Opponent priority FIRST, then Turn Player (supporting chained reactions).
+    const step5 = enterCombatStep5(battleState);
+    if (step5.ok && step5.aborted) {
+      setGameState(step5.state);
+      setSelectedAttackerId(null);
+      setAttackCommittedId(null);
+      setPendingHelperInstanceId(null);
+      showNotification('การต่อสู้สิ้นสุดลงเนื่องจากผู้เข้าร่วมไม่อยู่บนสนาม');
+      return;
+    }
+    if (step5.ok && step5.windowOpened) {
+      setGameState(step5.state);
+      showNotification(`ช่วงต่อสู้: "${attacker.card.name}" vs "${avatar.card.name}" — เปิด Reaction Window`);
+      return;
+    }
+
+    const combatResult = resolveCombatAction(step5.ok ? step5.state : battleState, meId, targetPlayerId, attacker.instanceId, avatar.instanceId);
     setGameState(combatResult.state);
     setSelectedAttackerId(null);
     setAttackCommittedId(null);
@@ -4443,41 +4535,62 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         </div>
       )}
 
-      {gameState.reactionWindow && (
-        <section aria-label="Reaction Chain" aria-live="polite" className="z-30 flex flex-col gap-2 border-b border-amber-500/40 bg-amber-950/95 px-3 py-2 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <strong>Reaction Window · {gameState.reactionWindow.trigger.type}</strong>
-              <span>สิทธิ์: {gameState.players[gameState.reactionWindow.priorityPlayerId]?.name ?? 'ผู้เล่น'}</span>
-              <span>{gameState.reactionWindow.priorityPlayerId === meId ? `${getEligibleReactionCards(gameState, meId).length} ใบที่ใช้ได้` : 'รอคู่แข่ง'}</span>
+      {gameState.reactionWindow && (() => {
+        const rw = gameState.reactionWindow;
+        const isMyPriority = rw.priorityPlayerId === meId && !rw.pendingReaction;
+        const eligibleReactCards = isMyPriority ? getEligibleReactionCards(gameState, meId) : [];
+        const hasReactiveFieldAbility = isMyPriority && (
+          me.avatarZone.some(a =>
+            (!a.isRested && avatarHasKeyword(a, 'โล่มนุษย์', gameState.turnNumber) && (rw.trigger.type === 'ATTACK_DECLARED' || rw.trigger.type === 'AVATAR_TARGETED')) ||
+            (a.preventionShields?.some(s => s.kind === 'DESTRUCTION' && s.mode === 'ACTIVATED' && s.usesRemaining !== 0) && rw.trigger.type === 'AVATAR_WOULD_BE_DESTROYED')
+          )
+        );
+        const passedRoot = !!rw.rootTimingPassedPlayerIds?.includes(meId) && (rw.chain?.length ?? 0) > 0;
+        return (
+          <section aria-label="Reaction Chain" aria-live="polite" className="z-30 flex flex-col gap-2 border-b border-amber-500/40 bg-amber-950/95 px-3 py-2 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <strong>Reaction Window · {rw.trigger.type}</strong>
+                <span>สิทธิ์: {gameState.players[rw.priorityPlayerId]?.name ?? 'ผู้เล่น'}</span>
+                <span>
+                  {isMyPriority
+                    ? `${eligibleReactCards.length} ใบที่ใช้ได้${hasReactiveFieldAbility ? ' · มีความสามารถตอบโต้บนสนาม' : ''}`
+                    : 'รอคู่แข่ง'}
+                </span>
+                {isMyPriority && passedRoot && (
+                  <span className="rounded bg-amber-900/80 px-1.5 py-0.5 text-[10px] text-amber-200">
+                    ตอบโต้ได้เฉพาะการ์ด/ความสามารถที่เพิ่งสั่งใช้
+                  </span>
+                )}
+              </div>
+              <ol aria-label="ลำดับ Chain จากใบแรกไปใบล่าสุด" className="flex max-w-full items-center gap-1 overflow-x-auto">
+                <li className="shrink-0 rounded border border-slate-500/60 bg-slate-900 px-2 py-1 text-[10px] text-slate-200">
+                  0 · การกระทำเดิม
+                </li>
+                {(rw.chain ?? []).map((entry, index) => {
+                  const isReact = entry.entryType === 'REACT_MAGIC';
+                  const label = isReact ? entry.sourceCard.card.name : `${entry.entryType === 'TRIGGER_ABILITY' ? 'Trigger' : 'Ability'} · ${entry.triggerId}`;
+                  const entryId = isReact ? entry.sourceCard.instanceId : entry.triggerId;
+                  return (
+                    <li key={`${entryId}-${index}`} className="shrink-0 rounded border border-amber-300/50 bg-amber-900/70 px-2 py-1 text-[10px] font-semibold">
+                      {index + 1} · {label}{!isReact && entry.cancelled ? ' · ยกเลิกแล้ว' : ''}
+                    </li>
+                  );
+                })}
+              </ol>
             </div>
-            <ol aria-label="ลำดับ Chain จากใบแรกไปใบล่าสุด" className="flex max-w-full items-center gap-1 overflow-x-auto">
-              <li className="shrink-0 rounded border border-slate-500/60 bg-slate-900 px-2 py-1 text-[10px] text-slate-200">
-                0 · การกระทำเดิม
-              </li>
-              {(gameState.reactionWindow.chain ?? []).map((entry, index) => {
-                const isReact = entry.entryType === 'REACT_MAGIC';
-                const label = isReact ? entry.sourceCard.card.name : `${entry.entryType === 'TRIGGER_ABILITY' ? 'Trigger' : 'Ability'} · ${entry.triggerId}`;
-                const entryId = isReact ? entry.sourceCard.instanceId : entry.triggerId;
-                return (
-                  <li key={`${entryId}-${index}`} className="shrink-0 rounded border border-amber-300/50 bg-amber-900/70 px-2 py-1 text-[10px] font-semibold">
-                    {index + 1} · {label}{!isReact && entry.cancelled ? ' · ยกเลิกแล้ว' : ''}
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-          {gameState.reactionWindow.priorityPlayerId === meId && !gameState.reactionWindow.pendingReaction && (
-            <button
-              type="button"
-              onClick={handleReactionPass}
-              className="min-h-9 shrink-0 rounded-md border border-amber-300/60 bg-amber-400 px-3 py-1 font-bold text-slate-950 hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-            >
-              ผ่านสิทธิ์ตอบโต้
-            </button>
-          )}
-        </section>
-      )}
+            {isMyPriority && (
+              <button
+                type="button"
+                onClick={handleReactionPass}
+                className="min-h-9 shrink-0 rounded-md border border-amber-300/60 bg-amber-400 px-3 py-1 font-bold text-slate-950 hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                ผ่าน / ไม่ตอบโต้
+              </button>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Pending Ability Target Banner */}
       {pendingAbility && (
@@ -5422,17 +5535,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       {pendingCost && (() => {
         const selectedCards = me.hand.filter(c => pendingCost.selectedDiscardIds.includes(c.instanceId));
         const selectedTotal = getSelectedGemTotal(me.hand, pendingCost.selectedDiscardIds);
+        const colorlessGemIds = getColorlessGemInstanceIds(gameState, meId, me.hand);
         const paymentValidation = validateGemPayment(
           me.hand,
           pendingCost.handCard,
           pendingCost.selectedDiscardIds,
           pendingCost.requiredCost,
-          { colorlessGemInstanceIds: getColorlessGemInstanceIds(gameState, meId, me.hand) }
+          { colorlessGemInstanceIds: colorlessGemIds }
         );
-        // Rule Book 3.2 p.6: the engine trims a covering selection to its minimal
-        // legal payment — the trimmed cards stay in hand instead of dead-ending.
         const effectiveIds = paymentValidation.effectiveSelectedIds ?? pendingCost.selectedDiscardIds;
-        const trimmedCards = selectedCards.filter(c => !effectiveIds.includes(c.instanceId));
+        const hasUnnecessaryOverpayment = selectedTotal >= pendingCost.requiredCost && !paymentValidation.valid && selectedCards.length > 0;
         const actionLabel = pendingCost.handCard.card.type === 'Avatar' ? 'อัญเชิญ' : 'ก่อสร้าง';
 
         return (
@@ -5472,7 +5584,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 </p>
               </div>
               <p className="text-xs text-slate-400">
-                เลือกการ์ดที่ต้องการใช้จ่ายด้วยตนเอง: GEM 0 ใช้ไม่ได้ และ GEM สีต้องตรงกับสีของการ์ดเป้าหมาย
+                เลือกการ์ดใดก็ได้บนมือ (Avatar / Magic / Construct) ที่มี GEM ≥ 1: GEM 0 ใช้ไม่ได้, GEM ไร้สี/สีขาว ใช้ได้ทุกสี, และ GEM สีต้องตรงกับสีของการ์ดเป้าหมาย
               </p>
               <div className="flex gap-2 overflow-x-auto py-2" aria-label="เลือกการ์ด GEM จากมือ">
                 {me.hand
@@ -5480,8 +5592,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   .map(c => {
                     const isSelected = pendingCost.selectedDiscardIds.includes(c.instanceId);
                     const unavailableReason = getGemPaymentCardUnavailableReason(c, pendingCost.handCard, {
-                      colorlessGemInstanceIds: getColorlessGemInstanceIds(gameState, meId, me.hand)
+                      colorlessGemInstanceIds: colorlessGemIds
                     });
+                    const gemColorLabel = resolveEffectiveGemColor(c, { colorlessGemInstanceIds: colorlessGemIds });
                     const canToggle = isSelected || (!unavailableReason && selectedTotal < pendingCost.requiredCost);
 
                     return (
@@ -5511,7 +5624,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                           className="w-full text-left disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <span className="block truncate text-[11px] font-bold text-slate-200">{c.card.name}</span>
-                          <span className="block text-[10px] text-emerald-400">GEM: {c.card.gem ?? 0}</span>
+                          <span className="block text-[10px] text-emerald-400">
+                            {c.card.type} · GEM {c.card.gem ?? 0} ({gemColorLabel === 'ไร้สี' ? 'ไร้สี' : `สี${gemColorLabel}`})
+                          </span>
                           <span className="mt-1 block min-h-[3.1em] line-clamp-3 text-[10px] leading-snug text-slate-400">
                             {c.card.mainEffect || 'ไม่มีความสามารถพิเศษ'}
                           </span>
@@ -5544,9 +5659,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     GEM รวม <b className="text-amber-400">{paymentValidation.valid ? paymentValidation.total : selectedTotal}</b> / {pendingCost.requiredCost}
                   </span>
                 </div>
-                {trimmedCards.length > 0 && (
-                  <p className="text-[10px] leading-snug text-emerald-300">
-                    ตัดการ์ด GEM ส่วนเกินออกตามกติกา (หน้า 6 — ห้ามจ่ายเกินเมื่อ Cost เพียงพอ): {trimmedCards.map(c => c.card.name).join(' / ')} จะอยู่บนมือต่อ
+                {hasUnnecessaryOverpayment && (
+                  <p className="text-[10px] leading-snug text-rose-300">
+                    มี GEM ส่วนเกินที่ไม่จำเป็นตามกติกา (ห้ามทิ้งการ์ดเพิ่มเมื่อ Cost เพียงพอแล้ว) — กรุณานำการ์ดส่วนเกินออก
                   </p>
                 )}
                 <button

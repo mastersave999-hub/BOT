@@ -49,6 +49,7 @@ export interface AbilityParseResult {
   hasLastWords: boolean;      // คำสั่งเสีย (On destroy)
   hasContinuous: boolean;     // ต่อเนื่อง (Aura while on field)
   hasOnAttack: boolean;       // เมื่อโจมตี
+  hasOnTargeted: boolean;     // เมื่อถูกโจมตี / เป็นเป้าหมายการโจมตี
   hasUnite: boolean;          // สามัคคี
   hasHumanShield: boolean;    // โล่มนุษย์
   hasGrit: boolean;           // ลูกฮึด
@@ -82,7 +83,8 @@ export function parseCardAbility(card: Card): AbilityParseResult {
   const hasJuti = eff.includes('จุติ');
   const hasLastWords = eff.includes('คำสั่งเสีย');
   const hasContinuous = eff.includes('ต่อเนื่อง');
-  const hasOnAttack = eff.includes('เมื่อ Avatar ใบนี้โจมตี') || eff.includes('เมื่อโจมตี');
+  const hasOnAttack = eff.includes('เมื่อ Avatar ใบนี้โจมตี') || eff.includes('เมื่อโจมตี') || eff.includes('เมื่อการ์ดใบนี้สั่งโจมตี');
+  const hasOnTargeted = /เมื่อถูกโจมตี|เมื่อ\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*ถูกโจมตี|ตกเป็นเป้าหมายการโจมตี|เป็นเป้าหมายการโจมตี/.test(eff);
   const hasUnite = eff.includes('สามัคคี');
   const hasHumanShield = eff.includes('โล่มนุษย์');
   const hasGrit = eff.includes('ลูกฮึด');
@@ -233,6 +235,7 @@ export function parseCardAbility(card: Card): AbilityParseResult {
     hasLastWords,
     hasContinuous,
     hasOnAttack,
+    hasOnTargeted,
     hasUnite,
     hasHumanShield,
     hasGrit,
@@ -436,7 +439,7 @@ export function executeCardAbility(
   state: GameState,
   actorId: string,
   sourceCard: CardInstance,
-  triggerType: 'SUMMON_JUTI' | 'MAGIC_CAST' | 'LAND_MAGIC' | 'ON_ATTACK' | 'LAST_WORDS' | 'LIFE_FLIP' | 'CONSTRUCT_ACTIVATE' | 'CARD_TEXT_ACTIVATE',
+  triggerType: 'SUMMON_JUTI' | 'MAGIC_CAST' | 'LAND_MAGIC' | 'ON_ATTACK' | 'ON_TARGETED' | 'LAST_WORDS' | 'LIFE_FLIP' | 'CONSTRUCT_ACTIVATE' | 'CARD_TEXT_ACTIVATE',
   targetAvatarId?: string
 ): { state: GameState; logs: string[] } {
   const logs: string[] = [];
@@ -456,6 +459,7 @@ export function executeCardAbility(
         (sourceCard.card.subtype === 'Normal' || sourceCard.card.subtype === 'React');
       case 'LAND_MAGIC': return sourceCard.card.type === 'Magic' && sourceCard.card.subtype === 'Land';
       case 'ON_ATTACK': return sourceCard.card.type === 'Avatar' && parsed.hasOnAttack;
+      case 'ON_TARGETED': return sourceCard.card.type === 'Avatar' && parsed.hasOnTargeted;
       case 'LAST_WORDS': return parsed.hasLastWords;
       case 'LIFE_FLIP': return sourceCard.card.type === 'Life';
       case 'CONSTRUCT_ACTIVATE': return sourceCard.card.type === 'Construct';
@@ -491,10 +495,10 @@ export function executeCardAbility(
   // (all-or-nothing, exact costs/conditions); the legacy flag path below stays
   // as the fallback for cards whose text the adapter does not fully parse.
   const textParsed = parseCardText(sourceCard.card);
-  // The legacy ON_ATTACK path applies the self-buff as a Layer 4 combat modifier;
-  // keep it whenever the printed text is the plain attack POWER buff.
-  const legacyOnAttackBuff = triggerType === 'ON_ATTACK' && parsed.powerMod !== 0;
-  if (textParsed.status === 'PARSED_READY' && !legacyOnAttackBuff) {
+  // The legacy ON_ATTACK / ON_TARGETED path applies the self-buff as a Layer 4
+  // combat modifier; keep it whenever the printed text is a plain attack/targeted POWER buff.
+  const legacyCombatSelfBuff = (triggerType === 'ON_ATTACK' || triggerType === 'ON_TARGETED') && parsed.powerMod !== 0;
+  if (textParsed.status === 'PARSED_READY' && !legacyCombatSelfBuff) {
     if (triggerType === 'CONSTRUCT_ACTIVATE' || triggerType === 'CARD_TEXT_ACTIVATE') {
       const activated = activateRegisteredCardTextAbility(state, sourceCard.instanceId, 0, {
         actorId,
@@ -526,6 +530,8 @@ export function executeCardAbility(
           return clause.timing.mode !== 'ACTIVATED' && clause.timing.event === 'AVATAR_DESTROYED';
         case 'ON_ATTACK':
           return clause.timing.mode !== 'ACTIVATED' && clause.timing.event === 'ATTACK_DECLARED';
+        case 'ON_TARGETED':
+          return clause.timing.mode !== 'ACTIVATED' && (clause.timing.event === 'ATTACK_TARGET_CONFIRMED' || clause.timing.event === 'AVATAR_TARGETED');
         case 'LIFE_FLIP':
           return clause.timing.mode !== 'ACTIVATED';
         default:
@@ -581,7 +587,7 @@ export function executeCardAbility(
     ? state.playerOrder.find(playerId => state.players[playerId]?.avatarZone.some(avatar => avatar.instanceId === targetAvatarId))
     : undefined;
   const targetRequired = parsed.needsTargetAvatar || parsed.destroysTarget || parsed.bouncesTarget ||
-    parsed.resetsPower || (parsed.powerMod !== 0 && triggerType !== 'ON_ATTACK');
+    parsed.resetsPower || (parsed.powerMod !== 0 && triggerType !== 'ON_ATTACK' && triggerType !== 'ON_TARGETED');
   const targetIsLegal = !targetRequired || (!!targetOwnerId &&
     (parsed.targetScope !== 'OWN_AVATAR' || targetOwnerId === actorId) &&
     (parsed.targetScope !== 'OPPONENT_AVATAR' || targetOwnerId !== actorId));
@@ -598,12 +604,12 @@ export function executeCardAbility(
   };
   if (parsed.drawCount > 0) addEffect('จั่ว', { kind: 'draw', playerId: actorId, count: parsed.drawCount });
   if (parsed.destroysAllOpponentAvatars) addEffect('ทำลาย Avatar', { kind: 'destroy_opponent_avatars', actorId });
-  if (triggerType === 'ON_ATTACK' && parsed.powerMod !== 0) {
+  if ((triggerType === 'ON_ATTACK' || triggerType === 'ON_TARGETED') && parsed.powerMod !== 0) {
     effectDefinitions.push({ position: effectText.indexOf('POWER'), effect: { kind: 'modify_power', targetId: sourceCard.instanceId, amount: parsed.powerMod, layer: 4, expiresAt: 'END_OF_TURN' } });
   } else if (targetAvatarId && parsed.destroysTarget) addEffect('ทำลาย', { kind: 'destroy_avatar', targetId: targetAvatarId });
   else if (targetAvatarId && parsed.bouncesTarget) addEffect('กลับขึ้นมือ', { kind: 'bounce_avatar', targetId: targetAvatarId });
   else if (targetAvatarId && parsed.resetsPower) addEffect('ปรับ', { kind: 'reset_power', targetId: targetAvatarId });
-  else if (targetAvatarId && parsed.powerMod !== 0) addEffect('POWER', { kind: 'modify_power', targetId: targetAvatarId, amount: parsed.powerMod });
+  else if (targetAvatarId && parsed.powerMod !== 0) addEffect('POWER', { kind: 'modify_power', targetId: targetAvatarId, amount: parsed.powerMod, ...(state.battleContext ? { layer: 4 as const } : {}) });
   if (parsed.recoversFromHell > 0) {
     const destination = /นรก.{0,80}นำขึ้นมือ|นำขึ้นมือ.{0,80}นรก/.test(effectText) ? 'hand' : 'deck_bottom';
     addEffect('นรก', { kind: 'recover_from_hell', playerId: actorId, count: parsed.recoversFromHell, instanceIds: [], destination,

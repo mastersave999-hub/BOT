@@ -151,3 +151,121 @@ export function attackLifeZone(
     event: `${defendingPlayer.name} took lethal damage and has lost the game.`
   };
 }
+
+const BATTLE_REACTION_TRIGGERS = new Set([
+  'ATTACK_DECLARED',
+  'AVATAR_TARGETED',
+  'COMBAT_STARTED',
+  'AVATAR_WOULD_BE_DESTROYED'
+]);
+
+function cleanupBattleModifiersOnCard(card: CardInstance): CardInstance {
+  const hasBattleMod = card.layerModifiers.some(
+    mod => mod.layer === 4 || mod.expiresAt === 'END_OF_BATTLE'
+  );
+  const nextAttached = card.attachedInstances.map(cleanupBattleModifiersOnCard);
+  const attachedChanged = nextAttached.some((item, idx) => item !== card.attachedInstances[idx]);
+  if (!hasBattleMod && !attachedChanged) return card;
+  const layerModifiers = card.layerModifiers
+    .filter(mod => mod.expiresAt !== 'END_OF_BATTLE')
+    .map(mod => {
+      if (mod.layer !== 4) return mod;
+      const { transferToLayer, ...rest } = mod;
+      return { ...rest, layer: transferToLayer ?? 1 };
+    });
+  return {
+    ...card,
+    layerModifiers,
+    attachedInstances: nextAttached
+  };
+}
+
+function cleanupBattleModifiersInState(state: GameState): GameState {
+  let changed = false;
+  const players = Object.fromEntries(
+    Object.entries(state.players).map(([pid, player]) => {
+      const zones = ['deck', 'hand', 'lifeDeck', 'avatarZone', 'constructZone', 'magicZone', 'hell', 'darkDimension'] as const;
+      let playerChanged = false;
+      const nextPlayer: PlayerState = { ...player };
+      for (const zone of zones) {
+        const mapped = player[zone].map(cleanupBattleModifiersOnCard);
+        if (mapped.some((c, i) => c !== player[zone][i])) {
+          nextPlayer[zone] = mapped;
+          playerChanged = true;
+        }
+      }
+      if (playerChanged) changed = true;
+      return [pid, playerChanged ? nextPlayer : player];
+    })
+  );
+  const landMagicZone = state.landMagicZone ? cleanupBattleModifiersOnCard(state.landMagicZone) : null;
+  if (landMagicZone !== state.landMagicZone) changed = true;
+  return changed ? { ...state, players, landMagicZone } : state;
+}
+
+/**
+ * Shared guard (Rulebook v3.2 pp. 22–23): invoked after ANY state mutation
+ * (card effects, React Magic, and Universal Manual Resolver actions).
+ * If an attack/combat is active and either the attacking Avatar or the target
+ * Avatar/Construct is no longer on its field zone, immediately ends the
+ * attack/combat, clears pending battle/combat reaction state, and returns
+ * cleanly to BATTLE idle state so the game never soft-locks.
+ */
+export function abortCombatIfParticipantsMissing(state: GameState): GameState {
+  const battle = state.battleContext;
+  if (!battle) return state;
+
+  const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+  const attackerOnField = activePlayerId
+    ? !!state.players[activePlayerId]?.avatarZone.some(card => card.instanceId === battle.attackerInstanceId)
+    : state.playerOrder.some(pid =>
+      state.players[pid]?.avatarZone.some(card => card.instanceId === battle.attackerInstanceId)
+    );
+
+  let targetOnField = true;
+  if (battle.targetType === 'AVATAR') {
+    targetOnField = !!battle.targetPlayerId && !!battle.targetInstanceId &&
+      !!state.players[battle.targetPlayerId]?.avatarZone.some(card => card.instanceId === battle.targetInstanceId);
+  } else if (battle.targetType === 'CONSTRUCT') {
+    targetOnField = !!battle.targetPlayerId && !!battle.targetInstanceId &&
+      !!state.players[battle.targetPlayerId]?.constructZone.some(card => card.instanceId === battle.targetInstanceId);
+  }
+
+  if (attackerOnField && targetOnField) return state;
+
+  const cleaned = cleanupBattleModifiersInState(state);
+  const { battleContext: _battleContext, ...withoutBattle } = cleaned;
+
+  const rw = withoutBattle.reactionWindow;
+  const shouldClearReactionWindow = !!rw && (
+    BATTLE_REACTION_TRIGGERS.has(rw.trigger.type) ||
+    (rw.rootTrigger ? BATTLE_REACTION_TRIGGERS.has(rw.rootTrigger.type) : false) ||
+    rw.pendingAction?.type === 'START_ATTACK' ||
+    rw.pendingAction?.type === 'RESOLVE_COMBAT'
+  );
+
+  const finalBase: GameState = shouldClearReactionWindow
+    ? (() => {
+        const { reactionWindow: _rw, ...rest } = withoutBattle;
+        return rest;
+      })()
+    : withoutBattle;
+
+  const reason = !attackerOnField
+    ? 'Avatar ผู้โจมตีไม่อยู่บนสนามแล้ว — ยุติการโจมตี/ต่อสู้ทันที (Rulebook pp. 22–23)'
+    : 'เป้าหมายการโจมตีไม่อยู่บนสนามแล้ว — ยุติการโจมตี/ต่อสู้ทันที (Rulebook pp. 22–23)';
+
+  return {
+    ...finalBase,
+    eventLog: [
+      ...finalBase.eventLog,
+      {
+        timestamp: Date.now(),
+        type: 'COMBAT_ABORTED',
+        description: reason,
+        actorId: activePlayerId ?? state.playerOrder[0] ?? 'system'
+      }
+    ]
+  };
+}
+

@@ -1,11 +1,13 @@
 import type { CardInstance, GameState } from './types';
-import { avatarHasKeyword } from './abilityEngine';
+import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
 import { calculateNetPower, calculateSnapshotPower } from './layers';
 import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
-import { resolveAvatarCombat, attackLifeZone } from './combatEngine';
-import { expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
+import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
+import { openReactionWindow } from './reactionEngine';
+
+export { abortCombatIfParticipantsMissing };
 
 export type AttackTarget = { type: 'AVATAR'; playerId: string; instanceId: string } | { type: 'CONSTRUCT'; playerId: string; instanceId: string } | { type: 'LIFE'; playerId: string };
 
@@ -349,6 +351,339 @@ export function declareCombatAttackWithHelpers(
   return next;
 }
 
+/**
+ * Rule Book 3.2 p.22 — Attack Step 1:
+ * Turn Player selects attacking Avatar (rests it), declares any สามัคคี / แทงหลัง
+ * helpers simultaneously, and chooses target (Avatar, Construct, or LIFE via
+ * empty Avatar Zone / เตะไข่).
+ */
+export function declareAttackStep1(
+  state: GameState,
+  attackerId: string,
+  target?: AttackTarget,
+  helpers: Array<{ instanceId: string; keyword: 'สามัคคี' | 'แทงหลัง' }> = []
+): { ok: true; state: GameState } | { ok: false; state: GameState; reason: string } {
+  if (helpers.some((helper, index) => helpers.findIndex(candidate => candidate.instanceId === helper.instanceId) !== index)) {
+    return { ok: false, state, reason: 'ไม่สามารถใช้ Avatar สนับสนุนซ้ำใบเดียวกันได้' };
+  }
+  let next = declareAttack(state, attackerId, target);
+  if (!next) {
+    return { ok: false, state, reason: 'ไม่สามารถประกาศโจมตีด้วย Avatar นี้ได้' };
+  }
+  for (const helper of helpers) {
+    const paid = payCombatKeyword(next, attackerId, helper.instanceId, helper.keyword);
+    if (!paid) {
+      return { ok: false, state, reason: `ไม่สามารถประกาศใช้ ${helper.keyword} จากการ์ดที่เลือกได้` };
+    }
+    next = paid;
+  }
+  return {
+    ok: true,
+    state: {
+      ...next,
+      battleContext: next.battleContext ? { ...next.battleContext, step: 1 } : undefined
+    }
+  };
+}
+
+/**
+ * Rule Book 3.2 p.22 — Attack Step 2:
+ * Attack begins → Layer 3 Snapshot → trigger "เมื่อโจมตี" abilities.
+ * POWER gained from "เมื่อโจมตี" lands on Layer 4 on top of the Layer 3 Snapshot.
+ */
+export function executeAttackStep2(
+  state: GameState
+): { ok: true; state: GameState; logs: string[]; aborted: boolean } | { ok: false; state: GameState; reason: string } {
+  const guarded = abortCombatIfParticipantsMissing(state);
+  if (!guarded.battleContext) {
+    return { ok: true, state: guarded, logs: ['การโจมตีสิ้นสุดลงเนื่องจากผู้เข้าร่วมไม่อยู่บนสนาม'], aborted: true };
+  }
+  const context = guarded.battleContext;
+  const attackerMatch = findAvatar(guarded, context.attackerInstanceId);
+  if (!attackerMatch) {
+    const aborted = abortCombatIfParticipantsMissing(guarded);
+    return { ok: true, state: aborted, logs: ['Avatar ผู้โจมตีไม่อยู่บนสนามแล้ว'], aborted: true };
+  }
+
+  // Re-anchor Layer 3 Snapshot at Step 2 (Attack Begins) before เมื่อโจมตี fires.
+  const snapshotPower = calculateSnapshotPower(attackerMatch.avatar);
+  let next: GameState = {
+    ...guarded,
+    battleContext: {
+      ...context,
+      step: 2,
+      snapshotPower,
+      onAttackTriggered: true
+    }
+  };
+
+  const logs: string[] = [];
+  if (!context.onAttackTriggered) {
+    const res = executeCardAbility(next, attackerMatch.playerId, attackerMatch.avatar, 'ON_ATTACK');
+    next = res.state;
+    logs.push(...res.logs);
+  }
+
+  next = abortCombatIfParticipantsMissing(next);
+  return { ok: true, state: next, logs, aborted: !next.battleContext };
+}
+
+/**
+ * Rule Book 3.2 p.22 — Attack Step 3a:
+ * Opponent may activate โล่มนุษย์ (Human Shield) by resting a ready shield Avatar
+ * to redirect the attack target BEFORE target confirmation.
+ */
+export function activateHumanShieldInStep3(
+  state: GameState,
+  defenderPlayerId: string,
+  shieldInstanceId?: string
+): { ok: true; state: GameState; shieldInstanceId: string } | { ok: false; state: GameState; reason: string } {
+  const guarded = abortCombatIfParticipantsMissing(state);
+  const context = guarded.battleContext;
+  if (!context) return { ok: false, state: guarded, reason: 'ไม่มีการโจมตีที่กำลังดำเนินการอยู่' };
+  const player = guarded.players[defenderPlayerId];
+  if (!player) return { ok: false, state: guarded, reason: 'ไม่พบผู้เล่นฝ่ายป้องกัน' };
+  if (context.targetPlayerId && context.targetPlayerId !== defenderPlayerId) {
+    return { ok: false, state: guarded, reason: 'ผู้เล่นนี้ไม่ใช่ฝ่ายที่ถูกโจมตี' };
+  }
+
+  const shield = shieldInstanceId
+    ? player.avatarZone.find(card => card.instanceId === shieldInstanceId && !card.isRested && avatarHasKeyword(card, 'โล่มนุษย์', guarded.turnNumber))
+    : player.avatarZone.find(card => !card.isRested && (context.targetType !== 'AVATAR' || card.instanceId !== context.targetInstanceId) && avatarHasKeyword(card, 'โล่มนุษย์', guarded.turnNumber));
+  if (!shield) {
+    return { ok: false, state: guarded, reason: 'ไม่มี Avatar สภาพตื่นที่มีความสามารถ โล่มนุษย์' };
+  }
+
+  const avatarZone = player.avatarZone.map(avatar =>
+    avatar.instanceId === shield.instanceId ? { ...avatar, isRested: true } : avatar
+  );
+  const next: GameState = {
+    ...guarded,
+    players: { ...guarded.players, [defenderPlayerId]: { ...player, avatarZone } },
+    battleContext: {
+      ...context,
+      step: 3,
+      targetType: 'AVATAR',
+      targetPlayerId: defenderPlayerId,
+      targetInstanceId: shield.instanceId,
+      isDirectEggKick: false,
+      humanShieldResolved: true,
+      redirectedByShield: true
+    }
+  };
+  return { ok: true, state: next, shieldInstanceId: shield.instanceId };
+}
+
+/**
+ * Rule Book 3.2 p.22 — Attack Step 3:
+ * Optional โล่มนุษย์ redirect → Confirm Attack Target → trigger
+ * "เมื่อถูกโจมตี" / "เป็นเป้าหมายการโจมตี" abilities on the confirmed target.
+ */
+export function confirmAttackTargetStep3(
+  state: GameState,
+  options: {
+    target?: AttackTarget;
+    /** String = Opponent activates that โล่มนุษย์ Avatar; null = Opponent declines โล่มนุษย์; undefined = keep current redirect state. */
+    humanShieldInstanceId?: string | null;
+  } = {}
+): { ok: true; state: GameState; logs: string[]; redirected: boolean; aborted: boolean } | { ok: false; state: GameState; reason: string } {
+  let next = abortCombatIfParticipantsMissing(state);
+  if (!next.battleContext) {
+    return { ok: true, state: next, logs: ['การโจมตีสิ้นสุดลงเนื่องจากผู้เข้าร่วมไม่อยู่บนสนาม'], redirected: false, aborted: true };
+  }
+
+  if (options.target && next.battleContext.targetType === 'PENDING') {
+    const confirmed = confirmAttackTarget(next, options.target);
+    if (!confirmed.ok) return { ok: false, state, reason: 'reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง' };
+    next = confirmed.state;
+  }
+  if (!next.battleContext || next.battleContext.targetType === 'PENDING' || !next.battleContext.targetPlayerId) {
+    return { ok: false, state, reason: 'ยังไม่ได้ระบุเป้าหมายการโจมตี' };
+  }
+
+  let redirected = !!next.battleContext.redirectedByShield;
+  if (typeof options.humanShieldInstanceId === 'string') {
+    const shieldRes = activateHumanShieldInStep3(next, next.battleContext.targetPlayerId, options.humanShieldInstanceId);
+    if (!shieldRes.ok) return { ok: false, state, reason: 'reason' in shieldRes ? shieldRes.reason : 'ไม่สามารถใช้โล่มนุษย์ได้' };
+    next = shieldRes.state;
+    redirected = true;
+  } else if (options.humanShieldInstanceId === null) {
+    next = {
+      ...next,
+      battleContext: { ...next.battleContext, humanShieldResolved: true }
+    };
+  }
+
+  const confirmedContext = next.battleContext!;
+  next = {
+    ...next,
+    battleContext: {
+      ...confirmedContext,
+      step: 3,
+      targetConfirmed: true,
+      humanShieldResolved: confirmedContext.humanShieldResolved ?? (options.humanShieldInstanceId !== undefined)
+    }
+  };
+
+  if (confirmedContext.targetType === 'AVATAR') {
+    next = applyCombatEngagementTriggers(next);
+  }
+
+  const attackerMatch = findAvatar(next, confirmedContext.attackerInstanceId);
+  const targetId = confirmedContext.targetType === 'LIFE'
+    ? `${confirmedContext.targetPlayerId}:LIFE`
+    : (confirmedContext.targetInstanceId ?? '');
+  if (attackerMatch) {
+    next = appendGameEvents(next, [{
+      type: 'ATTACK_TARGET_CONFIRMED',
+      attackerId: confirmedContext.attackerInstanceId,
+      targetType: confirmedContext.targetType as 'AVATAR' | 'CONSTRUCT' | 'LIFE',
+      targetId,
+      targetPlayerId: confirmedContext.targetPlayerId!,
+      playerId: attackerMatch.playerId,
+      eventId: `${next.id}:${next.gameEvents?.length ?? 0}:ATTACK_TARGET_CONFIRMED:${confirmedContext.attackerInstanceId}:${targetId}`
+    }]);
+  }
+
+  const logs: string[] = [];
+  if (confirmedContext.targetType === 'AVATAR' && confirmedContext.targetPlayerId && confirmedContext.targetInstanceId) {
+    const targetAvatar = next.players[confirmedContext.targetPlayerId]?.avatarZone.find(
+      card => card.instanceId === confirmedContext.targetInstanceId
+    );
+    if (targetAvatar) {
+      const targetedRes = executeCardAbility(next, confirmedContext.targetPlayerId, targetAvatar, 'ON_TARGETED');
+      next = targetedRes.state;
+      logs.push(...targetedRes.logs);
+    }
+  }
+
+  next = abortCombatIfParticipantsMissing(next);
+  return { ok: true, state: next, logs, redirected, aborted: !next.battleContext };
+}
+
+/**
+ * Rule Book 3.2 p.22 — Attack Step 4:
+ * Compute Net POWER (POWER สุทธิ) for the attacking Avatar and confirmed target.
+ */
+export function computeBattleNetPowerStep4(
+  state: GameState
+): {
+  ok: true;
+  state: GameState;
+  attackerPower: number;
+  defenderPower: number;
+  isCombat: boolean;
+  aborted: boolean;
+} | { ok: false; state: GameState; reason: string } {
+  const guarded = abortCombatIfParticipantsMissing(state);
+  const context = guarded.battleContext;
+  if (!context) {
+    return { ok: true, state: guarded, attackerPower: 0, defenderPower: 0, isCombat: false, aborted: true };
+  }
+  if (context.targetType === 'PENDING' || !context.targetPlayerId) {
+    return { ok: false, state: guarded, reason: 'ต้องยืนยันเป้าหมายการโจมตีก่อนคำนวณ POWER สุทธิ' };
+  }
+  const attackerMatch = findAvatar(guarded, context.attackerInstanceId);
+  if (!attackerMatch) {
+    const aborted = abortCombatIfParticipantsMissing(guarded);
+    return { ok: true, state: aborted, attackerPower: 0, defenderPower: 0, isCombat: false, aborted: true };
+  }
+
+  const attackerPower = battlePower(context.snapshotPower, attackerMatch.avatar);
+  let defenderPower = 0;
+  if (context.targetType === 'AVATAR' && context.targetInstanceId) {
+    const defender = guarded.players[context.targetPlayerId]?.avatarZone.find(c => c.instanceId === context.targetInstanceId);
+    defenderPower = defender ? calculateNetPower(defender) : 0;
+  } else if (context.targetType === 'CONSTRUCT' && context.targetInstanceId) {
+    const construct = guarded.players[context.targetPlayerId]?.constructZone.find(c => c.instanceId === context.targetInstanceId);
+    defenderPower = construct ? calculateNetPower(construct) : 0;
+  }
+
+  const next: GameState = {
+    ...guarded,
+    battleContext: {
+      ...context,
+      step: 4,
+      computedAttackerPower: attackerPower,
+      computedDefenderPower: defenderPower
+    }
+  };
+  return {
+    ok: true,
+    state: next,
+    attackerPower,
+    defenderPower,
+    isCombat: context.targetType === 'AVATAR',
+    aborted: false
+  };
+}
+
+/**
+ * Rule Book 3.2 pp.23 & 25 — Combat Step (ช่วงต่อสู้):
+ * Avatar vs. Avatar ONLY (Construct & LIFE attacks are NOT combat).
+ * Opens Combat Reaction Window with Opponent priority FIRST, then Turn Player.
+ */
+export function enterCombatStep5(
+  state: GameState,
+  options?: { forceOpenWindow?: boolean }
+): { ok: true; state: GameState; isCombat: boolean; windowOpened: boolean; aborted: boolean } | { ok: false; state: GameState; reason: string } {
+  const guarded = abortCombatIfParticipantsMissing(state);
+  const context = guarded.battleContext;
+  if (!context) {
+    return { ok: true, state: guarded, isCombat: false, windowOpened: false, aborted: true };
+  }
+  if (context.targetType === 'PENDING' || !context.targetPlayerId) {
+    return { ok: false, state: guarded, reason: 'ยังไม่ได้ยืนยันเป้าหมายการโจมตี' };
+  }
+  // Rule Book 3.2 pp.23 & 25: Construct & LIFE attacks are NOT combat!
+  if (context.targetType !== 'AVATAR' || !context.targetInstanceId) {
+    return { ok: true, state: guarded, isCombat: false, windowOpened: false, aborted: false };
+  }
+
+  const attackerMatch = findAvatar(guarded, context.attackerInstanceId);
+  const defender = guarded.players[context.targetPlayerId]?.avatarZone.find(c => c.instanceId === context.targetInstanceId);
+  if (!attackerMatch || !defender) {
+    const aborted = abortCombatIfParticipantsMissing(guarded);
+    return { ok: true, state: aborted, isCombat: false, windowOpened: false, aborted: true };
+  }
+
+  const staged: GameState = {
+    ...guarded,
+    battleContext: {
+      ...context,
+      step: 5
+    }
+  };
+
+  const withWindow = openReactionWindow(
+    staged,
+    {
+      type: 'COMBAT_STARTED',
+      actorId: attackerMatch.playerId,
+      sourceInstanceId: attackerMatch.avatar.instanceId,
+      sourceCardName: attackerMatch.avatar.card.name,
+      targetInstanceId: defender.instanceId,
+      targetCardName: defender.card.name
+    },
+    {
+      type: 'RESOLVE_COMBAT',
+      actorId: attackerMatch.playerId,
+      sourceCard: attackerMatch.avatar,
+      targetPlayerId: context.targetPlayerId,
+      targetAvatarId: defender.instanceId
+    },
+    options?.forceOpenWindow ? { forceOpen: true } : undefined
+  );
+
+  return {
+    ok: true,
+    state: withWindow,
+    isCombat: true,
+    windowOpened: withWindow !== staged && !!withWindow.reactionWindow,
+    aborted: false
+  };
+}
+
 export interface BattleLifecycleResult {
   ok: boolean;
   state: GameState;
@@ -394,7 +729,9 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   const target: AttackTarget = context.targetType === 'LIFE'
     ? { type: 'LIFE', playerId: context.targetPlayerId! }
     : { type: context.targetType, playerId: context.targetPlayerId!, instanceId: context.targetInstanceId ?? '' };
-  const redirected = applyHumanShieldRedirect(state, target);
+  const redirected = context.humanShieldResolved
+    ? { state, target, redirected: !!context.redirectedByShield }
+    : applyHumanShieldRedirect(state, target);
   const targetPlayerId = redirected.target.playerId;
   let next: GameState = {
     ...redirected.state,
