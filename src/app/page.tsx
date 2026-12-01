@@ -497,16 +497,16 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       <span aria-hidden="true" className="bot-corner bot-corner-br" />
 
       {/* Slim top bar: account + utilities only */}
-      <header className="relative z-10 flex w-full items-center justify-between gap-2 px-3 py-2 sm:px-6">
-        <span className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-amber-500/90 sm:text-xs">
-          <Flame className="h-3.5 w-3.5 fill-red-500 text-red-500" />
+      <header className="safe-top relative z-10 flex w-full items-center justify-between gap-2 px-3 pb-2 sm:px-6">
+        <span className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-amber-400 sm:text-xs">
+          <Flame className="h-3.5 w-3.5 fill-red-500 text-red-500" aria-hidden="true" />
           RULE BOOK VER. 3.2
         </span>
         <div className="flex items-center gap-2 text-xs">
           <button
             type="button"
             onClick={() => setCurrentView('FRIENDS')}
-            className="relative flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-slate-950/75 px-2.5 py-1.5 text-xs font-bold text-amber-300 shadow transition hover:border-amber-400 hover:bg-slate-900"
+            className="relative flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-500/35 bg-slate-950/80 px-2.5 py-1.5 text-xs font-bold text-amber-300 shadow transition hover:border-amber-400 hover:bg-slate-900"
           >
             <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>เพื่อน</span>
@@ -521,17 +521,18 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
           {user ? (
             <ProfileMenu user={user} onLogout={() => void handleLogout()} />
           ) : !isClerkLoaded || isSignedIn ? (
-            <span role="status" className="text-xs text-slate-500">กำลังโหลดบัญชี…</span>
+            <span role="status" className="text-xs text-slate-400">กำลังโหลดบัญชี…</span>
           ) : !CLERK_ENABLED ? (
-            <span className="rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-1.5 text-xs font-semibold text-slate-400">
+            <span className="rounded-lg border border-slate-700 bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-slate-300">
               โหมดผู้เล่น (Guest)
             </span>
           ) : (
             <button
+              type="button"
               onClick={() => setIsAuthOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-950/70 px-3 py-1.5 text-xs font-bold text-amber-300 shadow transition hover:bg-amber-500 hover:text-slate-950"
+              className="flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-950/80 px-3 py-1.5 text-xs font-bold text-amber-300 shadow transition hover:bg-amber-500 hover:text-slate-950"
             >
-              <User className="h-3.5 w-3.5" />
+              <User className="h-3.5 w-3.5" aria-hidden="true" />
               เข้าสู่ระบบ
             </button>
           )}
@@ -539,22 +540,22 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       </header>
 
       {/* Title & Matchmaking hero */}
-      <main className="relative z-10 mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-4 px-4 py-6 text-center">
+      <main className="safe-x relative z-10 mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
         {/* Official emblem in a gold ring */}
         <div className="relative mb-1 h-24 w-24 sm:h-28 sm:w-28">
-          <span aria-hidden="true" className="absolute -inset-1.5 rounded-full border border-amber-500/40 shadow-[0_0_24px_rgba(251,191,36,0.15)]" />
+          <span aria-hidden="true" className="absolute -inset-1.5 rounded-full border border-amber-500/45 shadow-[0_0_28px_rgba(251,191,36,0.2)]" />
           <img
             src={CARD_BACK_SRC}
             alt="ตราสัญลักษณ์ศึกตลิ่งชัน"
-            className="h-full w-full rounded-full border-2 border-amber-500/60 object-cover shadow-2xl"
+            className="h-full w-full rounded-full border-2 border-amber-500/65 object-cover shadow-2xl"
           />
         </div>
 
         <div>
-          <h1 className="bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 bg-clip-text text-4xl font-black tracking-wide text-transparent drop-shadow-[0_2px_12px_rgba(251,191,36,0.25)] sm:text-5xl">
+          <h1 className="bg-gradient-to-b from-amber-100 via-amber-400 to-amber-600 bg-clip-text text-4xl font-black tracking-wide text-transparent drop-shadow-[0_2px_14px_rgba(251,191,36,0.28)] sm:text-5xl">
             ศึกตลิ่งชัน
           </h1>
-          <p className="mt-1 text-[11px] font-bold tracking-[0.35em] text-amber-500/70 sm:text-xs">
+          <p className="mt-1 text-[11px] font-bold tracking-[0.35em] text-amber-400/85 sm:text-xs">
             BATTLE OF TALINGCHAN ONLINE
           </p>
         </div>
@@ -563,28 +564,28 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
 
         {/* Active deck selector pill */}
         <div className="flex w-full max-w-sm flex-col items-center gap-2">
-          <div className="flex items-center gap-2 rounded-full border border-amber-500/40 bg-slate-950/80 px-4 py-1.5 shadow-lg">
+          <div className="flex items-center gap-2 rounded-full border border-amber-500/45 bg-slate-950/85 px-4 py-1.5 shadow-lg">
             <Library className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
-            <span className="max-w-[10rem] truncate text-xs font-bold text-amber-300">{activeDeckName}</span>
-            <span className="shrink-0 rounded-full border border-emerald-700/60 bg-emerald-950/60 px-1.5 py-px font-mono text-[9px] text-emerald-300">
+            <span className="max-w-[11rem] truncate text-xs font-bold text-amber-200">{activeDeckName}</span>
+            <span className="shrink-0 rounded-full border border-emerald-600/70 bg-emerald-950/75 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-emerald-300">
               {customMainDeck.length}+{customLifeDeck.length} ใบ
             </span>
           </div>
-          {accountMessage && <span role="status" className="text-[11px] text-red-300">{accountMessage}</span>}
+          {accountMessage && <span role="status" className="text-xs font-medium text-red-300">{accountMessage}</span>}
 
           {/* Saved deck chips */}
           {deckSlots.length > 0 && (
-            <div className="no-scrollbar flex w-full max-w-sm items-center gap-1.5 overflow-x-auto pb-1">
+            <div className="no-scrollbar flex w-full max-w-sm items-center gap-2 overflow-x-auto pb-1">
               {deckSlots.map((deck) => (
                 <button
                   key={deck.id}
                   type="button"
                   aria-pressed={activeDeckId === deck.id}
                   onClick={() => handleLoadSavedDeck(deck)}
-                  className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition ${
+                  className={`min-h-8 shrink-0 rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
                     activeDeckId === deck.id
-                      ? 'border-amber-500/70 bg-amber-500/15 text-amber-300'
-                      : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
+                      ? 'border-amber-400/80 bg-amber-500/20 text-amber-200 shadow-sm'
+                      : 'border-slate-700 bg-slate-950/70 text-slate-300 hover:border-slate-500 hover:text-white'
                   }`}
                 >
                   {deck.name}
@@ -594,7 +595,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
                 type="button"
                 onClick={handleCreateDeck}
                 aria-label="สร้างเด็คใหม่"
-                className="shrink-0 rounded-full border border-dashed border-slate-700 bg-slate-950/40 p-1 text-slate-400 transition hover:border-amber-500/60 hover:text-amber-300"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-dashed border-slate-600 bg-slate-950/50 text-slate-300 transition hover:border-amber-400/70 hover:text-amber-300"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -606,43 +607,45 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
         <div className="flex w-full max-w-sm flex-col gap-2.5">
           {resumableMatch && (
             <button
+              type="button"
               onClick={resumeLocalMatch}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-6 py-3 text-sm font-black text-emerald-200 shadow-lg transition hover:bg-emerald-900/60"
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-950/60 px-6 py-3 text-sm font-black text-emerald-100 shadow-lg transition hover:bg-emerald-900/70"
             >
               <Play className="h-4 w-4" aria-hidden="true" />
               กลับสู่เกมที่ยังไม่จบ
-              <span className="text-[10px] font-semibold text-emerald-400/80">
+              <span className="text-[11px] font-semibold text-emerald-300">
                 {resumableMatch.state.mode === 'DUEL' ? 'Duel' : 'อัดมั่ว'} • เทิร์น {resumableMatch.state.turnNumber}
               </span>
             </button>
           )}
           <button
+            type="button"
             onClick={() => startMatch('DUEL')}
-            className="group flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-red-700 via-red-600 to-amber-600 px-6 py-3.5 text-base font-black text-white shadow-xl shadow-red-950/50 ring-1 ring-amber-400/40 transition hover:from-red-600 hover:to-amber-500 active:scale-[0.98]"
+            className="group flex min-h-13 w-full items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-red-700 via-red-600 to-amber-600 px-6 py-3.5 text-base font-black text-white shadow-xl shadow-red-950/55 ring-1 ring-amber-400/50 transition hover:from-red-600 hover:via-red-500 hover:to-amber-500 hover:shadow-amber-900/30 active:scale-[0.98]"
           >
-            <Swords className="h-5 w-5 fill-white/20" aria-hidden="true" />
+            <Swords className="h-5 w-5 fill-white/20 transition-transform group-hover:scale-110" aria-hidden="true" />
             เข้าดวลทันที (Quick Match)
           </button>
 
           {/* AI Deck Code selector for Quick Match */}
           <div
             data-testid="ai-deck-bar"
-            className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-slate-950/75 px-3 py-2 text-left shadow"
+            className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-slate-950/80 px-3.5 py-2.5 text-left shadow"
           >
-            <div className="flex min-w-0 items-center gap-2">
-              <Bot className={`h-4 w-4 shrink-0 ${customAiDeck ? 'text-amber-400' : 'text-slate-400'}`} aria-hidden="true" />
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Bot className={`h-4 w-4 shrink-0 ${customAiDeck ? 'text-amber-400' : 'text-slate-300'}`} aria-hidden="true" />
               <div className="min-w-0">
-                <p className="text-[10px] font-semibold text-slate-400">เด็คฝ่าย AI (เล่นด่วน)</p>
-                <p className={`truncate text-xs font-bold ${customAiDeck ? 'text-amber-300' : 'text-slate-200'}`}>
+                <p className="text-[11px] font-semibold text-slate-300">เด็คฝ่าย AI (เล่นด่วน)</p>
+                <p className={`truncate text-xs font-bold ${customAiDeck ? 'text-amber-300' : 'text-slate-100'}`}>
                   {customAiDeck ? `${customAiDeck.name} (50+5)` : 'เด็คมาตรฐาน (สุ่มชุดตัวอย่าง)'}
                 </p>
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setIsAiDeckModalOpen(true)}
-                className="rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:bg-amber-500 hover:text-slate-950"
+                className="min-h-9 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500 hover:text-slate-950"
               >
                 {customAiDeck ? 'เปลี่ยนรหัสเด็ค' : 'ใส่รหัสเด็ค AI'}
               </button>
@@ -652,27 +655,27 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
                   onClick={handleResetAiDeck}
                   aria-label="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
                   title="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
-                  className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
                 >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               )}
             </div>
           </div>
 
           {user && roomInvites.length > 0 && (
-            <div aria-label="คำเชิญเข้าห้องจากเพื่อน" className="space-y-1.5 text-left">
+            <div aria-label="คำเชิญเข้าห้องจากเพื่อน" className="space-y-2 text-left">
               {roomInvites.map((invite) => (
                 <div
                   key={invite.id}
-                  className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-950/40 px-3 py-2 text-xs shadow"
+                  className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-950/45 px-3 py-2.5 text-xs shadow"
                 >
                   <Bell className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-bold text-amber-200">
+                    <p className="truncate font-bold text-amber-100">
                       {invite.fromName} ชวนเข้าห้อง {invite.roomCode}
                     </p>
-                    <p className="text-[10px] text-amber-300/80">
+                    <p className="text-[11px] text-amber-300/90">
                       โหมด {invite.mode === 'AD_MUA' ? 'อัดมั่ว (3-4 คน)' : 'Duel (2 คน)'}
                     </p>
                   </div>
@@ -683,7 +686,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
                       setInviteRoomCode(invite.roomCode);
                       setCurrentView('LOBBY');
                     }}
-                    className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-slate-950 transition hover:bg-amber-400"
+                    className="min-h-9 shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 font-bold text-slate-950 transition hover:bg-amber-400"
                   >
                     เข้าร่วม
                   </button>
@@ -691,66 +694,73 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
                     type="button"
                     aria-label="ปัดคำเชิญทิ้ง"
                     onClick={() => void dismissRoomInvite(invite.id).then(() => mutateRoomInvites())}
-                    className="shrink-0 rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
                   >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <X className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>
               ))}
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2.5">
             <button
+              type="button"
               onClick={() => setCurrentView('LOBBY')}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-amber-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-amber-200 shadow transition hover:border-amber-400/60 hover:bg-slate-900"
+              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-amber-200 shadow transition hover:border-amber-400/70 hover:bg-slate-900"
             >
-              <Globe className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-              ห้องออนไลน์ 2–4 คน
+              <Globe className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>ห้องออนไลน์ 2–4 คน</span>
             </button>
             <button
+              type="button"
               onClick={() => {
                 setAccountMessage(null);
                 setCurrentView('DECK_BUILDER');
               }}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-600/60 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-slate-200 shadow transition hover:border-slate-400 hover:bg-slate-900"
+              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-600/70 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-slate-100 shadow transition hover:border-slate-400 hover:bg-slate-900"
             >
-              <Library className="h-3.5 w-3.5 text-slate-300" aria-hidden="true" />
-              จัดเด็ค (Deck Builder)
+              <Library className="h-4 w-4 shrink-0 text-slate-300" aria-hidden="true" />
+              <span>จัดเด็ค (Deck Builder)</span>
             </button>
             <button
+              type="button"
               onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 3)}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-purple-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-purple-200 shadow transition hover:border-purple-400/60 hover:bg-slate-900"
+              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-purple-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-purple-200 shadow transition hover:border-purple-400/70 hover:bg-slate-900"
             >
-              <Users className="h-3.5 w-3.5 text-purple-400" aria-hidden="true" />
-              อัดมั่ว 3 คน (ฉัน + 2 AI)
+              <Users className="h-4 w-4 shrink-0 text-purple-400" aria-hidden="true" />
+              <span>อัดมั่ว 3 คน (ฉัน + 2 AI)</span>
             </button>
             <button
+              type="button"
               onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 4)}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-purple-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-purple-200 shadow transition hover:border-purple-400/60 hover:bg-slate-900"
+              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-purple-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-purple-200 shadow transition hover:border-purple-400/70 hover:bg-slate-900"
             >
-              <Users className="h-3.5 w-3.5 text-purple-400" aria-hidden="true" />
-              อัดมั่ว 4 คน (ฉัน + 3 AI)
+              <Users className="h-4 w-4 shrink-0 text-purple-400" aria-hidden="true" />
+              <span>อัดมั่ว 4 คน (ฉัน + 3 AI)</span>
             </button>
             <button
+              type="button"
               onClick={() => setCurrentView('LIBRARY')}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-emerald-200 shadow transition hover:border-emerald-400/60 hover:bg-slate-900"
+              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-emerald-200 shadow transition hover:border-emerald-400/70 hover:bg-slate-900"
             >
-              <BookMarked className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-              คลังการ์ด (2,014 ใบ)
+              <BookMarked className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+              <span>คลังการ์ด (2,014 ใบ)</span>
             </button>
             <button
+              type="button"
               onClick={() => setIsRulebookOpen(true)}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/30 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-sky-200 shadow transition hover:border-sky-400/60 hover:bg-slate-900"
+              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-sky-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-sky-200 shadow transition hover:border-sky-400/70 hover:bg-slate-900"
             >
-              <BookOpen className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-              คู่มือกติกา v3.2
+              <BookOpen className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+              <span>คู่มือกติกา v3.2</span>
             </button>
             <button
+              type="button"
               onClick={() => setCurrentView('FRIENDS')}
-              className="col-span-2 flex items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-slate-950/70 px-3 py-2.5 text-[11px] font-bold text-amber-200 shadow transition hover:border-amber-400/70 hover:bg-slate-900"
+              className="col-span-2 flex min-h-11 items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-amber-200 shadow transition hover:border-amber-400/75 hover:bg-slate-900"
             >
-              <UserPlus className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <UserPlus className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
               <span>เพื่อน (แอดเพื่อน / คำขอ / เชิญเข้าห้อง)</span>
               {pendingFriendRequestsCount > 0 && (
                 <span className="rounded-full bg-red-600 px-1.5 py-px text-[10px] font-black text-white">
@@ -763,7 +773,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       </main>
 
       {/* Footer */}
-      <footer className="relative z-10 mx-auto flex w-full max-w-3xl flex-col items-center justify-between gap-1 border-t border-amber-500/10 px-4 py-2.5 text-center text-[10px] text-slate-500 sm:flex-row">
+      <footer className="safe-bottom relative z-10 mx-auto flex w-full max-w-3xl flex-col items-center justify-between gap-1 border-t border-amber-500/15 px-4 pt-2.5 text-center text-[11px] text-slate-400 sm:flex-row">
         <span>© 2026 Battle of Talingchan Online • Licensed by PASULOL &amp; Team YUK</span>
         <span>เวอร์ชัน {packageJson.version} • คลังการ์ด 2,014 ใบ</span>
       </footer>

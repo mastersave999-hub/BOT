@@ -53,13 +53,13 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) =>
   const outgoing = snapshot?.outgoing ?? [];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6">
+    <div className="bot-felt safe-top safe-bottom min-h-[100dvh] text-slate-100 px-4 py-4 sm:px-6">
       <div className="mx-auto max-w-2xl space-y-5">
         <div className="flex items-center justify-between gap-3 border-b border-amber-500/20 pb-3">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:border-amber-400/50 hover:text-white"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:border-amber-400/50 hover:text-white"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             กลับหน้าหลัก
@@ -72,26 +72,27 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) =>
         </div>
 
         {!user ? (
-          <div className="rounded-2xl border border-amber-500/30 bg-slate-900/80 p-6 text-center text-sm text-slate-300">
+          <div className="bot-panel rounded-2xl p-6 text-center text-sm text-slate-200">
             กรุณาเข้าสู่ระบบก่อนใช้งานรายชื่อเพื่อนและคำเชิญเข้าห้อง
           </div>
         ) : (
           <>
             <form
               onSubmit={handleAddFriend}
-              className="flex gap-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-3"
+              className="bot-panel flex gap-2 rounded-2xl p-3"
             >
               <input
                 type="text"
                 value={usernameInput}
                 onChange={event => setUsernameInput(event.target.value)}
+                aria-label="ชื่อผู้เล่นที่ต้องการเพิ่มเพื่อน"
                 placeholder="พิมพ์ชื่อผู้เล่นเพื่อส่งคำขอเป็นเพื่อน..."
-                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-400 focus:border-amber-400"
               />
               <button
                 type="submit"
                 disabled={!usernameInput.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-40"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-40"
               >
                 <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                 เพิ่มเพื่อน
@@ -99,13 +100,13 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) =>
             </form>
 
             {feedback && (
-              <p className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+              <p role="status" aria-live="polite" className="rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-200">
                 {feedback}
               </p>
             )}
 
             {incoming.length > 0 && (
-              <section className="space-y-2 rounded-2xl border border-amber-500/30 bg-slate-900/70 p-4">
+              <section className="bot-panel space-y-2 rounded-2xl p-4">
                 <h2 className="text-xs font-black uppercase tracking-wider text-amber-300">
                   คำขอเป็นเพื่อนที่รอตอบรับ ({incoming.length})
                 </h2>
@@ -120,17 +121,18 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) =>
                         <button
                           type="button"
                           onClick={() => void handleRespond(req.id, 'accept')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500"
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500"
                         >
                           <Check className="h-3 w-3" aria-hidden="true" />
                           ยอมรับ
                         </button>
                         <button
                           type="button"
+                          aria-label={`ปฏิเสธคำขอเป็นเพื่อนจาก ${req.fromName}`}
                           onClick={() => void handleRespond(req.id, 'decline')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-bold text-slate-300 hover:bg-slate-700"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white"
                         >
-                          <X className="h-3 w-3" aria-hidden="true" />
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     </div>

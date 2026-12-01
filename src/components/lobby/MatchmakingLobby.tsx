@@ -177,16 +177,17 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-kanit flex flex-col items-center justify-between p-6">
+    <div className="bot-felt safe-top safe-bottom min-h-[100dvh] text-slate-100 font-kanit flex flex-col items-center justify-between px-4 sm:px-6 py-4">
       {/* Header */}
-      <header className="w-full max-w-2xl flex items-center justify-between gap-2 py-4 border-b border-slate-800">
+      <header className="w-full max-w-2xl flex items-center justify-between gap-2 pb-4 border-b border-amber-500/20">
         <button
+          type="button"
           onClick={handleBack}
-          className="shrink-0 whitespace-nowrap p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition"
+          className="shrink-0 min-h-10 whitespace-nowrap px-3 py-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition"
         >
-          <ArrowLeft className="w-4 h-4" /> ย้อนกลับ
+          <ArrowLeft className="w-4 h-4" aria-hidden="true" /> ย้อนกลับ
         </button>
-        <h1 className="text-center text-base sm:text-lg font-bold text-amber-400">ระบบจับคู่ & เล่นกับเพื่อนออนไลน์</h1>
+        <h1 className="text-center text-base sm:text-lg font-bold text-amber-300">ระบบจับคู่ & เล่นกับเพื่อนออนไลน์</h1>
         <div className="flex items-center gap-1.5 shrink-0">
           {onOpenFriends && (
             <button
@@ -195,7 +196,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                 resetRoom();
                 onOpenFriends();
               }}
-              className="whitespace-nowrap px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition"
+              className="min-h-10 whitespace-nowrap px-3 py-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-amber-500/35 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition"
             >
               <Users className="w-3.5 h-3.5" aria-hidden="true" />
               เพื่อน
@@ -206,16 +207,17 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
       </header>
 
       {/* Main Form Box */}
-      <div className="w-full max-w-xl bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-6 my-auto">
+      <div className="bot-panel w-full max-w-xl rounded-2xl p-5 sm:p-6 space-y-6 my-auto">
         {/* Player Name & Active Deck Summary */}
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-400">ชื่อของคุณในเกม:</label>
+            <label htmlFor="lobby-player-name" className="text-xs font-semibold text-slate-300">ชื่อของคุณในเกม:</label>
             <input
+              id="lobby-player-name"
               type="text"
               value={playerName}
               onChange={(e) => setPlayerName(e.target.value)}
-              className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-amber-500 transition"
+              className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-slate-100 focus:border-amber-500 transition"
               placeholder="ตั้งชื่อผู้เล่น..."
             />
           </div>

@@ -14,6 +14,20 @@
       "sourceType": "github",
       "skillPath": "skills/disciplines/game-ui-ux/SKILL.md",
       "computedHash": "8bf85f22ef57c78fd2a5b14c086e6cb4a1a0f6b729111abeed29be96cf615610"
+    },
+    "improve-ui": {
+      "source": "ibelick/skills",
+      "commit": "d6b14c379c5b5450d2a2584e27ee722a799d30fb",
+      "sourceType": "github",
+      "skillPath": "skills/improve-ui/SKILL.md",
+      "computedHash": "7f913010ca7e6b5c224d928d4f2500438d7daacebb25f00e2f4df3bed513d51d"
+    },
+    "ui-ux-pro-max": {
+      "source": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "commit": "a45cc5703bdfaa7899fa09143892b563eb1c7ccc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/ui-ux-pro-max/SKILL.md",
+      "computedHash": "c41b23c3e265d2331b40a33813f5fd163f4a93063d934f9adbc863874a6c141d"
     }
   }
 }

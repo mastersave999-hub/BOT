@@ -53,15 +53,30 @@ export const CardView: React.FC<CardProps> = ({
     lg: 'w-32 h-48 text-sm'
   }[size];
 
+  const interactiveProps = onClick
+    ? {
+        role: 'button' as const,
+        tabIndex: 0,
+        'aria-label': isFaceUp ? `${cardInstance.nameOverride ?? card.name}` : 'การ์ดคว่ำหน้า',
+        onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onClick();
+          }
+        },
+      }
+    : {};
+
   if (!isFaceUp) {
     return (
       <div
+        {...interactiveProps}
         onClick={onClick}
         onContextMenu={(e) => {
           e.preventDefault();
           onInspect?.();
         }}
-        className={`group relative ${sizeClasses} rounded-lg transition-transform duration-200 hover:scale-105 hover:-translate-y-0.5 cursor-pointer ${
+        className={`group relative ${sizeClasses} rounded-lg transition-transform duration-200 hover:scale-105 hover:-translate-y-0.5 focus-visible:scale-105 focus-visible:-translate-y-0.5 focus-visible:z-20 cursor-pointer ${
           isRested ? 'rotate-90 origin-center my-2' : ''
         } ${className}`}
       >
@@ -80,12 +95,13 @@ export const CardView: React.FC<CardProps> = ({
 
   return (
     <div
+      {...interactiveProps}
       onClick={onClick}
       onContextMenu={(e) => {
         e.preventDefault();
         onInspect?.();
       }}
-      className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 cursor-pointer ${
+      className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 focus-visible:scale-105 focus-visible:-translate-y-0.5 focus-visible:z-20 cursor-pointer ${
         isRested ? 'rotate-90 origin-center my-3' : ''
       } ${isSelected ? 'scale-[1.06] -translate-y-1' : ''} ${className}`}
       title={displayName}

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Card } from '../../engine/types';
 import { parseDeckText, type DeckTextParseResult } from '../../engine/deckTextCodec';
+import { useDialogA11y } from '../ui/useDialogA11y';
 import { X, ClipboardPaste, AlertTriangle, CheckCircle, Info } from 'lucide-react';
 
 const PLACEHOLDER = `สุดโหด
@@ -31,6 +32,8 @@ interface DeckImportModalProps {
 /** One-paste deck list importer: live preview + Rulebook v3.2 diagnostics before applying. */
 export const DeckImportModal: React.FC<DeckImportModalProps> = ({ catalog, currentDeckName, onApply, onClose }) => {
   const [text, setText] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dialogRef = useDialogA11y({ isOpen: true, onClose, initialFocusRef: textareaRef });
 
   const parsed = useMemo(
     () => parseDeckText(text, catalog, currentDeckName),
@@ -43,40 +46,43 @@ export const DeckImportModal: React.FC<DeckImportModalProps> = ({ catalog, curre
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="นำเข้ารหัสเด็ค"
       onClick={onClose}
     >
       <div
-        className="bot-modal-in flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-amber-500/40 bg-slate-950 shadow-2xl sm:rounded-2xl"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="bot-modal-in flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-amber-500/40 bg-slate-950 shadow-2xl sm:rounded-2xl safe-bottom outline-none"
         onClick={event => event.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-gradient-to-r from-slate-950 via-red-950/40 to-slate-950 px-4 py-3">
           <h3 className="flex items-center gap-2 text-sm font-bold text-amber-400">
-            <ClipboardPaste className="h-4 w-4" />
+            <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
             วางรหัสเด็ค (Import)
           </h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="ปิดหน้าต่างนำเข้าเด็ค"
-            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
           <textarea
+            ref={textareaRef}
             value={text}
             onChange={event => setText(event.target.value)}
             placeholder={PLACEHOLDER}
             rows={10}
             spellCheck={false}
             aria-label="รหัสเด็คสำหรับนำเข้า"
-            className="w-full resize-y rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 font-mono text-[11px] leading-relaxed text-slate-200 placeholder:text-slate-600 focus:border-amber-500 focus:outline-none"
+            className="w-full resize-y rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 font-mono text-[11px] leading-relaxed text-slate-200 placeholder:text-slate-500 focus:border-amber-500"
           />
 
           {hasInput && (

@@ -21,6 +21,7 @@ import {
   Shuffle,
   X,
 } from 'lucide-react';
+import { useDialogA11y } from '../ui/useDialogA11y';
 
 const PLACEHOLDER = `สุดโหด
 
@@ -60,24 +61,13 @@ export const AiDeckModal: React.FC<AiDeckModalProps> = ({
   const [text, setText] = useState<string>(currentAiDeck?.rawCode ?? '');
   const [clipboardError, setClipboardError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dialogRef = useDialogA11y({ isOpen, onClose, initialFocusRef: textareaRef });
 
   useEffect(() => {
     if (!isOpen) return;
     setText(currentAiDeck?.rawCode ?? '');
     setClipboardError(null);
-    const frame = requestAnimationFrame(() => textareaRef.current?.focus());
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, currentAiDeck, onClose]);
+  }, [isOpen, currentAiDeck]);
 
   const { parsed, canApply } = useMemo(
     () => parseAiDeckCode(text, catalog, DEFAULT_AI_DECK_NAME),
@@ -137,14 +127,16 @@ export const AiDeckModal: React.FC<AiDeckModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="กำหนดรหัสเด็คให้ AI"
       onClick={onClose}
     >
       <div
-        className="bot-modal-in flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-amber-500/40 bg-slate-950 shadow-2xl sm:rounded-2xl"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="bot-modal-in flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-amber-500/40 bg-slate-950 shadow-2xl sm:rounded-2xl safe-bottom outline-none"
         onClick={event => event.stopPropagation()}
       >
         {/* Header */}

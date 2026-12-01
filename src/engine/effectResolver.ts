@@ -513,7 +513,12 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         shield.kind === 'DESTRUCTION' && (shield.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && shield.usesRemaining !== 0
       );
       if (!hasAutomaticShield) {
-        const reactionState = effectDestructionReactionOpener(state, found.avatar, plan.actorId, plan.sourceCardType);
+        const reactionState = effectDestructionReactionOpener(
+          state,
+          found.avatar,
+          plan.actorId,
+          plan.sourceCardType as Card['type'] | undefined
+        );
         if (reactionState !== state) return reactionState;
       }
     }

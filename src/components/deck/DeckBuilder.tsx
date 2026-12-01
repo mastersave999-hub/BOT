@@ -215,25 +215,25 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   // Add Card to Main Deck
   const handleAddToMain = (card: Card) => {
     if (mainDeck.length >= 50) {
-      showToast('⚠️ Main Deck ครบ 50 ใบแล้ว!');
+      showToast('Main Deck ครบ 50 ใบแล้ว');
       return;
     }
     const sameNameCount = mainDeck.filter(c => c.name === card.name).length;
     if (sameNameCount >= 4) {
-      showToast(`⚠️ การ์ด "${card.name}" ใส่ได้สูงสุด 4 ใบ!`);
+      showToast(`การ์ด "${card.name}" ใส่ได้สูงสุด 4 ใบ`);
       return;
     }
     if (card.isOnlyOne && mainDeck.some(c => c.isOnlyOne)) {
-      showToast('⚠️ ใส่การ์ด Only #1 ได้เพียง 1 ใบเท่านั้น!');
+      showToast('ใส่การ์ด Only #1 ได้เพียง 1 ใบเท่านั้น');
       return;
     }
     if (card.isBias) {
-      showToast('⚠️ การ์ดลำเอียงไม่อนุญาตในเด็ค!');
+      showToast('การ์ดลำเอียงไม่อนุญาตในเด็ค');
       return;
     }
 
     setMainDeck(prev => [...prev, card]);
-    showToast(`+ เพิ่ม "${card.name}" เข้าเด็ค (${sameNameCount + 1}/4)`);
+    showToast(`เพิ่ม "${card.name}" เข้าเด็ค (${sameNameCount + 1}/4)`);
   };
 
   // Remove One Copy from Main Deck
@@ -254,15 +254,15 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   // Add Card to Life Deck
   const handleAddToLife = (card: Card) => {
     if (lifeDeck.length >= 5) {
-      showToast('⚠️ LIFE Deck ครบ 5 ใบแล้ว!');
+      showToast('LIFE Deck ครบ 5 ใบแล้ว');
       return;
     }
     if (lifeDeck.some(c => c.name === card.name)) {
-      showToast(`⚠️ LIFE Deck ห้ามมีชื่อซ้ำ (${card.name})`);
+      showToast(`LIFE Deck ห้ามมีชื่อซ้ำ (${card.name})`);
       return;
     }
     setLifeDeck(prev => [...prev, card]);
-    showToast(`+ เพิ่ม "${card.name}" เข้า LIFE Deck (${lifeDeck.length + 1}/5)`);
+    showToast(`เพิ่ม "${card.name}" เข้า LIFE Deck (${lifeDeck.length + 1}/5)`);
   };
 
   const handleRemoveFromLife = (index: number) => {
@@ -301,33 +301,39 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
     setMainDeck(newMain.slice(0, 50));
     setLifeDeck(newLife.slice(0, 5));
-    showToast('✨ เติมเด็คอัตโนมัติสำเร็จ 50 + 5 ใบ!');
+    showToast('เติมเด็คอัตโนมัติสำเร็จ 50 + 5 ใบ');
   };
 
   const handleClear = () => {
     setMainDeck([]);
     setLifeDeck([]);
-    showToast('🗑️ ล้างเด็คเรียบร้อยแล้ว');
+    showToast('ล้างเด็คเรียบร้อยแล้ว');
   };
 
   return (
-    <div className="flex flex-col h-[100dvh] w-screen bg-slate-950 text-slate-100 font-kanit overflow-hidden select-none">
+    <div className="flex flex-col h-[100dvh] w-full bg-slate-950 text-slate-100 font-kanit overflow-hidden select-none">
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-amber-500 text-slate-950 font-bold px-4 py-1.5 rounded-full shadow-2xl text-xs flex items-center gap-1.5 animate-bounce">
-          <Sparkles className="w-3.5 h-3.5" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="bot-toast fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-amber-500 text-slate-950 font-bold px-4 py-1.5 rounded-full shadow-2xl text-xs flex items-center gap-1.5"
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>{toastMsg}</span>
         </div>
       )}
 
       {/* Top Header Bar */}
-      <header className="shrink-0 bg-slate-900 border-b border-slate-800 px-3 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 z-20">
+      <header className="safe-top shrink-0 bg-slate-900 border-b border-amber-500/20 px-3 md:px-6 pb-2 flex flex-wrap items-center justify-between gap-2 z-20">
         <div className="flex items-center space-x-2 md:space-x-3">
           <button
+            type="button"
             onClick={onBack}
-            className="p-1.5 md:p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition flex items-center gap-1 text-xs font-semibold"
+            aria-label="กลับหน้าแรก"
+            className="min-h-9 p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition flex items-center gap-1 text-xs font-semibold"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
             <span className="hidden sm:inline">หน้าแรก</span>
           </button>
           <div>
@@ -338,7 +344,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                 onChange={(e) => setDeckName(e.target.value)}
                 aria-label="ชื่อเด็ค"
                 maxLength={40}
-                className="bg-transparent border-b border-slate-700 hover:border-amber-500 focus:border-amber-400 font-bold text-sm md:text-base text-amber-400 focus:outline-none max-w-[130px] sm:max-w-[180px]"
+                className="bg-transparent border-b border-slate-700 hover:border-amber-500 focus:border-amber-400 font-bold text-sm md:text-base text-amber-400 max-w-[130px] sm:max-w-[180px]"
                 placeholder="ชื่อเด็ค..."
               />
             </div>
@@ -351,17 +357,19 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           {/* Mobile Tab Toggle */}
           <div className="flex md:hidden bg-slate-950 rounded-lg p-0.5 border border-slate-800">
             <button
+              type="button"
               onClick={() => setMobileView('POOL')}
-              className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
-                mobileView === 'POOL' ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-400'
+              className={`min-h-8 px-2.5 py-1 rounded text-xs font-semibold transition ${
+                mobileView === 'POOL' ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-300'
               }`}
             >
               คลังการ์ด
             </button>
             <button
+              type="button"
               onClick={() => setMobileView('DECK')}
-              className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition ${
-                mobileView === 'DECK' ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-400'
+              className={`min-h-8 px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 transition ${
+                mobileView === 'DECK' ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-300'
               }`}
             >
               <span>เด็ค</span>
@@ -372,19 +380,23 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={() => setImportOpen(true)}
-            className="px-2 md:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition flex items-center gap-1"
+            aria-label="วางรหัสเด็ค (Import)"
+            className="min-h-9 px-2.5 md:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition flex items-center gap-1"
             title="วางรหัสเด็คจากชุมชนเพื่อนำเข้าทันที"
           >
-            <ClipboardPaste className="w-3.5 h-3.5 text-sky-400" />
+            <ClipboardPaste className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
             <span className="hidden sm:inline">วางรหัสเด็ค</span>
           </button>
           <button
+            type="button"
             onClick={handleExportDeck}
-            className="px-2 md:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition flex items-center gap-1"
+            aria-label="คัดลอกลิสต์เด็ค"
+            className="min-h-9 px-2.5 md:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition flex items-center gap-1"
             title="คัดลอกลิสต์เด็ครูปแบบชุมชนไปคลิปบอร์ด"
           >
-            <ClipboardCopy className="w-3.5 h-3.5 text-emerald-400" />
+            <ClipboardCopy className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
             <span className="hidden sm:inline">คัดลอกลิสต์</span>
           </button>
           <button

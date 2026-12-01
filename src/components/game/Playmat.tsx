@@ -150,6 +150,7 @@ import {
 import { CombatVfxLayer, FRIEND_EMOTE_PRESETS, type CombatVfxEvent, type FriendEmoteBubble } from './CombatVfxLayer';
 import { AttackVFX, strikeFromBattleEndedEvent, type AttackStrikeEvent } from './AttackVFX';
 import { RulebookModal } from './RulebookModal';
+import { useDialogA11y } from '../ui/useDialogA11y';
 
 interface PlaymatProps {
   initialState: GameState;
@@ -831,6 +832,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [selectedTargetPlayerId, setSelectedTargetPlayerId] = useState<string | null>(null);
   // Pause menu (local matches): freezes the AI loop and blocks the board behind an overlay.
   const [isPaused, setIsPaused] = useState(false);
+  const pauseDialogRef = useDialogA11y({ isOpen: isPaused && !winnerName, onClose: () => setIsPaused(false) });
+  const gemPaymentDialogRef = useDialogA11y({ isOpen: Boolean(pendingCost), onClose: () => setPendingCost(null) });
+  const victoryDialogRef = useDialogA11y({ isOpen: Boolean(winnerName) });
 
   useEffect(() => {
     if (pendingAttackId) {
@@ -4476,7 +4480,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   return (
     <div className="flex flex-col h-[100dvh] w-full bg-slate-950 select-none overflow-hidden text-slate-200 font-kanit">
       {/* Top Header Bar */}
-      <header className="shrink-0 min-h-9 sm:min-h-11 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 border-b border-amber-500/25 px-2 sm:px-3 py-0.5 sm:py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 z-30 sm:flex-nowrap shadow-[0_2px_12px_rgba(0,0,0,0.5)]">
+      <header className="safe-top shrink-0 min-h-9 sm:min-h-11 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 border-b border-amber-500/25 px-2 sm:px-3 pb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 z-30 sm:flex-nowrap shadow-[0_2px_12px_rgba(0,0,0,0.5)]">
         <div className="flex items-center space-x-2">
           <span className="font-extrabold text-amber-500 tracking-wider flex items-center gap-1 text-xs sm:text-sm whitespace-nowrap">
             <Flame className="w-4 h-4 text-red-500 fill-red-500" />
@@ -5429,7 +5433,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           </div>
 
           {/* ==================== PLAYER HAND FAN (tap-first) ==================== */}
-          <div className="mt-1 rounded-xl border border-amber-500/25 bg-slate-950/80 p-1 sm:p-2 flex flex-col shrink-0 shadow-[inset_0_1px_0_rgba(251,191,36,0.06)]">
+          <div className="safe-bottom mt-1 rounded-xl border border-amber-500/25 bg-slate-950/80 p-1 sm:p-2 flex flex-col shrink-0 shadow-[inset_0_1px_0_rgba(251,191,36,0.06)]">
             <div className="flex items-center justify-between text-[11px] mb-1 px-1">
               <span className="font-black tracking-wider text-amber-400">
                 {gameState.pendingEndPhaseDiscardPlayerId === meId
@@ -5634,10 +5638,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
             <div
+              ref={gemPaymentDialogRef}
+              tabIndex={-1}
               role="dialog"
               aria-modal="true"
               aria-labelledby="gem-payment-title"
-              className="max-h-[92vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl border border-amber-500/50 bg-slate-900 p-4 shadow-2xl"
+              className="bot-modal-in max-h-[92dvh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl border border-amber-500/50 bg-slate-900 p-4 shadow-2xl outline-none"
             >
               <div className="flex items-center justify-between gap-3">
                 <h3 id="gem-payment-title" className="text-sm font-bold text-amber-400">
@@ -6058,47 +6064,63 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           role="dialog"
           aria-modal="true"
           aria-label="เมนูหยุดเกมชั่วคราว"
-          className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 safe-top safe-bottom"
         >
-          <div className="bg-slate-900 border-2 border-amber-500/60 rounded-2xl max-w-sm w-full p-6 text-center space-y-3 shadow-2xl">
-            <Pause className="w-10 h-10 text-amber-400 mx-auto" />
+          <div
+            ref={pauseDialogRef}
+            tabIndex={-1}
+            className="bot-modal-in bg-slate-900 border-2 border-amber-500/60 rounded-2xl max-w-sm w-full p-6 text-center space-y-3 shadow-2xl outline-none"
+          >
+            <Pause className="w-10 h-10 text-amber-400 mx-auto" aria-hidden="true" />
             <h2 className="text-xl font-black text-amber-400">พักเกม</h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-300">
               {gameState.mode === 'DUEL' ? 'Duel' : 'อัดมั่ว'} • เทิร์น {gameState.turnNumber} • รอบ {gameState.roundNumber}
             </p>
             <button
+              type="button"
               onClick={() => setIsPaused(false)}
-              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
+              className="w-full min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition"
             >
               เล่นต่อ
             </button>
             {onRestartMatch && (
               <button
+                type="button"
                 onClick={onRestartMatch}
-                className="w-full py-2.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-sm flex items-center justify-center gap-2"
+                className="w-full min-h-11 py-2.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-sm flex items-center justify-center gap-2 transition"
               >
-                <RefreshCw className="w-4 h-4" />
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
                 เริ่มเกมใหม่ (Restart)
               </button>
             )}
             {onExitToMenu && (
               <button
+                type="button"
                 onClick={onExitToMenu}
-                className="w-full py-2.5 rounded-xl border border-red-500/50 bg-red-950/40 hover:bg-red-900/50 text-red-200 font-bold text-sm"
+                className="w-full min-h-11 py-2.5 rounded-xl border border-red-500/50 bg-red-950/40 hover:bg-red-900/50 text-red-200 font-bold text-sm transition"
               >
                 ออกจากเกม (กลับหน้าหลัก)
               </button>
             )}
-            <p className="text-[10px] text-slate-500">เกมถูกบันทึกอัตโนมัติ — ปิดหน้าเว็บแล้วกลับมาเล่นต่อได้</p>
+            <p className="text-[11px] text-slate-400">เกมถูกบันทึกอัตโนมัติ — ปิดหน้าเว็บแล้วกลับมาเล่นต่อได้</p>
           </div>
         </div>
       )}
 
       {/* Game Over Victory Modal */}
       {winnerName && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bot-modal-in bg-slate-900 border-2 border-amber-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
-            <Flame className="w-12 h-12 text-amber-400 mx-auto" />
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ผลการแข่งขัน"
+          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 safe-top safe-bottom"
+        >
+          <div
+            ref={victoryDialogRef}
+            tabIndex={-1}
+            className="bot-modal-in bg-slate-900 border-2 border-amber-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl outline-none"
+          >
+            <Flame className="w-12 h-12 text-amber-400 mx-auto" aria-hidden="true" />
             <h2 className="text-2xl font-black text-amber-400">จบการประลอง!</h2>
             <p className="text-sm text-slate-200">ผู้ชนะคือ: <b className="text-emerald-400">{winnerName}</b></p>
             {isOnline && (
@@ -6111,9 +6133,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <button
                   type="button"
                   onClick={handleRequestOrStartRematch}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500"
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500"
                 >
-                  <RotateCcw className="h-4 w-4" />
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
                   {isHost
                     ? (rematchVotes.length > 0 ? 'เริ่มแมตช์ใหม่ทันที (Rematch)' : 'ชวนเพื่อนเล่นอีกรอบ (Rematch)')
                     : (rematchVotes.includes(meId) ? 'ส่งคำขอเล่นอีกรอบแล้ว — รอโฮสต์เริ่ม' : 'ขอเล่นอีกรอบ (Rematch)')}
@@ -6124,15 +6146,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <button
                 type="button"
                 onClick={onRestartMatch}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500"
+                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500"
               >
-                <RotateCcw className="h-4 w-4" />
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
                 เล่นใหม่อีกครั้ง
               </button>
             )}
             <button
+              type="button"
               onClick={onExitToMenu ?? leaveMatch}
-              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
+              className="w-full min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition"
             >
               กลับสู่หน้าหลัก
             </button>

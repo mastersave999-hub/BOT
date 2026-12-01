@@ -97,14 +97,14 @@ export const CardLibraryView: React.FC<CardLibraryViewProps> = ({
 
   return (
     <div className="flex h-[100dvh] w-full flex-col bg-slate-950 text-slate-100 font-kanit overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-800 bg-slate-900 px-4 py-3 sm:px-6">
+      <header className="safe-top flex shrink-0 items-center justify-between gap-4 border-b border-amber-500/20 bg-slate-900 px-4 pb-3 sm:px-6">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onBack}
             className="flex min-h-10 items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 whitespace-nowrap shrink-0"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>หน้าแรก</span>
           </button>
           <div className="min-w-0">
@@ -122,7 +122,7 @@ export const CardLibraryView: React.FC<CardLibraryViewProps> = ({
           onClick={onOpenRulebook}
           className="flex min-h-10 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-950 px-3 py-1.5 text-xs font-bold text-amber-300 transition hover:bg-amber-500 hover:text-slate-950 whitespace-nowrap shrink-0"
         >
-          <BookOpen className="h-4 w-4" />
+          <BookOpen className="h-4 w-4" aria-hidden="true" />
           <span>คู่มือกติกา v3.2</span>
         </button>
       </header>
@@ -139,15 +139,16 @@ export const CardLibraryView: React.FC<CardLibraryViewProps> = ({
                 setSearchTerm(e.target.value);
                 setDisplayLimit(60);
               }}
+              aria-label="ค้นหาการ์ดในคลัง"
               placeholder="ค้นหาชื่อการ์ด, รหัส (เช่น BT01-001), หมวด Symbol หรือข้อความเอฟเฟกต์..."
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2 pl-9 pr-4 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2 pl-9 pr-4 text-xs text-slate-100 placeholder:text-slate-400 focus:border-amber-500"
             />
           </div>
           <select
             aria-label="เรียงลำดับการ์ด"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortOption)}
-            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-amber-500"
           >
             <option value="DEFAULT">เรียงตามรหัสชุดการ์ด</option>
             <option value="COST_ASC">Cost น้อย → มาก</option>

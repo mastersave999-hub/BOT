@@ -21,6 +21,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: '#020617',
+  viewportFit: 'cover',
 };
 
 // Clerk is optional: without keys the app runs in guest mode (local decks only)

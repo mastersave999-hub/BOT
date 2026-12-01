@@ -6,6 +6,7 @@ import { ClassificationBadge, OrnamentDivider, getCardClassification } from './b
 import { peekRuntimeCompileStatus, type ActivatedClauseInspectorEntry } from '../../engine/ai/runtimeFallback';
 import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { resolveEffectiveGemColors } from '../../engine/gemPayment';
+import { useDialogA11y } from '../ui/useDialogA11y';
 import { Loader2, Play, Sparkles, X, Zap } from 'lucide-react';
 
 interface CardDetailModalProps {
@@ -46,6 +47,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   aiActivationMessage,
   onActivateAiClause
 }) => {
+  const dialogRef = useDialogA11y({ isOpen: Boolean(cardInstance), onClose });
   if (!cardInstance) return null;
   const { card } = cardInstance;
   const displayName = cardInstance.nameOverride ?? card.name;
@@ -60,20 +62,23 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`ตรวจการ์ด ${card.name}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-b from-black/85 to-slate-950/90 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-b from-black/85 to-slate-950/90 backdrop-blur-sm p-3 sm:p-4 safe-top safe-bottom"
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         onClick={e => e.stopPropagation()}
-        className="bot-modal-in relative w-full max-w-lg rounded-2xl border border-amber-500/50 bg-slate-900 shadow-[0_0_50px_rgba(251,191,36,0.12),0_24px_60px_rgba(0,0,0,0.7)] overflow-hidden flex flex-col md:flex-row max-h-[92vh]"
+        className="bot-modal-in relative w-full max-w-lg rounded-2xl border border-amber-500/50 bg-slate-900 shadow-[0_0_50px_rgba(251,191,36,0.12),0_24px_60px_rgba(0,0,0,0.7)] overflow-hidden flex flex-col md:flex-row max-h-[92dvh] outline-none"
       >
         {/* Close Button */}
         <button
+          type="button"
           onClick={onClose}
           aria-label="ปิดหน้าต่างตรวจการ์ด"
-          className="absolute top-3 right-3 z-10 p-1.5 rounded-full bg-slate-950/80 text-amber-300 border border-amber-500/40 hover:text-white hover:bg-amber-500 transition"
+          className="absolute top-3 right-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-slate-950/85 text-amber-300 border border-amber-500/45 hover:text-slate-950 hover:bg-amber-400 transition"
         >
-          <X className="w-5 h-5" />
+          <X className="w-5 h-5" aria-hidden="true" />
         </button>
 
         {/* Original Card Art — uncropped, original aspect ratio */}

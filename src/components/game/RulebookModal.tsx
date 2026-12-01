@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { BookOpen, Search, X } from 'lucide-react';
 import { KEYWORD_GLOSSARY, RULEBOOK_SECTIONS } from '../../engine/rulebookData';
+import { useDialogA11y } from '../ui/useDialogA11y';
 
 interface RulebookModalProps {
   isOpen: boolean;
@@ -17,6 +18,7 @@ export const RulebookModal: React.FC<RulebookModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'RULES' | 'KEYWORDS'>(initialTab);
   const [keywordQuery, setKeywordQuery] = useState('');
+  const dialogRef = useDialogA11y({ isOpen, onClose });
 
   const filteredKeywords = useMemo(() => {
     const q = keywordQuery.trim().toLowerCase();
@@ -37,11 +39,13 @@ export const RulebookModal: React.FC<RulebookModalProps> = ({
       aria-modal="true"
       aria-label="คู่มือกติกา Battle of Talingchan เวอร์ชัน 3.2"
       onClick={onClose}
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/85 p-3 sm:p-5 backdrop-blur-sm font-kanit"
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/85 p-3 sm:p-5 safe-top safe-bottom backdrop-blur-sm font-kanit"
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="bot-modal-in flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-slate-900 shadow-2xl"
+        className="bot-modal-in flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-slate-900 shadow-2xl outline-none"
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -61,14 +65,16 @@ export const RulebookModal: React.FC<RulebookModalProps> = ({
             aria-label="ปิดคู่มือกติกา"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white"
           >
-            <X className="h-5 w-5" />
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </header>
 
         <div className="flex shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-950/60 px-4 py-2 sm:px-6">
-          <div className="flex rounded-lg bg-slate-900 p-1 border border-slate-800">
+          <div role="tablist" aria-label="หมวดหมู่คู่มือกติกา" className="flex rounded-lg bg-slate-900 p-1 border border-slate-800">
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'RULES'}
               onClick={() => setActiveTab('RULES')}
               className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition ${
                 activeTab === 'RULES'
@@ -80,6 +86,8 @@ export const RulebookModal: React.FC<RulebookModalProps> = ({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'KEYWORDS'}
               onClick={() => setActiveTab('KEYWORDS')}
               className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition ${
                 activeTab === 'KEYWORDS'
@@ -123,8 +131,9 @@ export const RulebookModal: React.FC<RulebookModalProps> = ({
                   type="text"
                   value={keywordQuery}
                   onChange={(e) => setKeywordQuery(e.target.value)}
+                  aria-label="ค้นหาคีย์เวิร์ดในพจนานุกรม"
                   placeholder="ค้นหาคีย์เวิร์ด เช่น จุติ, ลูกฮึด, เตะไข่, โล่มนุษย์..."
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-9 pr-4 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-9 pr-4 text-xs text-slate-100 placeholder:text-slate-400 focus:border-amber-500"
                 />
               </div>
 
