@@ -836,7 +836,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   cancel_pending_magic: ({ state, plan, effect }) => {
     const pending = state.reactionWindow?.pendingAction;
     if (effect.kind !== 'cancel_pending_magic' || !state.reactionWindow || pending?.type !== 'RESOLVE_MAGIC' ||
-      pending.sourceCard.card.ruleTextProtected || /#(?=\s|[ก-๙])/.test(pending.sourceCard.card.mainEffect ?? '')) return null;
+      pending.sourceCard.card.ruleTextProtected ||
+      /#\s*(?:ไม่สามารถถูกยกเลิกได้|ห้ามยกเลิก|การ(?:ใช้งาน|ใช้)การ์ดใบนี้ไม่สามารถถูกยกเลิกได้|ผลของการ์ดใบนี้ไม่สามารถถูกยกเลิกได้)/.test(pending.sourceCard.card.mainEffect ?? '')) return null;
     const target = pending.sourceCard;
     const ownerId = target.originalOwnerId ?? target.ownerId;
     const moved = moveCardBetweenZones(state, {

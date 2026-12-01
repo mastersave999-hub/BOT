@@ -27,6 +27,7 @@ import {
   effectiveMagicSubtype,
   finalizeResolvedMagic,
   getEligibleReactionCards,
+  isRuleTextProtected,
   openReactionWindow,
   passReactionPriority,
   queueReactionCard,
@@ -509,10 +510,7 @@ export function chooseAiReaction(state: GameState, aiPlayerId: string): Reaction
           (!trigger.sourceInstanceId || window.pendingAction.sourceCard.instanceId === trigger.sourceInstanceId))
         ? window.pendingAction.sourceCard
         : undefined;
-    const isProtectedMagic = !!targetMagicCard && (
-      !!targetMagicCard.card.ruleTextProtected ||
-      /#(?=\s|[ก-๙])/.test(targetMagicCard.card.mainEffect ?? '')
-    );
+    const isProtectedMagic = !!targetMagicCard && isRuleTextProtected(targetMagicCard.card);
     if (targetMagicCard && !isProtectedMagic) {
       const cancelCard = eligible.find(card => {
         const effectText = card.card.mainEffect ?? '';

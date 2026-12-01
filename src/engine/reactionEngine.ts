@@ -22,8 +22,10 @@ const REACT_MAGIC_TIMING_TEXT = /โดยถือว่าเป็นกา�
 const OPPONENT_TURN_TEXT = /เทิร์นฝ่ายตรงข้าม|เทิร์นอีกฝ่าย/;
 const OWN_BATTLE_TEXT = /Battle Phase เรา|Battle Phase ของเรา/;
 
-function isRuleTextProtected(card: Card): boolean {
-  return !!card.ruleTextProtected || /#(?=\s|[ก-๙])/.test(card.mainEffect ?? '');
+const RULE_TEXT_CANCEL_IMMUNITY = /#\s*(?:ไม่สามารถถูกยกเลิกได้|ห้ามยกเลิก|การ(?:ใช้งาน|ใช้)การ์ดใบนี้ไม่สามารถถูกยกเลิกได้|ผลของการ์ดใบนี้ไม่สามารถถูกยกเลิกได้)/;
+
+export function isRuleTextProtected(card: Card): boolean {
+  return !!card.ruleTextProtected || RULE_TEXT_CANCEL_IMMUNITY.test(card.mainEffect ?? '');
 }
 
 export interface ReactionEligibility {
@@ -32,8 +34,16 @@ export interface ReactionEligibility {
   treatedAsReact: boolean;
 }
 
+const REPEAT_REACT_EXEMPT_PRINT_IDS = new Set([
+  'BT05-058',
+  'KD02-017',
+  'PRMO-100',
+  'SL02-007',
+  'RM01-045'
+]);
+
 function isRepeatReactExemptCard(card: Card): boolean {
-  return card.name === 'อย่าให้มีครั้งที่ 2' || card.printId === 'BT05-058' || card.printId === 'KD02-017';
+  return card.name === 'อย่าให้มีครั้งที่ 2' || REPEAT_REACT_EXEMPT_PRINT_IDS.has(card.printId);
 }
 
 function getBattleAvatars(state: GameState): { attacker?: CardInstance; defender?: CardInstance } {
@@ -148,6 +158,28 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
   }
   if (specificType !== trigger.type) return false;
   if (/ฝ่ายตรงข้าม|อีกฝ่าย/.test(normalized) && trigger.actorId === playerId) return false;
+  if (specificType === 'MAGIC_PLAYED' && /ใช้\s*(?:การ์ด\s*)?\{react\}/.test(normalized)) {
+    if (!state) return false;
+    const window = state.reactionWindow;
+    const sourceId = trigger.sourceInstanceId;
+    const matchedChainEntry = sourceId
+      ? [...(window?.chain ?? [])].reverse().find(entry => entry.entryType === 'REACT_MAGIC' && entry.sourceCard.instanceId === sourceId)
+      : [...(window?.chain ?? [])].reverse().find(entry => entry.entryType === 'REACT_MAGIC' && entry.playerId === trigger.actorId);
+    const pendingMagic = window?.pendingAction?.type === 'RESOLVE_MAGIC' &&
+      (!sourceId || window.pendingAction.sourceCard.instanceId === sourceId)
+      ? window.pendingAction.sourceCard
+      : undefined;
+    const actor = state.players[trigger.actorId];
+    const zoneCard = sourceId
+      ? actor?.magicZone.find(c => c.instanceId === sourceId) ?? actor?.hell.find(c => c.instanceId === sourceId)
+      : undefined;
+    const targetCard = matchedChainEntry?.entryType === 'REACT_MAGIC'
+      ? matchedChainEntry.sourceCard.card
+      : pendingMagic?.card ?? zoneCard?.card;
+    if (!targetCard || effectiveMagicSubtype(targetCard) !== 'React') {
+      return false;
+    }
+  }
   if (/ความสามารถของ\s*Avatar\s*บน\s*Avatar Zone/.test(normalized) && state) {
     const actor = state.players[trigger.actorId];
     const sourceId = trigger.sourceInstanceId ?? trigger.targetInstanceId;
@@ -307,8 +339,14 @@ export function magicCancellationType(text: string): NonNullable<Card['subtype']
 export function canCancelMagicCard(cancellationText: string, targetCard: Card): boolean {
   const type = magicCancellationType(cancellationText);
   if (targetCard.type !== 'Magic') return false;
-  // "อย่าให้มีครั้งที่ 2" (BT05-058): cancels the effect of the reacted card itself.
-  if (/ยกเลิกผลของการ์ดใบนั้น/.test(cancellationText)) return true;
+  // "อย่าให้มีครั้งที่ 2" (BT05-058 / KD02-017 / PRMO-100 / SL02-007 / RM01-045):
+  // cancels the effect of the opponent's React Magic itself.
+  if (/ยกเลิกผลของการ์ดใบนั้น/.test(cancellationText)) {
+    if (/ใช้\s*(?:การ์ด\s*)?\{react\}/.test(cancellationText)) {
+      return effectiveMagicSubtype(targetCard) === 'React';
+    }
+    return true;
+  }
   return type ? effectiveMagicSubtype(targetCard) === type : /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/i.test(cancellationText);
 }
 
@@ -849,7 +887,10 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
     };
   }
 
-  const cancelsPlayedMagic = /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/.test(entry.sourceCard.card.mainEffect ?? '') || !!magicCancellationType(entry.sourceCard.card.mainEffect ?? '');
+  const cancelsPlayedMagic =
+    /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/.test(entry.sourceCard.card.mainEffect ?? '') ||
+    /ยกเลิกผลของการ์ดใบนั้น/.test(entry.sourceCard.card.mainEffect ?? '') ||
+    !!magicCancellationType(entry.sourceCard.card.mainEffect ?? '');
   const cancelsAbility = !cancelsPlayedMagic && /ยกเลิก.*(?:ความสามารถ|Ability)/i.test(entry.sourceCard.card.mainEffect ?? '');
   let nextState = state;
   let chain = [...(window.chain ?? [])];
@@ -1133,6 +1174,21 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
   if (remainingChain.length > 0 && !combatAborted) {
     const resolverId = top.entryType === 'REACT_MAGIC' ? top.playerId : top.controllerId;
     const priorityOrder = rotatePriorityOrder(state, resolverId);
+    const nextTop = remainingChain[remainingChain.length - 1];
+    const respondedStillInChain = !top.respondedTo.sourceInstanceId ||
+      remainingChain.some(item =>
+        item.entryType === 'REACT_MAGIC'
+          ? item.sourceCard.instanceId === top.respondedTo.sourceInstanceId
+          : item.sourceCardId === top.respondedTo.sourceInstanceId
+      );
+    const nextTrigger: ReactionTrigger = (!respondedStillInChain && nextTop?.entryType === 'REACT_MAGIC')
+      ? {
+          type: 'MAGIC_PLAYED',
+          actorId: nextTop.playerId,
+          sourceCardName: nextTop.sourceCard.card.name,
+          sourceInstanceId: nextTop.sourceCard.instanceId
+        }
+      : top.respondedTo;
     return {
       ok: true,
       ...(top.entryType === 'REACT_MAGIC' ? { resolvedCard: top.sourceCard.card.name } : {}),
@@ -1143,7 +1199,7 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
           ...window,
           rootTrigger: window.rootTrigger ?? window.trigger,
           rootTimingPassedPlayerIds,
-          trigger: top.respondedTo,
+          trigger: nextTrigger,
           priorityOrder,
           priorityPlayerId: priorityOrder[0],
           passedPlayerIds: [],
