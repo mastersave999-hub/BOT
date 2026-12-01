@@ -60,7 +60,20 @@ export type CardTextEffect =
   | { kind: 'bt06_014_last_words_send_servant' }
   | { kind: 'kd01_015_choice' }
   | { kind: 'kd04_020_battle_mod_recover' }
-  | { kind: 'bt09_061_watch_battle_win'; target: 'selected_avatar' };
+  | { kind: 'bt09_061_watch_battle_win'; target: 'selected_avatar' }
+  | { kind: 'prevent_avatar_destruction'; target: 'event_subject' }
+  | { kind: 'equip_from_hell_to_self'; cardType?: 'Avatar'; nameIncludes: string; excludeExactName?: string; count: 1 }
+  | { kind: 'modify_power_if_battling_color'; color: string; amount: number; duration: 'END_OF_BATTLE' }
+  | { kind: 'bt09_026_black_cat_ability' }
+  | { kind: 'bt11_003_negate_opponent_ability' }
+  | { kind: 'modify_power_per_named_avatar'; names: string[]; amountPerCard: number; target: 'source_avatar'; duration: 'END_OF_TURN' }
+  | { kind: 'equip_self_from_hell'; targetNames: string[] }
+  | { kind: 'change_battle_opponent_color'; color: string; duration: 'END_OF_BATTLE' }
+  | { kind: 'bt11_024_penguin_hut_end_turn' }
+  | { kind: 'bt11_057_shining_world'; target: 'selected_avatar' }
+  | { kind: 'bt11_064_evolve_sir_nat' }
+  | { kind: 'cc02_011_tutankhamun_juti' }
+  | { kind: 'sd06_014_go_monty'; target: 'event_subject' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -88,6 +101,8 @@ export type CardTextSelector = {
   cardTypes: string[];
   zones: CardTextZone[];
   name?: NameReference;
+  /** Any-of name-substring matches (e.g. BT11-033 scouts "ไอ้นัท", "เซอร์นัท", or "อัศวินตลิ่งชัน"). */
+  alternateNames?: string[];
   symbol?: string;
   cost?: { comparison: 'at_most' | 'at_least'; value: number };
   /** Wake/Rest requirement printed on the target ("มีสภาพนอน" / "สภาพตื่น"). */
@@ -311,6 +326,27 @@ export function parseContinuousPowerEffects(source: string): ContinuousPowerEffe
     layer: 2, powerMod: 1, targetCardType: 'Avatar', targetController: 'ANY',
     targetSymbols: ['สัตว์มหัศจรรย์'], targetNameIncludes: 'นาค'
   }];
+  // BT08-010 เซอร์นัท ดาบแห่งแสงอรุณ: เลอติ๊ก/เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา +2 POWER on our Avatar Zone.
+  if (/Avatar\s+เลอ(?:ร์)?ติ๊ก\s+เด็กไม่ชอบแดรคคูลา\s+ทุกใบบน\s*Avatar Zone\s*ฝ่ายเรา\s*POWER\s*\+\s*2/.test(normalized)) {
+    return [{
+      layer: 2, powerMod: 2, targetCardType: 'Avatar', targetController: 'SOURCE_CONTROLLER',
+      targetExactNames: ['เลอติ๊ก เด็กไม่ชอบแดรคคูลา', 'เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา']
+    }];
+  }
+  // BT11-003 เซอร์นัท ผู้นำแห่งอัศวินตลิ่งชัน: POWER +1 per attached card on this Avatar.
+  if (/POWER\s*\+\s*1\s*ตามจำนวนการ์ดที่สวมใส่อยู่/.test(normalized)) {
+    return [{
+      layer: 1, powerMod: 0, perAttachedCountPower: 1, targetCardType: 'Avatar',
+      targetController: 'SOURCE_CONTROLLER', targetSelf: true
+    }];
+  }
+  // BT11-033 เลอร์ติ๊ก สหายอัศวินตลิ่งชัน: treated as เลอร์ติ๊ก/เลอติ๊ก เด็กไม่ชอบแดรคคูลา while on Avatar Zone.
+  if (/ตราบเท่าที่การ์ดใบนี้อยู่บน\s*Avatar Zone\s*จะถือว่ามีชื่อว่า\s*เลอร์ติ๊ก\s+เด็กไม่ชอบแดรคคูลา\s*ด้วย/.test(normalized)) {
+    return [{
+      layer: 1, powerMod: 0, targetCardType: 'Avatar', targetController: 'SOURCE_CONTROLLER',
+      targetSelf: true, additionalNames: ['เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา', 'เลอติ๊ก เด็กไม่ชอบแดรคคูลา']
+    }];
+  }
   // Keyword grants ("ได้รับ สามัคคี"), additional-Symbol statements ("นับเป็น
   // Avatar {symbol X} ด้วย") and count-driven POWER auras ("เพิ่ม POWER ตามจำนวน …")
   // are continuous board effects the aura engine recomputes live.
@@ -522,11 +558,40 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactKd04020 = /^เมื่อ Avatar ฝ่ายเราต่อสู้ เลือก Modification Magic จากในนรกฝ่ายเรา 1 ใบ\s*:\s*นำการ์ดใบนั้นขึ้นมือ และ Avatar ที่ต่อสู้ด้วย POWER\s*-\s*1$/.test(source);
   const exactKd02022 = /^ใน Main Phase ถัดไป นำ Avatar 1 ใบจาก นรกฝ่ายเรา ที่มี GEM 3 หรือมากกว่า ขึ้นมือ$/.test(source);
   const exactKd02023 = /^ใน Main Phase ถัดไป สอดแนม 5 ใบ นำ Avatar 1 ใบ จากที่สอดแนม ขึ้นมือ นำการ์ดที่เหลือเรียงแล้วนำไปไว้ใต้ Deck$/.test(source);
+  // นัท The emperor deck clauses
+  const exactBt01040 = /^เมื่อ Avatar จะถูกทำลาย\s*:\s*Avatar ใบนั้นจะไม่ถูกทำลาย$/.test(source);
+  const exactSirNatJuti = /^จุติ\s*:\s*นำ "ไอ้นัท" 1 ใบ จากนรกเรามาสวมใส่การ์ดใบนี้$/.test(source);
+  const exactBt08010BattlePurple = /^อัตโนมัติ เมื่อ Avatar ใบนี้ ต่อสู้กับ Avatar สีม่วง\s*:\s*POWER \+3 จนจบการต่อสู้นั้น$/.test(source);
+  const exactBt08010Cont = /^ต่อเนื่อง Avatar เลอ(?:ร์)?ติ๊ก เด็กไม่ชอบแดรคคูลา ทุกใบบน Avatar Zone ฝ่ายเรา POWER \+2 และ ถ้า Avatar ใบนี้สวมใส่ "ไอ้นัท" อยู่ จะได้รับ ความสามารถของการ์ด "ไอ้นัท" ที่สวมใส่อยู่ด้วย$/.test(source);
+  const exactBt09026 = /^เทิร์นละครั้ง สั่งใช้\s*:\s*ฝ่ายตรงข้าม ธรณีสูบ 1 ใบ อัตโนมัติ ถ้า Avatar ใบนี้ถูก อัญเชิญมาด้วยความสามารถของ พี่โปจิ เจ้าลัทธิแห่หัว\s*:\s*การ์ดใบนี้จะถูกเปลี่ยนความสามารถเป็น/.test(source);
+  const exactBt11002 = /^เทิร์นละครั้ง สั่งใช้\s*:\s*นำ Avatar "ไอ้นัท" 1 ใบ ที่ไม่ใช่ ไอ้นัท คนข้ามเวลา จากนรกเรา มาสวมใส่การ์ดใบนี้$/.test(source);
+  const exactBt11003Negate = /^เทิร์นละครั้ง สั่งใช้ ในเทิร์นใครก็ได้ เมื่อฝ่ายตรงข้ามใช้ความสามารถการ์ด และ Avatar Zone เรา มีเพียง Avatar "อัศวินตลิ่งชัน" , "เซอร์นัท" หรือ "ไอ้นัท" เท่านั้น โดยการ เนรเทศ การ์ด 2 ใบ ที่การ์ดใบนี้สวมใส่อยู่\s*:\s*ยกเลิกความสามารถของการ์ดใบนั้น$/.test(source);
+  const exactBt11003Cont = /^ต่อเนื่อง POWER \+1 ตามจำนวนการ์ดที่สวมใส่อยู่และ ถ้า Avatar ใบนี้ สวมใส่ "ไอ้นัท" อยู่ จะได้รับ ความสามารถของการ์ด "ไอ้นัท" ทั้งหมดที่สวมใส่อยู่ด้วย$/.test(source);
+  const exactBt11018 = /^อัตโนมัติ เมื่อ Avatar ใบนี้โจมตี\s*:\s*POWER \+1 ตามจำนวน Avatar "ไอ้นัท" หรือ "เซอร์นัท" บนสนามเรา จนจบเทิร์น$/.test(source);
+  const exactBt11019HellEquip = /^สั่งใช้ จากนรก\s*:\s*นำการ์ดใบนี้ ไปสวมใส่ให้ "ไอ้นัท" หรือ "เซอร์นัท" บน Avatar Zone เรา ความสามารถนี้\s*ถือเป็นการใช้ Modification Magic$/.test(source);
+  const exactBt11019BattlePurple = /^อัตโนมัติ เมื่อ Avatar ที่ สวมใส่การ์ดใบนี้ต่อสู้\s*:\s*Avatar ที่ต่อสู้กับ Avatar ที่สวมใส่การ์ดใบนี้ จะถูกเปลี่ยนเป็น Avatar สีม่วง จนจบการต่อสู้นั้น$/.test(source);
+  const exactBt11024 = /^สั่งใช้ จากบนมือ เมื่อเราถูกโจมตี LIFE Card Zone ขณะที่เราอยู่ในสถานะสาหัสโดยการพูดว่า "ขอเทิร์นนึง" และ เนรเทศ การ์ดใบนี้\s*:\s*ยกเลิกการโจมตีนั้น จากนั้น จบเทิร์นฝ่ายตรงข้ามทันที$/.test(source);
+  const exactBt11033Scout = /^จุติ\s*:\s*สอดแนม 5 ใบ นำ Avatar "ไอ้นัท" , "เซอร์นัท" หรือ "อัศวินตลิ่งชัน" 1 ใบ จากที่สอดแนม ขึ้นมือ การ์ดที่เหลือนำกลับเข้า Deck แล้วสับ$/.test(source);
+  const exactBt11033Name = /^ต่อเนื่อง ตราบเท่าที่การ์ดใบนี้อยู่บน Avatar Zone จะถือว่ามีชื่อว่า เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา ด้วย$/.test(source);
+  const exactBt11057 = /^เลือก "ไอ้นัท" หรือ "เซอร์นัท" 1 ใบ บน Avatar Zone เรา\s*:\s*อัญเชิญ Avatar "อัศวินตลิ่งชัน" 1 ใบ จากนรกเรา ที่มี Cost เท่ากับ หรือ ต่ำกว่า Avatar ที่เลือก ลงบน Avatar Zone เรา จากนั้นถ้าบน สนามเรา มี "ชาช่า" หรือ "มีมมิ" จั่วการ์ด 1 ใบ$/.test(source);
+  const exactBt11064NatGrant = /^หาก Avatar ที่สวมใส่ คือ "ไอ้นัท" ได้รับ \{red "สั่งใช้ เซ่นไหว้ Avatar ใบนี้ และทิ้ง การ์ดบนมือ 1 ใบ : อัญเชิญ จุติ "เซอร์นัท" 1 ใบ จาก Deck ลง Avatar Zone เรา จากนั้นสับ Deck"\}$/.test(source);
+  const exactBt11064SirNatGrant = /^หาก Avatar ที่สวมใส่ คือ "เซอร์นัท" ได้รับ \{red "ต่อเนื่อง "อัศวินตลิ่งชัน" ใบอื่นทุกใบบน Avatar Zone เรา POWER \+1"\}$/.test(source);
+  const exactCc02011Header = /^จุติ\s*:\s*เลือกปฏิบัติ$/.test(source);
+  const exactCc02011Opt1 = /^1\)\s*อัญเชิญ จุติ Avatar ที่ไม่ใช่ \{only\} กี่ใบก็ได้ แต่ Cost ของทุกใบรวมกัน ไม่เกิน 8 จากนรกใครก็ได้ ลงบน Avatar Zone ฝ่ายเรา$/.test(source);
+  const exactCc02011Opt2 = /^2\)\s*อัญเชิญ จุติ Avatar 1 ใบ จากนรกใครก็ได้ ลงบน Avatar Zone ฝ่ายเรา$/.test(source);
+  const exactCc02011RuleText = /^#Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้$/.test(source);
+  const exactPrmo129 = /^Avatar ที่สวมใส่การ์ดใบนี้จะไม่ถูกเปลี่ยนการควบคุม$/.test(source);
+  const exactSd06014 = /^เมื่อ Avatar อีกฝ่ายประกาศโจมตี\s*:\s*Avatar ที่โจมตี POWER ลดลงตามจำนวนการ์ดบนสนามและบนมือฝั่งเราใบละ 2$/.test(source);
+  const natInherent = exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129;
+  const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
+    exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
+    exactBt11024 || exactBt11033Scout || exactBt11057 || exactCc02011Header || exactSd06014;
   const rraiwaInherent = exactBt04001 || exactBt05065NoReact || exactBt05065Wake || exactBt06014Capture ||
-    exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2;
+    exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || natInherent;
   const rraiwaEffectHandled = Boolean(exactBt04041) || exactBt06014LastWords || exactBt06016 || exactBt06066 ||
     exactBt09018 || exactBt09020Hand || exactBt09020Juti || exactBt09061 || exactBt09062 || exactCc01059 ||
-    exactCc02042Scout || exactCc02042Activate || exactKd01015Exec || exactKd03017 || exactKd04020 || exactKd02022 || exactKd02023;
+    exactCc02042Scout || exactCc02042Activate || exactKd01015Exec || exactKd03017 || exactKd04020 || exactKd02022 || exactKd02023 ||
+    natEffectHandled;
 
   const recognizedInherentRule = rraiwaInherent ||
     /ไม่ถูกทำลายจากการต่อสู้จาก Avatar ที่ POWER น้อยกว่า \d+/.test(source) && /ไม่ถูกทำลายจากความสามารถของ Magic Card/.test(source) ||
@@ -544,13 +609,21 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactNameReferences = [...split.effectText.matchAll(/ชื่อ\s+([^\"“”{},:()]+?)(?=\s+(?:\d+\s*ใบ|จาก|บน|ได้|เท่านั้น)|[,.:：]|$)/g)].map(match => createNameReference(match[1].trim(), false));
   const timing: CardTextTiming = exactEndPhaseBuff ? {}
     : (exactBt04001 || exactBt06014Capture) ? { mode: 'AUTOMATIC' }
-    : (exactBt05065NoReact || exactBt05065Wake || exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2) ? {}
+    : (exactBt05065NoReact || exactBt05065Wake || exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || natInherent || exactBt11057) ? {}
     : (exactBt06014LastWords || exactBt09018) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
-    : exactBt09020Juti ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
+    : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
+    : exactBt01040 ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
+    : exactSd06014 ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
+    : (exactBt08010BattlePurple || exactBt11019BattlePurple) ? { mode: 'AUTOMATIC', event: 'COMBAT_STARTED', eventSubject: 'SOURCE' }
+    : exactBt11018 ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
+    : (exactBt08010Cont || exactBt11003Cont || exactBt11033Name) ? { mode: 'CONTINUOUS' }
+    : exactBt11003Negate ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', event: 'ABILITY_USED', actorRelation: 'OPPONENT' }
+    : exactBt11024 ? { mode: 'ACTIVATED', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
+    : exactBt11019HellEquip ? { mode: 'ACTIVATED' }
     : exactBt09062 ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
     : (exactBt09061 || exactKd03017 || exactKd04020) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
     : (exactKd02022 || exactKd02023) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
   if (exactBt06066) {
@@ -564,7 +637,7 @@ function parseClause(source: string): ParsedCardTextClause {
   // is continuous for as long as its source stays on its field zone.
   const staticSymbolAura = !split.costText && !timing.mode && !timing.event && !timing.frequency &&
     /เปลี่ยน\s*Symbol\s+ของ\s+Avatar\s+ทุกใบ/.test(source) && parseContinuousPowerEffects(source).length > 0;
-  const continuousAura = exactAura || staticSymbolAura || ((timing.mode === 'CONTINUOUS' || modificationAura) &&
+  const continuousAura = exactAura || staticSymbolAura || exactBt08010Cont || exactBt11003Cont || exactBt11033Name || ((timing.mode === 'CONTINUOUS' || modificationAura) &&
     (parseContinuousPowerEffects(source).length > 0 || modificationAura));
   const equipRestriction = parseEquipRestriction(source);
   const attachedPowerMatch = source.match(/^Avatar\s+ที่สวมใส่การ์ดใบนี้\s+POWER\s*([+-])\s*(\d+)$/u);
@@ -587,17 +660,17 @@ function parseClause(source: string): ParsedCardTextClause {
     return { keyword, kind: 'INHERENT_RULE' };
   });
   const cost = (rraiwaEffectHandled && !exactCc01059) ? undefined : (split.costText ? parseCost(split.costText) : undefined);
-  const effectText = split.effectText.replace(/ความสามารถนี้ถือเป็นการใช้\s+(?:Normal|Modification|React|Land)\s+Magic|โดยถือว่าเป็นการใช้\s+(?:Normal|Modification|React|Land)\s+Magic/gi, '').trim();
+  const effectText = split.effectText.replace(/ความสามารถนี้\s*ถือเป็นการใช้\s+(?:Normal|Modification|React|Land)\s+Magic|โดยถือว่าเป็นการใช้\s+(?:Normal|Modification|React|Land)\s+Magic/gi, '').trim();
   const effects: CardTextEffect[] = [];
   const unresolved: string[] = [];
-  const selfPresenceCondition = /ตราบเท่า(?:ที่)?\s*(?:Avatar\s+)?(?:ใบนี้|ตัวนี้)?\s*อยู่บน Avatar Zone/.test(source);
+  const selfPresenceCondition = /ตราบเท่า(?:ที่)?\s*(?:Avatar\s+|การ์ด)?(?:ใบนี้|ตัวนี้)?\s*อยู่บน Avatar Zone/.test(source);
   const attachedNameCondition = /ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้คือ\s*["“][^"”]+["”]\s*POWER\s*[+-]\s*\d+\s*แทน/u.test(source);
   if (continuousAura && /ถ้า|หาก|ตราบเท่าที่/.test(source) && !selfPresenceCondition && !attachedNameCondition &&
-    !hasAllyNamedAuraCondition(source)) {
+    !hasAllyNamedAuraCondition(source) && !exactBt08010Cont && !exactBt11003Cont && !exactBt11033Name) {
     unresolved.push('continuous board condition is not represented by the supported continuous AST');
   }
   if (/ผู้เล่นทุกคน|ผู้เล่นแต่ละคน/.test(effectText)) unresolved.push('multi-player target resolution is not represented by the supported plan');
-  if (conditionalPrefix && conditions.length === 0 && !exactKd01015Exec) unresolved.push('condition expression is not fully represented by the supported condition AST');
+  if (conditionalPrefix && conditions.length === 0 && !exactKd01015Exec && !natEffectHandled && !natInherent && !exactBt08010Cont && !exactBt11003Cont && !exactBt11033Name) unresolved.push('condition expression is not fully represented by the supported condition AST');
   const standaloneKeywordDefinition = keywords.some(keyword => ['สามัคคี', 'โล่มนุษย์', 'เตะไข่', 'ลูกฮึด', 'แทงหลัง', 'คู่หู'].includes(keyword)) &&
     !split.costText && !split.separator && /^\s*(?:สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง|คู่หู)(?:\s*\([^)]*\)|\s*[-–:]\s*[^\n]+)?\s*$/.test(effectText);
   const exactNagaJuti = source === 'จุติ : เลือก Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ 1 ใบ ใน Avatar Zone ฝ่ายเรา Avatar ใบนั้น POWER +2';
@@ -642,6 +715,24 @@ function parseClause(source: string): ParsedCardTextClause {
     selectionSelector: { controller: 'self', cardTypes: ['Avatar'], zones: [] },
     unselectedDeckPosition: 'bottom', bottomOrderAllowed: true
   });
+  if (exactBt01040) effects.push({ kind: 'prevent_avatar_destruction', target: 'event_subject' });
+  if (exactSirNatJuti) effects.push({ kind: 'equip_from_hell_to_self', nameIncludes: 'ไอ้นัท', count: 1 });
+  if (exactBt08010BattlePurple) effects.push({ kind: 'modify_power_if_battling_color', color: 'ม่วง', amount: 3, duration: 'END_OF_BATTLE' });
+  if (exactBt09026) effects.push({ kind: 'bt09_026_black_cat_ability' });
+  if (exactBt11002) effects.push({ kind: 'equip_from_hell_to_self', cardType: 'Avatar', nameIncludes: 'ไอ้นัท', excludeExactName: 'ไอ้นัท คนข้ามเวลา', count: 1 });
+  if (exactBt11003Negate) effects.push({ kind: 'bt11_003_negate_opponent_ability' });
+  if (exactBt11018) effects.push({ kind: 'modify_power_per_named_avatar', names: ['ไอ้นัท', 'เซอร์นัท'], amountPerCard: 1, target: 'source_avatar', duration: 'END_OF_TURN' });
+  if (exactBt11019HellEquip) effects.push({ kind: 'equip_self_from_hell', targetNames: ['ไอ้นัท', 'เซอร์นัท'] });
+  if (exactBt11019BattlePurple) effects.push({ kind: 'change_battle_opponent_color', color: 'ม่วง', duration: 'END_OF_BATTLE' });
+  if (exactBt11024) effects.push({ kind: 'bt11_024_penguin_hut_end_turn' });
+  if (exactBt11033Scout) effects.push({
+    kind: 'scout_cards', count: 5, destination: 'hand', selectionMin: 1, selectionMax: 1,
+    selectionSelector: { controller: 'self', cardTypes: ['Avatar'], alternateNames: ['ไอ้นัท', 'เซอร์นัท', 'อัศวินตลิ่งชัน'], zones: [] },
+    unselectedDeckPosition: 'shuffle'
+  });
+  if (exactBt11057) effects.push({ kind: 'bt11_057_shining_world', target: 'selected_avatar' });
+  if (exactCc02011Header) effects.push({ kind: 'cc02_011_tutankhamun_juti' });
+  if (exactSd06014) effects.push({ kind: 'sd06_014_go_monty', target: 'event_subject' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -885,7 +976,10 @@ export function toEffectDefinitions(
         : undefined;
       const filterColors = effect.selectionSelector?.colors?.length ? effect.selectionSelector.colors : undefined;
       const filterSymbols = effect.selectionSelector?.symbol ? [effect.selectionSelector.symbol] : undefined;
-      const hasFilter = Boolean(filterTypes || filterColors || filterSymbols);
+      const filterNames = effect.selectionSelector?.alternateNames?.length
+        ? effect.selectionSelector.alternateNames
+        : effect.selectionSelector?.name ? [effect.selectionSelector.name.value] : undefined;
+      const hasFilter = Boolean(filterTypes || filterColors || filterSymbols || filterNames);
       return { kind: 'scout_cards', playerId: actorId, count: effect.count,
         ...(effect.destination ? { destination: effect.destination } : {}), ...(effect.deckPosition ? { deckPosition: effect.deckPosition } : {}),
         selectionMin: effect.selectionMin ?? 0,
@@ -895,7 +989,8 @@ export function toEffectDefinitions(
         ...(hasFilter ? { selectionFilter: {
           ...(filterTypes ? { types: filterTypes } : {}),
           ...(filterColors ? { colors: filterColors } : {}),
-          ...(filterSymbols ? { symbols: filterSymbols } : {})
+          ...(filterSymbols ? { symbols: filterSymbols } : {}),
+          ...(filterNames ? { namesIncludes: filterNames } : {})
         } } : {}) };
     }
     if (effect.kind === 'mill_self') return { kind: 'mill', playerId: actorId, count: effect.count };
@@ -980,6 +1075,110 @@ export function toEffectDefinitions(
     if (effect.kind === 'bt09_061_watch_battle_win') {
       return { kind: 'bt09_061_watch_battle_win', targetId: targetInstanceIds[targetIndex++] ?? '' };
     }
+    if (effect.kind === 'prevent_avatar_destruction') {
+      return { kind: 'prevent_avatar_destruction', targetId: targetInstanceIds[targetIndex++] ?? '' };
+    }
+    if (effect.kind === 'equip_from_hell_to_self') {
+      return {
+        kind: 'equip_from_hell_to_self',
+        playerId: actorId,
+        hostId: sourceInstanceId ?? '',
+        nameIncludes: effect.nameIncludes,
+        ...(effect.cardType ? { cardType: effect.cardType } : {}),
+        ...(effect.excludeExactName ? { excludeExactName: effect.excludeExactName } : {}),
+        ...(targetInstanceIds[targetIndex] ? { hellTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'modify_power_if_battling_color') {
+      return {
+        kind: 'modify_power_if_battling_color',
+        sourceInstanceId: sourceInstanceId ?? '',
+        color: effect.color,
+        amount: effect.amount,
+        expiresAt: effect.duration
+      };
+    }
+    if (effect.kind === 'bt09_026_black_cat_ability') {
+      return {
+        kind: 'bt09_026_black_cat_ability',
+        sourceInstanceId: sourceInstanceId ?? '',
+        playerId: actorId,
+        ...(targetInstanceIds[targetIndex] ? { opponentPlayerId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt11_003_negate_opponent_ability') {
+      return {
+        kind: 'bt11_003_negate_opponent_ability',
+        sourceInstanceId: sourceInstanceId ?? '',
+        playerId: actorId,
+        exileAttachedIds: costInstanceIds
+      };
+    }
+    if (effect.kind === 'modify_power_per_named_avatar') {
+      return {
+        kind: 'modify_power_per_named_avatar',
+        targetId: sourceInstanceId ?? '',
+        playerId: actorId,
+        names: effect.names,
+        amountPerCard: effect.amountPerCard,
+        expiresAt: effect.duration
+      };
+    }
+    if (effect.kind === 'equip_self_from_hell') {
+      return {
+        kind: 'equip_self_from_hell',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        targetNames: effect.targetNames,
+        ...(targetInstanceIds[targetIndex] ? { hostTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'change_battle_opponent_color') {
+      return {
+        kind: 'change_battle_opponent_color',
+        sourceInstanceId: sourceInstanceId ?? '',
+        color: effect.color,
+        expiresAt: effect.duration
+      };
+    }
+    if (effect.kind === 'bt11_024_penguin_hut_end_turn') {
+      return {
+        kind: 'bt11_024_penguin_hut_end_turn',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? ''
+      };
+    }
+    if (effect.kind === 'bt11_057_shining_world') {
+      return {
+        kind: 'bt11_057_shining_world',
+        playerId: actorId,
+        selectedAvatarId: targetInstanceIds[targetIndex++] ?? '',
+        ...(targetInstanceIds[targetIndex] ? { hellSummonId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt11_064_evolve_sir_nat') {
+      return {
+        kind: 'bt11_064_evolve_sir_nat',
+        playerId: actorId,
+        hostInstanceId: sourceInstanceId ?? '',
+        ...(costInstanceIds[0] ? { discardInstanceId: costInstanceIds[0] } : {}),
+        ...(targetInstanceIds[targetIndex] ? { deckTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc02_011_tutankhamun_juti') {
+      return {
+        kind: 'cc02_011_tutankhamun_juti',
+        playerId: actorId,
+        ...(targetInstanceIds.length > targetIndex ? { targetIds: targetInstanceIds.slice(targetIndex) } : {})
+      };
+    }
+    if (effect.kind === 'sd06_014_go_monty') {
+      return {
+        kind: 'sd06_014_go_monty',
+        playerId: actorId,
+        targetId: targetInstanceIds[targetIndex++] ?? ''
+      };
+    }
     if (effect.kind === 'search_deck_to_hand') {
       const instanceIds = targetInstanceIds.slice(targetIndex, targetIndex + effect.count);
       targetIndex += effect.count;
@@ -1055,13 +1254,24 @@ export function toEffectPlan(
     effect.kind === 'bt09_020_hand_summon' ||
     effect.kind === 'bt06_014_last_words_send_servant' ||
     effect.kind === 'kd01_015_choice' ||
-    effect.kind === 'kd04_020_battle_mod_recover';
+    effect.kind === 'kd04_020_battle_mod_recover' ||
+    effect.kind === 'equip_from_hell_to_self' ||
+    effect.kind === 'modify_power_if_battling_color' ||
+    effect.kind === 'bt09_026_black_cat_ability' ||
+    effect.kind === 'bt11_003_negate_opponent_ability' ||
+    effect.kind === 'modify_power_per_named_avatar' ||
+    effect.kind === 'equip_self_from_hell' ||
+    effect.kind === 'change_battle_opponent_color' ||
+    effect.kind === 'bt11_024_penguin_hut_end_turn' ||
+    effect.kind === 'bt11_064_evolve_sir_nat' ||
+    effect.kind === 'cc02_011_tutankhamun_juti' ||
+    ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
       sourceBound(effect) ? 0 :
       effect.kind === 'destroy_avatar' && effect.target === 'event_subject' && targetInstanceIds.length === 0 ? 0 :
       effect.kind === 'bounce_from_magic_zone' && targetInstanceIds.length === 0 ? 0 :
-      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
+      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt11_057_shining_world' || effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
   const supportsPendingHellChoice = clause.effects.length === 1 &&
     (clause.effects[0].kind === 'recover_from_hell' || clause.effects[0].kind === 'summon_from_hell' || clause.effects[0].kind === 'hospital_recover_from_hell') &&
     targetInstanceIds.length === 0;
@@ -1069,7 +1279,11 @@ export function toEffectPlan(
     effect.kind === 'bt09_020_hand_summon' || effect.kind === 'survival_book_summon' ||
     effect.kind === 'hospital_recover_from_hell' ||
     effect.kind === 'kd01_015_choice' || effect.kind === 'kd04_020_battle_mod_recover' ||
-    effect.kind === 'bt06_014_last_words_send_servant'
+    effect.kind === 'bt06_014_last_words_send_servant' ||
+    effect.kind === 'equip_from_hell_to_self' || effect.kind === 'equip_self_from_hell' ||
+    effect.kind === 'bt11_057_shining_world' || effect.kind === 'bt11_064_evolve_sir_nat' ||
+    effect.kind === 'cc02_011_tutankhamun_juti' || effect.kind === 'bt09_026_black_cat_ability' ||
+    effect.kind === 'bt11_003_negate_opponent_ability'
   );
   if ((!supportsPendingHellChoice && !allowFlexibleTargets && targetInstanceIds.length !== requiredBindings) || new Set(targetInstanceIds).size !== targetInstanceIds.length) return null;
   if (requiredBindings > 0 && !supportsPendingHellChoice) {
@@ -1211,9 +1425,15 @@ export function activateRegisteredCardTextAbility(
   const handCards = state.playerOrder.flatMap(playerId => state.players[playerId]?.hand ?? []);
   let source = fieldCards.find(card => card.instanceId === sourceInstanceId);
   let fromHand = false;
+  let fromHell = false;
   if (!source) {
     source = handCards.find(card => card.instanceId === sourceInstanceId);
     fromHand = !!source;
+  }
+  if (!source) {
+    const hellCards = state.playerOrder.flatMap(playerId => state.players[playerId]?.hell ?? []);
+    source = hellCards.find(card => card.instanceId === sourceInstanceId);
+    fromHell = !!source;
   }
   if (!source) return { ok: false, state, logs: [], reason: 'Activated ability source card was not found' };
   const isLandMagic = state.landMagicZone?.instanceId === source.instanceId;
@@ -1229,21 +1449,30 @@ export function activateRegisteredCardTextAbility(
     : parseCardText(source.card).clauses.filter(c => c.timing.mode === 'ACTIVATED');
   const clause = parsedAbilities[abilityIndex];
   if (!clause) return { ok: false, state, logs: [], reason: 'Activated ability is not registered on source card' };
-  const isHandActivation = /^\s*สั่งใช้\s+จากมือ/.test(clause.source);
+  const isHandActivation = /^\s*สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
+  const isHellActivation = /^\s*สั่งใช้\s+จากนรก/.test(clause.source);
   if (fromHand && !isHandActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };
   if (!fromHand && isHandActivation) return { ok: false, state, logs: [], reason: 'Hand-activated ability can only be used from hand' };
-  if (!fromHand && source.card.type === 'Avatar' && source.abilitiesBlankedUntilTurnNumber !== undefined && source.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+  if (fromHell && !isHellActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };
+  if (!fromHell && isHellActivation) return { ok: false, state, logs: [], reason: 'Hell-activated ability can only be used from Hell' };
+  if (!fromHand && !fromHell && source.card.type === 'Avatar' && source.abilitiesBlankedUntilTurnNumber !== undefined && source.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
     return { ok: false, state, logs: [], reason: 'Avatar has lost all abilities until end of turn' };
   }
   if (!isLandMagic && isHospitalRestrictedThisTurn(state, actorId, source.card.name)) {
     return { ok: false, state, logs: [], reason: 'Card recovered by โรงบาล cannot use abilities this turn' };
   }
+  const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
+  const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
   const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้/.test(clause.source);
   const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
-  const timingAllowed = explicitlyOpponentTurn
-    ? activePlayerId !== actorId
-    : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === actorId
-      : state.currentPhase === 'MAIN' && activePlayerId === actorId;
+  const timingAllowed = explicitlyAnyTurn
+    ? Boolean(state.reactionWindow)
+    : explicitlyLifeAttacked
+      ? Boolean(state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === actorId)
+      : explicitlyOpponentTurn
+        ? activePlayerId !== actorId
+        : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === actorId
+          : state.currentPhase === 'MAIN' && activePlayerId === actorId;
   if (!timingAllowed) return { ok: false, state, logs: [], reason: 'Activated ability timing is not currently permitted' };
   const player = state.players[actorId];
   if (!player) return { ok: false, state, logs: [], reason: 'Ability controller does not exist' };
@@ -1257,14 +1486,16 @@ export function activateRegisteredCardTextAbility(
   }
   const plan = toEffectPlan(clause, actorId, bindings.costInstanceIds, state, bindings.targetInstanceIds, source.instanceId);
   if (!plan) return { ok: false, state, logs: [], reason: 'Activated ability has unresolved costs, targets, or effects' };
-  const stagedPlayer = {
-    ...player,
-    usedMagicTypesThisTurn: new Set(player.usedMagicTypesThisTurn)
-  };
-  if (magicType) stagedPlayer.usedMagicTypesThisTurn.add(magicType);
-  const staged = { ...state, players: { ...state.players, [player.id]: stagedPlayer } };
-  const result = resolveEffectPlan(staged, plan);
+  const result = resolveEffectPlan(state, plan);
   if (!result.ok) return { ...result, state };
+  if (magicType && result.state.players[player.id]) {
+    const nextUsed = new Set(result.state.players[player.id].usedMagicTypesThisTurn);
+    nextUsed.add(magicType);
+    result.state = {
+      ...result.state,
+      players: { ...result.state.players, [player.id]: { ...result.state.players[player.id], usedMagicTypesThisTurn: nextUsed } }
+    };
+  }
   if (clause.timing.frequency === 'ONCE_PER_TURN') {
     result.state.triggerUsage = [...(result.state.triggerUsage ?? []), usageKey];
   }
@@ -1325,13 +1556,16 @@ const TRIGGER_EVENT_TYPES: Record<string, TriggerAbility['eventType']> = {
   AVATAR_SUMMONED: 'AVATAR_SUMMONED', AVATAR_DESTROYED: 'AVATAR_DESTROYED',
   EXACT_COST: 'AVATAR_SUMMONED', BEFORE_MAIN_PHASE: 'PHASE_STARTED',
   ATTACK_DECLARED: 'ATTACK_DECLARED', BATTLE_STARTED: 'ATTACK_DECLARED',
+  COMBAT_STARTED: 'ATTACK_DECLARED',
   BATTLE_ENDED: 'BATTLE_ENDED', TURN_ENDED: 'TURN_ENDED', PHASE_STARTED: 'PHASE_STARTED',
   LIFE_REVEALED: 'LIFE_REVEALED', MAGIC_PLAYED: 'MAGIC_PLAYED'
 };
 
-/** True when the trigger engine dispatches the parsed event header (TRIGGER_EVENT_TYPES coverage). */
+/** True when the trigger or reaction engine dispatches the parsed event header. */
 export function isRegisteredTriggerEvent(event: string): boolean {
-  return Object.hasOwn(TRIGGER_EVENT_TYPES, event);
+  return Object.hasOwn(TRIGGER_EVENT_TYPES, event) ||
+    event === 'AVATAR_WOULD_BE_DESTROYED' ||
+    event === 'ABILITY_USED';
 }
 
 /** Maps a fully bound parsed trigger into Phase 2's typed TriggerAbility registration shape. */
@@ -1384,7 +1618,7 @@ export function parseCardText(card: Card): CardTextAdapterResult {
     (!clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.costText &&
       /เปลี่ยน\s*Symbol\s+ของ\s+Avatar\s+ทุกใบ/.test(clause.source))
       ? parseContinuousPowerEffects(clause.source) : []);
-  const taggedMagic = [...source.matchAll(/ความสามารถนี้ถือเป็นการใช้\s+(Normal|Modification|React|Land)\s+Magic/gi)].map(match => MAGIC_TYPES[match[1]]);
+  const taggedMagic = [...source.matchAll(/ความสามารถนี้\s*ถือเป็นการใช้\s+(Normal|Modification|React|Land)\s+Magic/gi)].map(match => MAGIC_TYPES[match[1]]);
   // "โดยถือว่าเป็นการใช้ {react}" (ไต้ฝุ่น BT09-057) is the same React override
   // written with the keyword token instead of the full type name.
   const overrideMagic = [...source.matchAll(/โดยถือว่าเป็นการใช้\s+(?:(Normal|Modification|React|Land)\s+Magic|\{react\})/gi)]
@@ -1400,10 +1634,11 @@ export function parseCardText(card: Card): CardTextAdapterResult {
   }
   const nameRules = parseCardNameRules(card);
   const executableNameRuleCount = nameRules.secondaryNames.length + nameRules.additionalPrimaryNames.length;
-  // "อย่าให้มีครั้งที่ 2" (BT05-058): its # Rule Text (once-per-turn self limit) is
-  // enforced by the reaction engine's quota-exemption registry, so it is executable.
+  // "อย่าให้มีครั้งที่ 2" (BT05-058) and "ตุตันคาเมน ฟาโรห์ทองคำ" (CC02-011):
+  // their # Rule Texts are enforced directly by the reaction engine and Hell summon resolver.
   const recognizedRuleTexts = ruleTexts.filter(text =>
-    /สามารถใช้การ์ด อย่าให้มีครั้งที่ 2 ได้ 1 ใบ ต่อเทิร์น เท่านั้น/.test(text)).length;
+    /สามารถใช้การ์ด อย่าให้มีครั้งที่ 2 ได้ 1 ใบ ต่อเทิร์น เท่านั้น/.test(text) ||
+    /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(text)).length;
   if (ruleTexts.length - recognizedRuleTexts > executableNameRuleCount) reasons.push('inherent # Rule Text is retained as rule metadata but has no complete executable specification');
   if (taggedMagic.length > 1 || overrideMagic.length > 1) reasons.push('multiple or conflicting Magic type declarations');
   if (taggedMagic.length > 0 && overrideMagic.length > 0 && (taggedMagic.length !== 1 || overrideMagic.length !== 1)) reasons.push('cannot disambiguate mixed Magic-use declarations');
@@ -1445,9 +1680,37 @@ export function parseProtectionShields(card: Card): Array<{ attackerPowerLessTha
   return shields;
 }
 
-/** Printed "ไม่สามารถถูกเปลี่ยนการควบคุมได้" continuous immunity. */
+/** Printed "ไม่สามารถถูกเปลี่ยนการควบคุมได้" / "จะไม่ถูกเปลี่ยนการควบคุม" (PRMO-129) continuous immunity. */
 export function hasControlChangeImmunityText(card: Card): boolean {
-  return /ไม่สามารถถูกเปลี่ยนการควบคุมได้/.test(card.mainEffect ?? '');
+  return /ไม่สามารถถูกเปลี่ยนการควบคุมได้|จะไม่ถูกเปลี่ยนการควบคุม/.test(card.mainEffect ?? '');
+}
+
+/** Printed "#Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้" Rule Text (CC02-011). */
+export function cannotBeSummonedFromHell(card: Card): boolean {
+  return /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.mainEffect ?? '');
+}
+
+/** True for BT08-010 / BT11-003: inherits abilities of equipped "ไอ้นัท" cards. */
+export function hasNatInheritAttachedRule(card: Card): boolean {
+  return /ถ้า Avatar ใบนี้\s*สวมใส่ "ไอ้นัท" อยู่ จะได้รับ ความสามารถของการ์ด "ไอ้นัท"/.test(card.mainEffect ?? '');
+}
+
+/** Synthetic activated clause granted to an equipped "ไอ้นัท" by BT11-064 ดาบแห่งแสงอรุณ & นัทคาลิเบอร์. */
+export function buildBt11064NatActivatedClause(): ParsedCardTextClause {
+  const source = 'สั่งใช้ เซ่นไหว้ Avatar ใบนี้ และทิ้ง การ์ดบนมือ 1 ใบ : อัญเชิญ จุติ "เซอร์นัท" 1 ใบ จาก Deck ลง Avatar Zone เรา จากนั้นสับ Deck';
+  return {
+    source,
+    effectText: source,
+    costEffectSeparator: ':',
+    keywords: ['สั่งใช้', 'จุติ'],
+    keywordSpecs: [{ keyword: 'สั่งใช้', kind: 'ACTIVATED' }, { keyword: 'จุติ', kind: 'TRIGGER' }],
+    timing: { mode: 'ACTIVATED' },
+    conditions: [],
+    quotedReferences: [createNameReference('เซอร์นัท', true)],
+    exactNameReferences: [],
+    effects: [{ kind: 'bt11_064_evolve_sir_nat' }],
+    unresolved: []
+  };
 }
 
 /** "ภาคีสะพานเหล็ก" (BT12-005): Symbol → combat keyword granted to the Avatar paid for. */

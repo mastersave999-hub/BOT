@@ -31,6 +31,26 @@ export function calculateEffectiveCost(card: CardInstance): number {
   return modifiers.reduce((cost, modifier) => modifier.costSet ?? cost, card.card.cost ?? 0);
 }
 
+/** Effective Color of a card instance, applying temporary or continuous color overrides (e.g. BT11-019). */
+export function calculateEffectiveColor(avatar: CardInstance): string {
+  const modifiers = [...avatar.layerModifiers]
+    .filter(modifier => modifier.colorMod !== undefined)
+    .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
+  return modifiers.reduce((color, modifier) => modifier.colorMod ?? color, avatar.card.color ?? 'ไร้สี');
+}
+
+/** All effective names of a card instance (primary nameOverride/printed name + continuous additionalNames). */
+export function getEffectiveNames(card: CardInstance): string[] {
+  const primary = card.nameOverride ?? card.card.name;
+  const extras = card.additionalNames ?? [];
+  return [...new Set([primary, ...extras].filter(Boolean))];
+}
+
+/** Returns true when any effective name of the card matches the query (exact or substring). */
+export function cardMatchesName(card: CardInstance, query: string, exact = false): boolean {
+  return getEffectiveNames(card).some(name => exact ? name === query : name.includes(query));
+}
+
 export function calculateNetPower(avatar: CardInstance): number {
   // Layer 0: Base printed Power + basePowerMod
   let currentPower = Math.max(0, (avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));

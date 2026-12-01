@@ -151,6 +151,62 @@ export function resolveModalChoice(
         }
       }
 
+      if (pending.kind === 'CC02_011') {
+        const player = next.players[pending.playerId];
+        if (!player) return null;
+        const freeSlots = Math.max(0, 5 - player.avatarZone.length);
+        if (freeSlots === 0) return next;
+        const allSummonable = next.playerOrder.flatMap(pid =>
+          (next.players[pid]?.hell ?? [])
+            .filter(card => card.card.type === 'Avatar' && !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? ''))
+            .map(card => ({ hellOwnerId: pid, card }))
+        );
+        const chosen: Array<{ hellOwnerId: string; card: (typeof allSummonable)[number]['card'] }> = [];
+        if (chosenOption.index === 1) {
+          let totalCost = 0;
+          for (const entry of allSummonable) {
+            if (chosen.length >= freeSlots) break;
+            if (entry.card.card.isOnlyOne) continue;
+            const c = entry.card.card.cost ?? 0;
+            if (totalCost + c <= 8) {
+              chosen.push(entry);
+              totalCost += c;
+            }
+          }
+        } else if (chosenOption.index === 2 && allSummonable.length > 0) {
+          chosen.push(allSummonable[0]);
+        }
+        if (chosen.length === 0) return null;
+        const players = { ...next.players };
+        for (const { hellOwnerId, card } of chosen) {
+          const hellOwner = players[hellOwnerId];
+          players[hellOwnerId] = {
+            ...hellOwner,
+            hell: hellOwner.hell.filter(item => item.instanceId !== card.instanceId)
+          };
+          players[pending.playerId] = {
+            ...players[pending.playerId],
+            avatarZone: [
+              ...players[pending.playerId].avatarZone,
+              { ...card, controllerId: pending.playerId, isFaceUp: true, isRested: false, attachedInstances: [], layerModifiers: [] }
+            ]
+          };
+          events.push({
+            type: 'AVATAR_SUMMONED',
+            instanceId: card.instanceId,
+            playerId: pending.playerId,
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc02-011-modal:${card.instanceId}`
+          });
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc02_011_tutankhamun_juti',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:${pending.actorId}:cc02-011-modal-${chosenOption.index}`
+        });
+        return { ...next, players };
+      }
+
       return null;
     },
     events,

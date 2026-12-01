@@ -44,7 +44,8 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     (request.gemAtLeast === undefined || (card.card.gem ?? 0) >= request.gemAtLeast) &&
     (request.costAtLeast === undefined || (card.card.cost ?? 0) >= request.costAtLeast) &&
     (request.costAtMost === undefined || (card.card.cost ?? 0) <= request.costAtMost) &&
-    (!request.excludeOnlyOne || !card.card.isOnlyOne)
+    (!request.excludeOnlyOne || !card.card.isOnlyOne) &&
+    (request.effectKind !== 'summon_from_hell' || !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? ''))
   ).map(card => card.instanceId);
   if (candidates.length < request.count) return { ok: false, state, reason: 'Not enough matching cards in Hell' };
   const expectedRevision = (state.stateRevision ?? 0) + 1;

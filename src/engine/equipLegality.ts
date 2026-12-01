@@ -12,7 +12,7 @@ function matchesQuotedWordSequence(cardName: string, name: string): boolean {
 }
 
 type EquipRestriction = {
-  name?: { value: string; quoted: boolean };
+  names?: Array<{ value: string; quoted: boolean }>;
   symbol?: string;
   color?: string;
   textBox?: string;
@@ -27,13 +27,17 @@ function equipRestriction(card: Card): EquipRestriction | null | undefined {
   const textBox = restrictionText.match(/Avatar\s+ที่มี\s*["“]([^"”]+)["”]\s*อยู่ใน\s*Text Box/u)?.[1]?.trim();
   const symbol = restrictionText.match(/(?:\{\s*symbol\s+([^}]+)\}|\bSymbol\s+([\p{L}\p{N}ก-๙_-]+))/iu);
   const color = restrictionText.match(/สี\s*(แดง|ฟ้า|เขียว|ม่วง|ไร้สี)/u)?.[1];
-  const quotedName = textBox ? undefined : restrictionText.match(/["“]([^"”]+)["”]/u)?.[1]?.trim();
+  const quotedNames = textBox
+    ? []
+    : [...restrictionText.matchAll(/["“]([^"”]+)["”]/gu)].map(match => match[1].trim()).filter(Boolean);
   const plainName = restrictionText.replace(/^Avatar\s*/iu, '').replace(/\{\s*symbol\s+[^}]+\}|\bSymbol\s+[\p{L}\p{N}ก-๙_-]+/giu, '')
-    .replace(/สี\s*(?:แดง|ฟ้า|เขียว|ม่วง|ไร้สี)|ที่เป็น|อยู่ใน Text Box/gu, '')
+    .replace(/สี\s*(?:แดง|ฟ้า|เขียว|ม่วง|ไร้สี)|ที่เป็น|อยู่ใน Text Box|หรือ/gu, '')
     .replace(/["“][^"”]+["”]/gu, '').trim();
-  const name = quotedName ?? (plainName && plainName !== 'ที่มี' ? plainName : undefined);
+  const names = quotedNames.length > 0
+    ? quotedNames.map(value => ({ value, quoted: true }))
+    : (plainName && plainName !== 'ที่มี' ? [{ value: plainName, quoted: false }] : undefined);
   return {
-    ...(name ? { name: { value: name, quoted: quotedName !== undefined } } : {}),
+    ...(names ? { names } : {}),
     ...(symbol ? { symbol: (symbol[1] ?? symbol[2]).trim() } : {}),
     ...(color ? { color } : {}), ...(textBox ? { textBox } : {})
   };
@@ -45,9 +49,9 @@ export function checkModificationEquip(modification: Card, target: Card): EquipL
   const restriction = equipRestriction(modification);
   if (restriction === null) return { legal: true, restricted: false };
   if (!restriction) return { legal: false, restricted: true, reason: 'Equip restriction is not fully parseable' };
-  const valid = (!restriction.name || (restriction.name.quoted
-    ? matchesQuotedWordSequence(target.name, restriction.name.value)
-    : target.name.trim() === restriction.name.value)) &&
+  const valid = (!restriction.names?.length || restriction.names.some(name => name.quoted
+    ? matchesQuotedWordSequence(target.name, name.value)
+    : target.name.trim() === name.value)) &&
     (!restriction.symbol || !!target.symbol?.includes(restriction.symbol)) &&
     (!restriction.color || target.color === restriction.color) &&
     (!restriction.textBox || (target.mainEffect ?? '').normalize('NFC').includes(restriction.textBox.normalize('NFC')));

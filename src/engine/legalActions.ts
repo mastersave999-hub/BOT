@@ -26,7 +26,7 @@ export interface LegalAvatarAction {
   label: string;
 }
 
-export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand';
+export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell';
 
 export interface ActivatedAbilityCostSpec {
   kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment';
@@ -448,16 +448,19 @@ export function deriveLegalActivatedAbilities(
 
   for (let abilityIndex = 0; abilityIndex < activatedClauses.length; abilityIndex += 1) {
     const clause = activatedClauses[abilityIndex];
-    const isHandActivation = /^\s*สั่งใช้\s+จากมือ/.test(clause.source);
+    const isHandActivation = /^\s*สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
+    const isHellActivation = /^\s*สั่งใช้\s+จากนรก/.test(clause.source);
     const isMagicZoneActivation = /^\s*สั่งใช้\s+จาก\s*Magic Zone/.test(clause.source);
     if (sourceZone === 'hand' && !isHandActivation) continue;
     if (sourceZone !== 'hand' && isHandActivation) continue;
+    if (sourceZone === 'hell' && !isHellActivation) continue;
+    if (sourceZone !== 'hell' && isHellActivation) continue;
     if (isMagicZoneActivation && sourceZone !== 'magicZone') continue;
 
     const isOncePerTurn = clause.timing.frequency === 'ONCE_PER_TURN';
     const usageKey = `${state.turnNumber}:${playerId}:${sourceCard.instanceId}:card-text:${abilityIndex}`;
     const usedThisTurn = isOncePerTurn && Boolean(state.triggerUsage?.includes(usageKey));
-    const label = isOncePerTurn ? 'เทิร์นละครั้ง สั่งใช้' : isHandActivation ? 'สั่งใช้จากมือ' : isMagicZoneActivation ? 'สั่งใช้จาก Magic Zone' : 'สั่งใช้';
+    const label = isOncePerTurn ? 'เทิร์นละครั้ง สั่งใช้' : isHandActivation ? 'สั่งใช้จากมือ' : isHellActivation ? 'สั่งใช้จากนรก' : isMagicZoneActivation ? 'สั่งใช้จาก Magic Zone' : 'สั่งใช้';
 
     const buildBlocked = (blockedReason: string): LegalActivatedAbility => ({
       abilityIndex,
@@ -494,15 +497,23 @@ export function deriveLegalActivatedAbilities(
       continue;
     }
 
+    const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
+    const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
     const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้/.test(clause.source);
     const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
-    const timingAllowed = explicitlyOpponentTurn
-      ? activePlayerId !== playerId
-      : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
-        : state.currentPhase === 'MAIN' && activePlayerId === playerId;
+    const timingAllowed = explicitlyAnyTurn
+      ? Boolean(state.reactionWindow)
+      : explicitlyLifeAttacked
+        ? Boolean(state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === playerId)
+        : explicitlyOpponentTurn
+          ? activePlayerId !== playerId
+          : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
+            : state.currentPhase === 'MAIN' && activePlayerId === playerId;
     if (!timingAllowed) {
       results.push(buildBlocked(
-        explicitlyOpponentTurn ? 'ใช้ได้เฉพาะเทิร์นฝ่ายตรงข้าม'
+        explicitlyAnyTurn ? 'ใช้ได้เมื่อฝ่ายตรงข้ามใช้ความสามารถการ์ด (Reaction Window)'
+          : explicitlyLifeAttacked ? 'ใช้ได้เมื่อถูกโจมตี LIFE Card Zone ขณะอยู่ในสถานะสาหัส'
+          : explicitlyOpponentTurn ? 'ใช้ได้เฉพาะเทิร์นฝ่ายตรงข้าม'
           : explicitlyBattle ? 'ใช้ได้เฉพาะช่วง Battle Phase ของเรา'
           : activePlayerId !== playerId ? 'ไม่ใช่เทิร์นของคุณ'
           : `ใช้ได้เฉพาะ Main Phase (ตอนนี้ ${PHASE_LABELS_TH[state.currentPhase]})`

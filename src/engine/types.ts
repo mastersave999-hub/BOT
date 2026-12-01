@@ -60,6 +60,14 @@ export interface ContinuousPowerEffect {
   requiresAllyNamed?: string;
   /** ต่อเนื่อง "เพิ่มขึ้นตามจำนวน Avatar \"X\" ในสนามฝ่ายเรา ใบละ N" (รวม Avatar ใน Magic Zone). */
   perFieldNamedCountPower?: { name: string; amount: number };
+  /** ต่อเนื่อง "POWER +N ตามจำนวนการ์ดที่สวมใส่อยู่" (BT11-003). */
+  perAttachedCountPower?: number;
+  /** Excludes the aura source itself ("ใบอื่นทุกใบ", e.g. BT11-064 on เซอร์นัท). */
+  excludeSelf?: boolean;
+  /** Exact name whitelist (e.g. เลอติ๊ก / เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา for BT08-010). */
+  targetExactNames?: string[];
+  /** ต่อเนื่อง "จะถือว่ามีชื่อว่า X ด้วย": additional effective names while active on field (BT11-033). */
+  additionalNames?: string[];
 }
 
 export interface PreventionShield {
@@ -129,7 +137,11 @@ export interface CardInstance {
   destroyAtEndPhase?: { playerId: string; turnNumber: number };
   /** Temporary field identity overrides ("ข้ารับใช้ของ มนุษย์ดาว R18"); cleared upon leaving the field. */
   nameOverride?: string;
+  /** Recomputed continuous additional names while active on field ("ถือว่ามีชื่อว่า ... ด้วย", BT11-033). */
+  additionalNames?: string[];
   symbolOverride?: string;
+  /** Tracks the source card name that summoned this Avatar ("ถ้า Avatar ใบนี้ถูก อัญเชิญมาด้วยความสามารถของ ...", BT09-026). */
+  summonedByCardName?: string;
   /** Permanent field base-POWER bonus ("กัล มนุษย์ดาว R18"); cleared upon leaving the field. */
   basePowerMod?: number;
   /** Turn through which this field Avatar's abilities are blanked ("เชาว์ปัญญาลิง" / "ตัดเน็ต"). */
@@ -143,6 +155,8 @@ export interface CardInstance {
     symbolMod?: string;
     /** "นับเป็น Avatar {symbol X} ด้วย": additional Symbol appended after overrides. */
     symbolAdd?: string;
+    /** Temporary or continuous Color override (e.g. BT11-019 "ถูกเปลี่ยนเป็น Avatar สีม่วง จนจบการต่อสู้นั้น"). */
+    colorMod?: string;
     sourceCardId: string;
     /** Layer 4 combat status moves to this layer when the attack/combat ends (Rule Book 3.2 p.16). */
     transferToLayer?: 1 | 2;
@@ -447,7 +461,7 @@ export interface ModalChoiceOption {
 }
 
 export interface PendingModalChoice {
-  kind: 'KD01_015';
+  kind: 'KD01_015' | 'CC02_011';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;

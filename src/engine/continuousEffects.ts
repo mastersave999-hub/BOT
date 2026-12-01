@@ -1,6 +1,13 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
-import { calculateEffectiveSymbol } from './layers';
-import { hasControlChangeImmunityText, parseCardText, parseProtectionShields, toTriggerAbility } from './cardTextAdapter';
+import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import {
+  buildBt11064NatActivatedClause,
+  hasControlChangeImmunityText,
+  hasNatInheritAttachedRule,
+  parseCardText,
+  parseProtectionShields,
+  toTriggerAbility
+} from './cardTextAdapter';
 import { appendGameEvents, type GameEvent } from './gameEvents';
 import { checkModificationEquip } from './equipLegality';
 
@@ -46,6 +53,7 @@ function isApplicableAiContinuousEffect(source: CardInstance, effect: Continuous
 function isEffectTarget(state: GameState, source: CardInstance, effect: ContinuousPowerEffect, target: CardInstance): boolean {
   if (effect.targetCardType && target.card.type !== effect.targetCardType) return false;
   if (effect.targetSelf && target.instanceId !== source.instanceId) return false;
+  if (effect.excludeSelf && target.instanceId === source.instanceId) return false;
   const relation = effect.targetController ?? 'SOURCE_CONTROLLER';
   if (relation === 'SOURCE_CONTROLLER' && target.controllerId !== source.controllerId) return false;
   if (relation === 'OPPONENT' && target.controllerId === source.controllerId) return false;
@@ -55,12 +63,13 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
   // Symbol); filtering on it would make the aura self-defeating.
   if (!effect.symbolAdd && !effect.perSymbolCountPower &&
     targetSymbols.length > 0 && !targetSymbols.some(symbol => calculateEffectiveSymbol(target)?.includes(symbol))) return false;
-  if (effect.targetNameIncludes && !(target.nameOverride ?? target.card.name).includes(effect.targetNameIncludes)) return false;
+  if (effect.targetNameIncludes && !cardMatchesName(target, effect.targetNameIncludes, false)) return false;
+  if (effect.targetExactNames?.length && !effect.targetExactNames.some(name => cardMatchesName(target, name, true))) return false;
   // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี "X"": the aura lives only while that named
   // ally is on the source controller's Avatar Zone (คุณเก่งพลังช้าง / ทนายกิ๊บ / ทนายเตะปาก).
   if (effect.requiresAllyNamed) {
     const allyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
-      state.players[playerId]?.avatarZone.some(ally => (ally.nameOverride ?? ally.card.name).includes(effect.requiresAllyNamed!)));
+      state.players[playerId]?.avatarZone.some(ally => cardMatchesName(ally, effect.requiresAllyNamed!, false)));
     if (!allyPresent) return false;
   }
   return true;
@@ -107,8 +116,11 @@ function dynamicPowerMod(
     const fieldAvatars = controller
       ? [...controller.avatarZone, ...controller.magicZone.filter(card => card.card.type === 'Avatar')]
       : [];
-    const count = fieldAvatars.filter(avatar => (avatar.nameOverride ?? avatar.card.name).includes(targetName)).length;
+    const count = fieldAvatars.filter(avatar => cardMatchesName(avatar, targetName, false)).length;
     return effect.perFieldNamedCountPower.amount * count;
+  }
+  if (effect.perAttachedCountPower !== undefined) {
+    return effect.perAttachedCountPower * source.attachedInstances.length;
   }
   return effect.powerMod;
 }
@@ -123,6 +135,9 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   const result: Array<{ layer: 1 | 2; powerMod: number; sourceCardId: string }> = [];
   for (const attached of target.attachedInstances) {
     const text = attached.card.mainEffect ?? '';
+    // Skip conditional-grant Modifications (e.g. BT11-064 ดาบแห่งแสงอรุณ & นัทคาลิเบอร์)
+    // whose POWER text belongs to a granted Layer 2 aura for OTHER Avatars, not Layer 1 on host.
+    if (/หาก Avatar ที่สวมใส่ คือ/.test(text)) continue;
     let powerMod = cardPowerMod(attached);
     const conditionalPower = text.match(/ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้คือ\s*["“]([^"”]+)["”][\s\S]{0,60}?POWER\s*([+-])\s*(\d+)\s*แทน/u);
     if (conditionalPower && target.card.name.includes(conditionalPower[1])) {
@@ -276,12 +291,15 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   const legallyEquippedState = enforceModificationEquipLegality(state);
   const activeCards = activeFieldCards(legallyEquippedState);
   const activeSourceIds = new Set(activeCards.filter(card => !isCardAbilitiesBlanked(card, legallyEquippedState.turnNumber)).map(card => card.instanceId));
+  const avatarZoneIds = new Set(legallyEquippedState.playerOrder.flatMap(pid =>
+    (legallyEquippedState.players[pid]?.avatarZone ?? []).map(c => c.instanceId)));
   const cleanShields = (card: CardInstance): CardInstance => {
     const { registeredActivatedAbilities: _oldActivated, registeredContinuousAbilities: _oldContinuous,
-      cardTextContinuousEffects: _oldTextEffects, ...base } = card;
+      cardTextContinuousEffects: _oldTextEffects, additionalNames: _oldAdditionalNames, ...base } = card;
     const blanked = isCardAbilitiesBlanked(card, legallyEquippedState.turnNumber);
     const active = activeSourceIds.has(card.instanceId) &&
       (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
+    const onAvatarZone = avatarZoneIds.has(card.instanceId);
     const parsed = active && !blanked ? parseCardText(card.card) : undefined;
     // Printed continuous protections ("สว นาโนแมชชีน") register typed DESTRUCTION
     // shields scoped to their printed condition while the source stays on the field.
@@ -291,31 +309,105 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       kind: 'DESTRUCTION' as const,
       ...(Object.keys(condition).length ? { condition } : {})
     }));
-    const controlImmune = active && !blanked && parsed?.status === 'PARSED_READY' ? hasControlChangeImmunityText(card.card) : false;
+    const attachedControlImmune = onAvatarZone && card.attachedInstances.some(attached =>
+      attached.card.type === 'Magic' && attached.card.subtype === 'Modification' && hasControlChangeImmunityText(attached.card));
+    const controlImmune = Boolean(card.duoWithInstanceId) || attachedControlImmune ||
+      (active && !blanked && parsed?.status === 'PARSED_READY' ? hasControlChangeImmunityText(card.card) : false);
     const filteredShields = blanked
       ? []
       : card.preventionShields?.filter(shield => !shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId));
+
+    // Additional continuous names while on Avatar Zone (BT11-033 เลอร์ติ๊ก สหายอัศวินตลิ่งชัน).
+    const additionalNames = onAvatarZone && !blanked && parsed?.status === 'PARSED_READY'
+      ? [...new Set(parsed.continuousEffects.flatMap(effect => effect.additionalNames ?? []))]
+      : [];
+
+    // Collect activated abilities, continuous effects, and triggers from self + attached Modifications/Cards.
+    const activatedAbilities = parsed?.status === 'PARSED_READY' && !blanked
+      ? [...parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED')]
+      : [];
+    const continuousEffectsList = parsed?.status === 'PARSED_READY' && !blanked
+      ? [...parsed.continuousEffects]
+      : [];
+    const attachedBattleTriggers: NonNullable<CardInstance['triggerAbilities']> = [];
+    const inheritedTriggers: NonNullable<CardInstance['triggerAbilities']> = [];
+
+    if (onAvatarZone && !blanked) {
+      for (const attached of card.attachedInstances) {
+        // BT11-064 ดาบแห่งแสงอรุณ & นัทคาลิเบอร์: conditional grants based on host name.
+        if (attached.card.printId === 'BT11-064' || attached.card.name === 'ดาบแห่งแสงอรุณ & นัทคาลิเบอร์') {
+          if (cardMatchesName(card, 'ไอ้นัท')) {
+            activatedAbilities.push(buildBt11064NatActivatedClause());
+          }
+          if (cardMatchesName(card, 'เซอร์นัท')) {
+            continuousEffectsList.push({
+              layer: 2,
+              powerMod: 1,
+              targetCardType: 'Avatar',
+              targetController: 'SOURCE_CONTROLLER',
+              targetNameIncludes: 'อัศวินตลิ่งชัน',
+              excludeSelf: true
+            });
+          }
+        }
+        // BT11-019 มีมมิ นักเรียนดีเด่น: when host battles, opposing battling Avatar becomes Purple until end of battle.
+        const attachedParsed = parseCardText(attached.card);
+        if (attachedParsed.status === 'PARSED_READY') {
+          attachedParsed.clauses.forEach((clause, idx) => {
+            if (clause.effects.some(effect => effect.kind === 'change_battle_opponent_color')) {
+              const trigger = toTriggerAbility(clause, `${card.instanceId}:attached-trigger:${attached.instanceId}:${idx}`, card.controllerId,
+                { state: legallyEquippedState, sourceInstanceId: card.instanceId });
+              if (trigger) attachedBattleTriggers.push(trigger);
+            }
+          });
+        }
+        // BT08-010 / BT11-003: inherit abilities of equipped "ไอ้นัท" cards.
+        if (hasNatInheritAttachedRule(card.card) && cardMatchesName(attached, 'ไอ้นัท') && attachedParsed.status === 'PARSED_READY') {
+          for (const clause of attachedParsed.clauses) {
+            if (clause.timing.mode === 'ACTIVATED') {
+              activatedAbilities.push(clause);
+            }
+          }
+          attachedParsed.clauses.forEach((clause, idx) => {
+            if (clause.timing.event && clause.timing.event !== 'AVATAR_SUMMONED') {
+              const trigger = toTriggerAbility(clause, `${card.instanceId}:inherited-trigger:${attached.instanceId}:${idx}`, card.controllerId,
+                { state: legallyEquippedState, sourceInstanceId: card.instanceId });
+              if (trigger) inheritedTriggers.push(trigger);
+            }
+          });
+        }
+      }
+    }
+
+    const ownDerivedTriggers = parsed?.status === 'PARSED_READY' && !blanked
+      ? parsed.clauses
+          .map((clause, index) => toTriggerAbility(clause, `${card.instanceId}:trigger:${index}`, card.controllerId,
+            { state: legallyEquippedState, sourceInstanceId: card.instanceId }))
+          .filter((ability): ability is NonNullable<typeof ability> => ability !== null)
+      : [];
+    // Preserve explicitly-registered non-derived triggers; rebuild derived/attached/inherited triggers fresh.
+    const explicitTriggers = (card.triggerAbilities ?? []).filter(trigger =>
+      !trigger.id.includes(':trigger:') && !trigger.id.includes(':attached-trigger:') && !trigger.id.includes(':inherited-trigger:'));
+    // Attached battle triggers (e.g. BT11-019 turning opponent Purple) go BEFORE own battle triggers (e.g. BT08-010 +3 vs Purple).
+    const combinedTriggers = blanked
+      ? []
+      : [...explicitTriggers, ...attachedBattleTriggers, ...ownDerivedTriggers, ...inheritedTriggers];
+
     return {
       ...base,
+      ...(additionalNames.length ? { additionalNames } : {}),
       ...(shieldInstances.length || (filteredShields && filteredShields.length)
         ? { preventionShields: [...(filteredShields ?? []), ...shieldInstances] }
         : { preventionShields: undefined }),
       ...(controlImmune ? { controlChangeImmune: true } : { controlChangeImmune: undefined }),
       ...(parsed?.status === 'PARSED_READY' && !blanked ? {
-        registeredActivatedAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED'),
+        registeredActivatedAbilities: activatedAbilities,
         registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),
-        cardTextContinuousEffects: parsed.continuousEffects,
-        // Event clauses ("จุติ : …", "คำสั่งเสีย : …") register as typed triggers
-        // so dispatchTriggersForEvent can queue them into the Reaction Window.
-        // Explicitly-registered triggerAbilities on the instance are preserved:
-        // the parsed registration only fills instances that carry none.
-        ...(card.triggerAbilities ? {} : {
-          triggerAbilities: parsed.clauses
-            .map((clause, index) => toTriggerAbility(clause, `${card.instanceId}:trigger:${index}`, card.controllerId,
-              { state: legallyEquippedState, sourceInstanceId: card.instanceId }))
-            .filter((ability): ability is NonNullable<typeof ability> => ability !== null)
-        })
-      } : {}),
+        cardTextContinuousEffects: continuousEffectsList,
+        ...(combinedTriggers.length ? { triggerAbilities: combinedTriggers } : { triggerAbilities: undefined })
+      } : {
+        ...(explicitTriggers.length && !blanked ? { triggerAbilities: explicitTriggers } : {})
+      }),
       attachedInstances: card.attachedInstances.map(cleanShields)
     };
   };
