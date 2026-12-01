@@ -339,14 +339,11 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
   // Face-down cards fan like a deck pile (only an edge strip shows); a revealed
   // card pops out of the fan so its art stays fully readable.
   const overlapped = index > 0 && !card.isFaceUp;
-  // Sideways fans previously sized their overlap with dvh clamps, which ignored
-  // the fixed-width LIFE box and let tiles spill past the zone border on tall
-  // phones. Derive the overlap from the tile count instead so n tiles always
-  // fit the ~58px of usable fan width. Tiles keep the real card aspect ratio
-  // (59:82) so the card-back art never stretches or squishes in either fan.
-  const ROW_TILE_W_PX = 30; // aspect-[59/82] at the clamped fan height (~42px)
+  // Derive horizontal overlap from tile count so n tiles stay inside the widened
+  // LIFE box while keeping the true card aspect ratio (59:82).
+  const ROW_TILE_W_PX = 38;
   const rowOverlapPx = count && count > 1
-    ? Math.min(24, Math.max(7, (count * ROW_TILE_W_PX - 58) / (count - 1)))
+    ? Math.min(24, Math.max(6, (count * ROW_TILE_W_PX - 86) / (count - 1)))
     : 0;
   return (
     <button
@@ -358,38 +355,42 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
         onInspect();
       }}
       style={orientation === 'row' && overlapped ? { marginLeft: -rowOverlapPx } : undefined}
-      className={`bot-life-tile relative shrink-0 cursor-pointer [perspective:700px] transition-all duration-500 rounded border text-[8px] font-bold ${
+      className={`bot-life-tile relative shrink-0 cursor-pointer [perspective:700px] transition-all duration-500 rounded-md border text-[9px] font-bold ${
         orientation === 'col'
           ? // Vertical LIFE column: 5 distinct rows, zero overlap — every tile
             // keeps its full face visible (flex-1 splits the column height evenly
             // and the 59:82 aspect ratio derives the width from that height).
             'mx-auto min-h-0 w-auto flex-1 aspect-[59/82] max-w-full'
-          : 'aspect-[59/82] h-[clamp(2.25rem,7dvh,3rem)] w-auto'
-      } ${card.isFaceUp ? 'z-10 border-emerald-400 shadow-lg shadow-emerald-900/40' : 'border-slate-700'}`}
+          : 'aspect-[59/82] h-[clamp(3rem,8.5dvh,4rem)] w-auto'
+      } ${
+        card.isFaceUp
+          ? 'z-10 border-emerald-400 ring-1 ring-emerald-300/70 shadow-lg shadow-emerald-900/50'
+          : 'border-amber-500/50 shadow-md shadow-black/50'
+      }`}
     >
-      <span className={`absolute inset-0 overflow-hidden rounded ${card.isFaceUp ? 'life-card-flip' : ''}`}>
+      <span className={`absolute inset-0 overflow-hidden rounded-[5px] ${card.isFaceUp ? 'life-card-flip' : ''}`}>
         <span
           aria-hidden="true"
           className={`absolute inset-0 transition-opacity duration-150 ${card.isFaceUp ? 'opacity-0' : 'opacity-100'}`}
         >
           <CardBack className="absolute inset-0" />
-          {/* Tiny corner pill only: a full-width strip used to stamp "#1" across
-              the BATTLE logo of the card-back artwork. */}
-          <span className="absolute bottom-0 right-0 rounded-tl bg-black/80 px-0.5 text-[6px] font-bold leading-[1.1] text-amber-300/90">
+          <span className="absolute bottom-0 right-0 rounded-tl bg-slate-950/90 px-1 py-px text-[8px] font-black leading-none text-amber-300">
             {index + 1}
           </span>
         </span>
-        <span className={`absolute inset-0 overflow-hidden rounded transition-opacity duration-300 ${card.isFaceUp ? 'opacity-100' : 'opacity-0'}`}>
+        <span className={`absolute inset-0 overflow-hidden rounded-[5px] transition-opacity duration-300 ${card.isFaceUp ? 'opacity-100' : 'opacity-0'}`}>
           <img
             src={card.card.imageUrl}
             alt=""
             crossOrigin="anonymous"
             referrerPolicy="no-referrer"
             loading="lazy"
-            className="h-full w-full rounded object-cover"
+            className="h-full w-full rounded-[5px] object-cover"
             onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
           />
-          <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-0.5 py-0.5 text-center text-[7px] text-white">{card.card.name}</span>
+          <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-center text-[8px] sm:text-[9px] font-bold text-emerald-100">
+            {card.card.name}
+          </span>
         </span>
       </span>
     </button>
@@ -418,14 +419,14 @@ const MagicChip: React.FC<{
           ? `โจมตี Construct ${label}${netPower !== undefined ? ` (POWER ${netPower})` : ''}`
           : `${label}${tone === 'construct' && netPower !== undefined ? ` (POWER ${netPower})` : ''}${hasReadyAbility ? ' (สั่งใช้ความสามารถได้)' : ''}`
       }
-      className={`relative flex shrink-0 items-center gap-1.5 rounded-lg border pl-0.5 pr-2 transition ${small ? 'py-0.5' : 'py-0.5'} ${
+      className={`relative flex shrink-0 items-center gap-2 rounded-lg border pl-1 pr-2.5 transition ${small ? 'py-0.5' : 'py-1'} ${
         isAttackTarget
           ? 'animate-pulse cursor-pointer border-red-400 bg-red-950/85 ring-2 ring-red-500/70 shadow-[0_0_12px_rgba(239,68,68,0.45)] hover:border-red-300 hover:bg-red-900/80'
           : hasReadyAbility
-            ? 'cursor-pointer border-amber-400 bg-amber-950/75 ring-1 ring-amber-400/70 shadow-[0_0_10px_rgba(251,191,36,0.35)] hover:border-amber-300'
+            ? 'cursor-pointer border-amber-400 bg-amber-950/80 ring-1 ring-amber-400/75 shadow-[0_0_12px_rgba(251,191,36,0.38)] hover:border-amber-300'
             : tone === 'construct'
-              ? 'border-emerald-500/40 bg-emerald-950/80 hover:border-emerald-300'
-              : 'border-indigo-500/40 bg-indigo-950/80 hover:border-indigo-300'
+              ? 'border-emerald-400/60 bg-emerald-950/85 shadow-[0_0_10px_rgba(16,185,129,0.2)] hover:border-emerald-300'
+              : 'border-violet-400/70 bg-violet-950/90 shadow-[0_0_12px_rgba(139,92,246,0.28)] hover:border-violet-300'
       }`}
     >
       <img
@@ -434,23 +435,23 @@ const MagicChip: React.FC<{
         crossOrigin="anonymous"
         referrerPolicy="no-referrer"
         loading="lazy"
-        className={`shrink-0 rounded object-cover ${small ? 'h-7 w-5' : 'h-8 w-6'}`}
+        className={`shrink-0 rounded border border-white/15 object-cover shadow ${small ? 'h-9 w-7' : 'h-12 w-9'}`}
         onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
       />
       <span className="flex min-w-0 flex-col items-start leading-tight">
-        <span className={`max-w-[7rem] truncate font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${
-          isAttackTarget ? 'text-red-100' : hasReadyAbility ? 'text-amber-100' : tone === 'construct' ? 'text-emerald-100' : 'text-indigo-100'
+        <span className={`truncate font-bold ${small ? 'max-w-[8rem] text-[10px]' : 'max-w-[9.5rem] sm:max-w-[11rem] text-[11px] sm:text-xs'} ${
+          isAttackTarget ? 'text-red-100' : hasReadyAbility ? 'text-amber-100' : tone === 'construct' ? 'text-emerald-100' : 'text-violet-100'
         }`}>
           {label}
         </span>
-        <span className={`text-[8px] font-medium ${
-          isAttackTarget ? 'text-red-200' : hasReadyAbility ? 'text-amber-300' : tone === 'construct' ? 'text-emerald-300/80' : 'text-indigo-300/80'
+        <span className={`font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${
+          isAttackTarget ? 'text-red-200' : hasReadyAbility ? 'text-amber-300' : tone === 'construct' ? 'text-emerald-300' : 'text-violet-300'
         }`}>
-          {hasReadyAbility ? '⚡ สั่งใช้ได้' : tone === 'construct' && netPower !== undefined ? `PWR ${netPower}` : card.subtype}
+          {hasReadyAbility ? 'สั่งใช้ได้' : tone === 'construct' && netPower !== undefined ? `PWR ${netPower}` : (card.subtype || 'Magic')}
         </span>
       </span>
       {isAttackTarget && (
-        <span className="ml-0.5 rounded bg-red-600 px-1 py-px text-[7px] font-black text-white shadow">
+        <span className="ml-0.5 rounded bg-red-600 px-1.5 py-0.5 text-[8px] font-black text-white shadow">
           {targetLabel}
         </span>
       )}
@@ -4200,9 +4201,6 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   </div>
                 ))
               )}
-              {boardPlayer.magicZone.map(m => (
-                <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} small onClick={() => setInspectedCard(m)} />
-              ))}
               {boardPlayer.constructZone.map(c => {
                 const isConstructTarget = canTargetOpponentConstruct(boardPlayerId, c.instanceId);
                 const constructPower = calculateNetPower(c);
@@ -4235,18 +4233,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {/* LIFE horizontal fan */}
             <div
               onClick={() => handleAttackLifeZone(boardPlayerId)}
-              className={`flex w-[4.5rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border-2 bg-slate-950/90 p-0.5 transition ${
+              className={`flex w-[6.25rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 bg-slate-950/90 p-1 transition ${
                 canAttackOpponentLife(boardPlayerId)
-                  ? 'animate-pulse border-red-500 bg-red-950/40 ring-2 ring-red-500/50 hover:bg-red-900/50'
-                  : 'border-slate-800 hover:border-red-500/50'
+                  ? 'animate-pulse border-red-500 bg-red-950/45 ring-2 ring-red-500/60 hover:bg-red-900/55'
+                  : 'border-red-500/45 hover:border-red-400'
               }`}
               title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
             >
-              <span className="flex items-center gap-0.5 text-[8px] font-black tracking-wider text-red-300">
-                <Shield className="h-2.5 w-2.5" /> LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}
+              <span className="flex items-center gap-1 rounded-full bg-red-950/80 px-1.5 py-0.5 text-[10px] font-black tracking-wider text-red-200 border border-red-500/40">
+                <Shield className="h-3 w-3 text-red-400" aria-hidden="true" />
+                <span>LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}/{boardPlayer.lifeDeck.length}</span>
               </span>
               {canAttackOpponentLife(boardPlayerId) && (
-                <span className="rounded bg-red-600 px-1 py-px text-[7px] font-black text-white shadow">
+                <span className="rounded bg-red-600 px-1.5 py-0.5 text-[8px] font-black text-white shadow">
                   ตี LIFE!
                 </span>
               )}
@@ -4265,6 +4264,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </div>
             </div>
           </div>
+          {boardPlayer.magicZone.length > 0 && (
+            <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-lg border border-violet-400/55 bg-violet-950/40 px-2 py-1">
+              <span className="flex shrink-0 items-center gap-1 text-[10px] font-black tracking-wider text-violet-200">
+                <Sparkles className="h-3 w-3 text-violet-300" aria-hidden="true" />
+                MAGIC ({boardPlayer.magicZone.length})
+              </span>
+              {boardPlayer.magicZone.map(m => (
+                <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} small onClick={() => setInspectedCard(m)} />
+              ))}
+            </div>
+          )}
         </section>
       );
     }
@@ -4338,22 +4348,33 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           <div className="col-span-8 flex flex-col gap-1.5">
             {/* Opponent Magic Zone — face-up Magic is public info (Rule Book 3.2), so the chips render inline;
                 tap the header to inspect the full zone modal */}
-            <div className="bot-zone flex min-h-[26px] flex-col justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] transition hover:border-violet-400">
+            <div className={`flex min-h-[38px] sm:min-h-[48px] flex-col justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs transition ${
+              boardPlayer.magicZone.length > 0
+                ? 'border-violet-400/65 bg-violet-950/40 shadow-[0_0_14px_rgba(139,92,246,0.2)]'
+                : 'border-violet-500/30 bg-slate-950/75 hover:border-violet-400/60'
+            }`}>
               <button
                 type="button"
                 onClick={() => setShowMagicModalPlayerId(boardPlayerId)}
                 aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
                 className="flex cursor-pointer items-center justify-between"
               >
-                <span className="font-black tracking-wider text-violet-300">MAGIC</span>
-                <span className="font-mono text-[10px] text-slate-200">{boardPlayer.magicZone.length}</span>
+                <span className="flex items-center gap-1 font-black tracking-wider text-violet-200 text-[11px] sm:text-xs">
+                  <Sparkles className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                  MAGIC
+                </span>
+                <span className="rounded-full border border-violet-400/40 bg-violet-950/80 px-2 py-0.5 font-mono text-[10px] font-bold text-violet-200">
+                  {boardPlayer.magicZone.length} ใบ
+                </span>
               </button>
-              {boardPlayer.magicZone.length > 0 && (
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {boardPlayer.magicZone.length > 0 ? (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                   {boardPlayer.magicZone.map(m => (
-                    <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} small onClick={() => setInspectedCard(m)} />
+                    <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} onClick={() => setInspectedCard(m)} />
                   ))}
                 </div>
+              ) : (
+                <span className="text-[10px] text-slate-500">ยังไม่มี Magic บนสนาม</span>
               )}
             </div>
 
@@ -4443,22 +4464,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           {/* Right Col: Opponent Life Zone (2 cols) */}
           <div
             onClick={() => handleAttackLifeZone(boardPlayerId)}
-            className={`col-span-2 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 bg-slate-950/90 p-1.5 transition ${
+            className={`col-span-2 flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 bg-slate-950/90 p-1.5 transition ${
               canAttackOpponentLife(boardPlayerId)
-                ? 'animate-pulse border-red-500 bg-red-950/40 ring-2 ring-red-500/50 hover:bg-red-900/50'
-                : 'border-slate-800 hover:border-red-500/50'
+                ? 'animate-pulse border-red-500 bg-red-950/45 ring-2 ring-red-500/60 hover:bg-red-900/55'
+                : 'border-red-500/45 hover:border-red-400'
             }`}
             title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
           >
-            <span className="mb-1 flex items-center gap-0.5 text-[10px] font-black tracking-wider text-red-300">
-              <Shield className="h-3 w-3" /> LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}
+            <span className="flex items-center gap-1 rounded-full border border-red-500/45 bg-red-950/80 px-2 py-0.5 text-xs font-black tracking-wider text-red-200">
+              <Shield className="h-3.5 w-3.5 text-red-400" aria-hidden="true" />
+              <span>LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}/{boardPlayer.lifeDeck.length}</span>
             </span>
             {canAttackOpponentLife(boardPlayerId) && (
-              <span className="mb-1 rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-black text-white shadow">
+              <span className="rounded bg-red-600 px-2 py-0.5 text-[10px] font-black text-white shadow">
                 ตี LIFE!
               </span>
             )}
-            <div className="flex w-full items-center justify-center overflow-hidden">
+            <div className="flex w-full items-center justify-center overflow-hidden py-0.5">
               {boardPlayer.lifeDeck.map((lifeCard, idx) => (
                 <LifeCardTile
                   key={lifeCard.instanceId || idx}
@@ -4904,10 +4926,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           <div className="flex flex-1 flex-col rounded-2xl border border-amber-500/25 bg-slate-950/70 p-1 sm:p-2 shadow-[inset_0_1px_0_rgba(251,191,36,0.07),0_4px_14px_rgba(0,0,0,0.5)]">
             <div className="grid flex-1 grid-cols-12 grid-rows-[minmax(0,1fr)] gap-1 sm:gap-2 items-stretch">
               {/* LEFT COLUMN: LIFE ZONE (Full Height spanning Avatar + Magic rows) */}
-              <div className={`bot-zone-crimson ${isCompactViewport ? 'col-span-3' : 'col-span-2'} rounded-xl p-1 flex flex-col items-center justify-between`}>
-                <div className="text-center">
-                  <span className="text-xs sm:text-sm font-black tracking-wider text-red-300 block">LIFE</span>
-                  <span className="font-mono text-[10px] font-bold text-red-200">{me.lifeDeck.filter(c => !c.isFaceUp).length}</span>
+              <div className={`bot-zone-crimson ${isCompactViewport ? 'col-span-3' : 'col-span-2'} rounded-xl p-1.5 flex flex-col items-center justify-between gap-1`}>
+                <div className="flex items-center justify-center gap-1 rounded-full border border-red-500/45 bg-red-950/85 px-2 py-0.5">
+                  <Shield className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
+                  <span className="text-[11px] sm:text-xs font-black tracking-wider text-red-200 whitespace-nowrap">
+                    LIFE {me.lifeDeck.filter(c => !c.isFaceUp).length}/{me.lifeDeck.length}
+                  </span>
                 </div>
 
                 {/* Vertical LIFE column: 5 distinct rows with a gap and zero
@@ -4927,7 +4951,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 </div>
 
                 {me.isCritical && (
-                  <span className="bg-red-600 text-white text-[9px] font-bold px-1.5 py-0.5 rounded animate-pulse">
+                  <span className="bg-red-600 text-white text-[10px] font-bold px-2 py-0.5 rounded animate-pulse">
                     สาหัส!
                   </span>
                 )}
@@ -5032,14 +5056,25 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 </div>
 
                 {/* MAGIC ZONE */}
-                <div className="bot-zone min-h-[3.25rem] sm:min-h-[72px] flex-1 rounded-xl p-1.5 sm:p-2 flex flex-col justify-between">
+                <div className={`min-h-[3.75rem] sm:min-h-[84px] flex-1 rounded-xl border p-1.5 sm:p-2 flex flex-col justify-between transition ${
+                  me.magicZone.length > 0
+                    ? 'border-violet-400/65 bg-violet-950/35 shadow-[0_0_16px_rgba(139,92,246,0.2)]'
+                    : 'border-violet-500/35 bg-slate-950/75'
+                }`}>
                   <div className="flex items-center justify-between text-[10px]">
-                    <span className="font-black tracking-wider text-amber-300 text-xs">MAGIC</span>
-                    <span className="font-mono text-[10px] text-slate-200">{me.magicZone.length}</span>
+                    <span className="flex items-center gap-1 font-black tracking-wider text-violet-200 text-xs">
+                      <Sparkles className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                      MAGIC
+                    </span>
+                    <span className="rounded-full border border-violet-400/40 bg-violet-950/80 px-2 py-0.5 font-mono text-[10px] font-bold text-violet-200">
+                      {me.magicZone.length} ใบ
+                    </span>
                   </div>
 
                   <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
-                    {me.magicZone.length === 0 ? null : (
+                    {me.magicZone.length === 0 ? (
+                      <span className="text-[10px] text-slate-500">ยังไม่มี Magic บนสนาม</span>
+                    ) : (
                       me.magicZone.map(m => {
                         const readyMagicAbility = deriveLegalActivatedAbilities(gameState, meId, m, 'magicZone').find(a => a.canActivate);
                         return (
@@ -5439,9 +5474,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     key={handCard.instanceId}
                     className={`bot-hand-card relative shrink-0 ${isSelected ? 'is-selected' : ''} ${isMulliganPicked || isReactionPlayable ? 'rounded-lg ring-2 ring-amber-400' : ''}`}
                     style={{
-                      ['--fan-rot' as string]: `${(offset * 2.2).toFixed(2)}deg`,
+                      ['--fan-rot' as string]: `${(offset * 2.0).toFixed(2)}deg`,
                       ['--fan-y' as string]: `${(Math.abs(offset) * 2).toFixed(1)}px`,
-                      marginLeft: handIndex === 0 ? undefined : '-0.85rem',
+                      marginLeft: handIndex === 0 ? undefined : '-0.55rem',
                       zIndex: handIndex
                     }}
                   >
@@ -5453,7 +5488,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     )}
                     <CardView
                       cardInstance={handCard}
-                      size={isCompactViewport ? 'xs' : 'sm'}
+                      size="hand"
                       isSelected={isSelected}
                       onClick={() => {
                         if (isMulliganPending) {
