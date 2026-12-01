@@ -132,7 +132,6 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
               max={100}
               step={1}
               value={volumePct}
-              onInput={handleVolumeChange}
               onChange={handleVolumeChange}
               aria-label="ความดังเพลงล็อบบี้"
               aria-valuetext={muted ? `ปิดอยู่ (ตั้งไว้ ${volumePct}%)` : `${volumePct}%`}
