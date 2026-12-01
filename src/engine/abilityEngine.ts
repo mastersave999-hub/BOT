@@ -4,7 +4,7 @@ import { resolveEffectPlan, type EffectDefinition } from './effectResolver';
 import { recomputeContinuousEffects, expirePreventionShieldsAt, isCardAbilitiesBlanked } from './continuousEffects';
 import { calculateEffectiveSymbol } from './layers';
 import { dispatchTriggersForEvent } from './triggerEngine';
-import { parseCardText, toCardTextEffectPlan, parseContinuousPowerEffects, isRegisteredTriggerEvent } from './cardTextAdapter';
+import { parseCardText, toCardTextEffectPlan, parseContinuousPowerEffects, isRegisteredTriggerEvent, activateRegisteredCardTextAbility } from './cardTextAdapter';
 
 type LayerMod = CardInstance['layerModifiers'][number];
 
@@ -450,7 +450,45 @@ export function executeCardAbility(
   // keep it whenever the printed text is the plain attack POWER buff.
   const legacyOnAttackBuff = triggerType === 'ON_ATTACK' && parsed.powerMod !== 0;
   if (textParsed.status === 'PARSED_READY' && !legacyOnAttackBuff) {
-    const textPlan = toCardTextEffectPlan(textParsed, actorId,
+    if (triggerType === 'CONSTRUCT_ACTIVATE' || triggerType === 'CARD_TEXT_ACTIVATE') {
+      const activated = activateRegisteredCardTextAbility(state, sourceCard.instanceId, 0, {
+        actorId,
+        ...(targetAvatarId ? { targetInstanceIds: [targetAvatarId] } : {})
+      });
+      if (activated.ok) {
+        const recomputed = recomputeContinuousAuras(activated.state);
+        if (recomputed.pendingHellChoice || recomputed.pendingDeckChoice || recomputed.pendingModalChoice) {
+          return {
+            state: recomputed,
+            logs: [`${sourceCard.card.name}: เปิดหน้าต่างให้ผู้เล่นเลือกการ์ด`]
+          };
+        }
+        return { state: recomputed, logs: [`${sourceCard.card.name}: สั่งใช้ความสามารถสำเร็จ`] };
+      }
+      logs.push(`${sourceCard.card.name}: ${activated.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้'}`);
+      return { state, logs };
+    }
+    const filteredClauses = textParsed.clauses.filter(clause => {
+      if (clause.effects.length === 0 && !clause.cost) return true;
+      switch (triggerType) {
+        case 'MAGIC_CAST':
+          return clause.timing.mode !== 'ACTIVATED' && clause.timing.event !== 'AVATAR_DESTROYED';
+        case 'LAND_MAGIC':
+          return clause.timing.mode !== 'ACTIVATED';
+        case 'SUMMON_JUTI':
+          return clause.timing.mode !== 'ACTIVATED' && clause.timing.event === 'AVATAR_SUMMONED';
+        case 'LAST_WORDS':
+          return clause.timing.mode !== 'ACTIVATED' && clause.timing.event === 'AVATAR_DESTROYED';
+        case 'ON_ATTACK':
+          return clause.timing.mode !== 'ACTIVATED' && clause.timing.event === 'ATTACK_DECLARED';
+        case 'LIFE_FLIP':
+          return clause.timing.mode !== 'ACTIVATED';
+        default:
+          return clause.timing.mode !== 'ACTIVATED';
+      }
+    });
+    const scopedParsed = { ...textParsed, clauses: filteredClauses };
+    const textPlan = toCardTextEffectPlan(scopedParsed, actorId,
       targetAvatarId ? [{ targetInstanceIds: [targetAvatarId] }] : [], state, sourceCard.instanceId);
     if (textPlan) {
       const textResolved = resolveEffectPlan(state, textPlan);
@@ -462,13 +500,20 @@ export function executeCardAbility(
         if (resolvedState.pendingModalChoice || resolvedState.pendingHellChoice || resolvedState.pendingDeckChoice) {
           return {
             state: resolvedState,
-            logs: [`${sourceCard.card.name}: เปิดหน้าต่างให้ผู้เล่นเลือกความสามารถ (เลือกปฏิบัติ)`]
+            logs: [`${sourceCard.card.name}: เปิดหน้าต่างให้ผู้เล่นเลือกความสามารถ`]
           };
         }
         return { state: resolvedState, logs: textPlan.effects.map(effect => describeCardTextEffect(sourceCard.card, effect)) };
       }
       logs.push(`${sourceCard.card.name}: ${textResolved.reason ?? 'ไม่สามารถแก้ผลของการ์ดได้'} จึงไม่ทำผลใด ๆ`);
       return { state, logs };
+    }
+    if (triggerType === 'LAND_MAGIC') {
+      const recomputed = recomputeContinuousAuras(state);
+      return {
+        state: recomputed,
+        logs: [`${sourceCard.card.name}: วางบน Land Magic Zone แล้ว (สามารถสั่งใช้ความสามารถได้)`]
+      };
     }
   }
   if (unsupportedReason) {
@@ -670,7 +715,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     if (clause.timing.event && !isRegisteredTriggerEvent(clause.timing.event)) return false;
     if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
-    if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule) ||
+    if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
+      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
       !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&

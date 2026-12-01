@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, X, Wrench, ShieldCheck, ShieldX, Loader2, Plus, ListX, RefreshCw } from 'lucide-react';
+import { Check, X, Wrench, ShieldCheck, ShieldX, Loader2, Plus, ListX, RefreshCw, ArrowUp, ArrowDown, Zap } from 'lucide-react';
 import type {
   Card,
   CardInstance,
@@ -14,7 +14,9 @@ import type {
 } from '../../engine/types';
 import { describeManualOverrideAction } from '../../engine/hybridMode';
 import { parseCardText } from '../../engine/cardTextAdapter';
-import { getSummonSlotCount } from '../../engine/gameRules';
+import { getColorlessGemInstanceIds, getEffectiveCost, getSummonSlotCount } from '../../engine/gameRules';
+import { validateGemPayment } from '../../engine/gemPayment';
+import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { ClassificationBadge, OrnamentDivider } from './botTheme';
 
 function findInstances(state: GameState, ownerPlayerId: string, zone: 'deck' | 'hell', ids: string[]): Card[] {
@@ -28,14 +30,31 @@ interface DeckChoiceModalProps {
   pending: PendingDeckChoice;
   state: GameState;
   submitted: boolean;
-  onConfirm: (selectedInstanceIds: string[]) => void;
+  onConfirm: (selectedInstanceIds: string[], options?: { bottomOrderIds?: string[]; topOrderIds?: string[] }) => void;
 }
 
 /** Scout / Deck search resolution for the authorized viewer only. */
 export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state, submitted, onConfirm }) => {
   const [selected, setSelected] = useState<string[]>([]);
-  useEffect(() => setSelected([]), [pending.expectedRevision]);
+  const [bottomOrder, setBottomOrder] = useState<string[]>([]);
+  useEffect(() => {
+    setSelected([]);
+    setBottomOrder(pending.candidateInstanceIds);
+  }, [pending.expectedRevision, pending.candidateInstanceIds]);
+
   const candidates = findInstances(state, pending.deckOwnerId, 'deck', pending.candidateInstanceIds);
+  const cardById = new Map(pending.candidateInstanceIds.map((id, i) => [id, candidates[i]]));
+  const selectableSet = pending.selectableInstanceIds ? new Set(pending.selectableInstanceIds) : null;
+  const unselectedIds = bottomOrder.filter(id => !selected.includes(id));
+
+  const moveUnselected = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= unselectedIds.length) return;
+    const reordered = [...unselectedIds];
+    [reordered[index], reordered[nextIdx]] = [reordered[nextIdx], reordered[index]];
+    setBottomOrder([...selected, ...reordered]);
+  };
+
   const label = pending.kind === 'SCOUT' ? 'สอดแนม (Scout)' : 'ค้นหาการ์ดใน Deck';
   const destinationLabel = pending.destination === 'hand' ? 'เลือกไปไว้บนมือ'
     : pending.destination === 'hell' ? 'เลือกเพื่อส่งลงนรก'
@@ -53,8 +72,9 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
         <div className="grid grid-cols-1 gap-1.5">
           {candidates.map((card, index) => {
             const instanceId = pending.candidateInstanceIds[index];
+            const isEligible = !selectableSet || selectableSet.has(instanceId);
             const isSelected = selected.includes(instanceId);
-            const canToggle = isSelected || (!submitted && selected.length < pending.maxSelect);
+            const canToggle = isEligible && (isSelected || (!submitted && selected.length < pending.maxSelect));
             return (
               <button
                 key={instanceId}
@@ -62,22 +82,68 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
                 disabled={!canToggle}
                 aria-pressed={isSelected}
                 onClick={() => setSelected(prev => isSelected ? prev.filter(id => id !== instanceId) : [...prev, instanceId])}
-                className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${isSelected ? 'border-amber-400 bg-amber-950/50 text-amber-100' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'} disabled:opacity-50`}
+                className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${
+                  !isEligible
+                    ? 'border-slate-800 bg-slate-950/50 text-slate-500 opacity-60'
+                    : isSelected
+                      ? 'border-amber-400 bg-amber-950/50 text-amber-100'
+                      : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'
+                } disabled:opacity-50`}
               >
-                <span className="flex items-center gap-1.5">
-                  <ClassificationBadge card={card} size="sm" />
-                  <span className="font-bold truncate">{card.name}</span>
+                <span className="flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <ClassificationBadge card={card} size="sm" />
+                    <span className="font-bold truncate">{card.name}</span>
+                  </span>
+                  {!isEligible && (
+                    <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-400">ไม่ตรงเงื่อนไข</span>
+                  )}
                 </span>
-                <span className="text-[9px] text-slate-400">{card.type}{card.subtype ? ` · ${card.subtype}` : ''} · Cost {card.cost} · {card.printId}</span>
+                <span className="text-[9px] text-slate-400">{card.type}{card.subtype ? ` · ${card.subtype}` : ''} · สี{card.color} · Cost {card.cost} · {card.printId}</span>
               </button>
             );
           })}
           {candidates.length === 0 && <p className="text-xs text-slate-500 text-center py-4">ไม่มีการ์ดที่เลือกได้</p>}
         </div>
+        {pending.bottomOrderAllowed && unselectedIds.length > 1 && (
+          <div className="rounded-xl border border-slate-700 bg-slate-950/80 p-2.5 space-y-1.5">
+            <p className="text-[11px] font-bold text-amber-300">เรียงลำดับการ์ดที่เหลือไว้ใต้ Deck (บน → ล่างสุด)</p>
+            <div className="space-y-1">
+              {unselectedIds.map((id, idx) => {
+                const c = cardById.get(id);
+                return (
+                  <div key={id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-[11px]">
+                    <span className="truncate text-slate-200">{idx + 1}. {c?.name ?? id}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0 || submitted}
+                        onClick={() => moveUnselected(idx, -1)}
+                        aria-label="เลื่อนขึ้น"
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === unselectedIds.length - 1 || submitted}
+                        onClick={() => moveUnselected(idx, 1)}
+                        aria-label="เลื่อนลง"
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <button
           type="button"
           disabled={!canConfirm}
-          onClick={() => onConfirm(selected)}
+          onClick={() => onConfirm(selected, pending.bottomOrderAllowed ? { bottomOrderIds: unselectedIds } : undefined)}
           className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
         >
           {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องยืนยัน…</> : <><Check className="w-4 h-4" /> ยืนยันการเลือก</>}
@@ -188,6 +254,8 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
   const candidates = findInstances(state, pending.playerId, 'hell', pending.candidateInstanceIds);
   const destinationLabel = pending.destination === 'avatarZone' ? 'อัญเชิญลง Avatar Zone'
     : pending.destination === 'hand' ? 'หยิบกลับขึ้นมือ'
+      : pending.destination === 'magicZone'
+        ? (pending.renameTo ? `วางไว้บน Magic Zone ฝ่ายเรา (เปลี่ยนชื่อเป็น "${pending.renameTo}")` : 'วางไว้บน Magic Zone ฝ่ายเรา')
       : pending.destination === 'banish' ? 'เนรเทศออกนอกเกม (มิติมืด)'
         : pending.destination === 'deck_top' ? 'วางกลับด้านบนสุดของ Deck'
           : 'วางกลับด้านล่างสุดของ Deck';
@@ -416,8 +484,8 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
   // once-per-turn limit are validated by the engine, not by the UI.
   const manualParsed = manualCard ? parseCardText(manualCard.card) : null;
   const activatedAbilities = (manualParsed?.clauses ?? [])
-    .map((clause, index) => ({ clause, index }))
-    .filter(entry => entry.clause.timing.mode === 'ACTIVATED');
+    .filter(clause => clause.timing.mode === 'ACTIVATED')
+    .map((clause, index) => ({ clause, index }));
   const activeAbility = activatedAbilities[abilityIndex] ?? activatedAbilities[0];
 
   const target = fieldCards.find(entry => entry.instanceId === targetId);
@@ -1003,3 +1071,317 @@ export const ManualOverrideBanner: React.FC<ManualOverrideBannerProps> = ({ pend
     </section>
   );
 };
+
+interface ActivateAbilityModalProps {
+  state: GameState;
+  actorId: string;
+  sourceCard: CardInstance;
+  ability: LegalActivatedAbility;
+  onConfirm: (bindings: { costInstanceIds: string[]; targetInstanceIds: string[] }) => void;
+  onClose: () => void;
+}
+
+function findCardInstanceAnywhere(state: GameState, instanceId: string): { card: CardInstance; playerName: string; zoneLabel: string } | null {
+  for (const pid of state.playerOrder) {
+    const p = state.players[pid];
+    if (!p) continue;
+    const zones: Array<[readonly CardInstance[], string]> = [
+      [p.hand, 'บนมือ'],
+      [p.avatarZone, 'Avatar Zone'],
+      [p.constructZone, 'Construct Zone'],
+      [p.magicZone, 'Magic Zone'],
+      [p.hell, 'นรก (Hell)']
+    ];
+    for (const [list, label] of zones) {
+      const found = list.find(item => item.instanceId === instanceId);
+      if (found) return { card: found, playerName: p.name, zoneLabel: label };
+    }
+  }
+  return null;
+}
+
+/**
+ * Authoritative cost & target selection modal for Activated Abilities
+ * ("สั่งใช้" / "เทิร์นละครั้ง สั่งใช้"). Cancelling leaves game state untouched.
+ */
+export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
+  state,
+  actorId,
+  sourceCard,
+  ability,
+  onConfirm,
+  onClose
+}) => {
+  const [selectedCosts, setSelectedCosts] = useState<string[]>([]);
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+
+  useEffect(() => {
+    setSelectedCosts([]);
+    setSelectedTargets([]);
+  }, [ability.sourceInstanceId, ability.abilityIndex, state.stateRevision]);
+
+  const actor = state.players[actorId];
+  const isSurvivalBook = ability.targetSpec?.kind === 'hand_blue_avatar';
+  const isGalHandSummon = ability.costSpec?.kind === 'optional_servant_sacrifice';
+
+  const selectedBlueAvatar = isSurvivalBook && selectedTargets[0]
+    ? actor?.hand.find(c => c.instanceId === selectedTargets[0])
+    : undefined;
+  const discountedBlueCost = selectedBlueAvatar
+    ? getEffectiveCost(state, actorId, selectedBlueAvatar, { magicZoneDiscount: 2 })
+    : 0;
+  const survivalPaymentPool = (actor?.hand ?? []).filter(c => c.instanceId !== selectedBlueAvatar?.instanceId);
+  const survivalColorlessIds = selectedBlueAvatar && actor
+    ? getColorlessGemInstanceIds(state, actorId, actor.hand)
+    : undefined;
+  const survivalGemValidation = selectedBlueAvatar && actor
+    ? validateGemPayment(actor.hand, selectedBlueAvatar, selectedCosts, discountedBlueCost, { colorlessGemInstanceIds: survivalColorlessIds })
+    : null;
+
+  const toggleSelection = (
+    id: string,
+    list: string[],
+    setList: React.Dispatch<React.SetStateAction<string[]>>,
+    maxCount: number
+  ) => {
+    if (list.includes(id)) {
+      setList(list.filter(item => item !== id));
+    } else if (maxCount === 1) {
+      setList([id]);
+    } else if (list.length < maxCount) {
+      setList([...list, id]);
+    }
+  };
+
+  const costValid = (() => {
+    if (isSurvivalBook) {
+      return Boolean(selectedBlueAvatar && survivalGemValidation?.valid);
+    }
+    if (!ability.costSpec) return true;
+    if (isGalHandSummon) {
+      const okCount = selectedCosts.length >= ability.costSpec.minCount && selectedCosts.length <= ability.costSpec.maxCount;
+      if (!okCount) return false;
+      // If Avatar Zone is full (3/3), at least 1 selected servant must come from avatarZone to free a slot.
+      if ((actor?.avatarZone.length ?? 0) >= 3) {
+        return selectedCosts.some(id => actor?.avatarZone.some(av => av.instanceId === id));
+      }
+      return true;
+    }
+    return selectedCosts.length >= ability.costSpec.minCount && selectedCosts.length <= ability.costSpec.maxCount;
+  })();
+
+  const targetValid = (() => {
+    if (!ability.targetSpec || ability.targetSpec.kind === 'hell_choice_pending' || ability.targetSpec.kind === 'none') {
+      return true;
+    }
+    return selectedTargets.length >= ability.targetSpec.minCount && selectedTargets.length <= ability.targetSpec.maxCount;
+  })();
+
+  const canConfirm = ability.canActivate && costValid && targetValid;
+
+  const handleSubmit = () => {
+    if (!canConfirm) return;
+    if (isGalHandSummon) {
+      // bt09_020_hand_summon receives sacrificed servant IDs in targetInstanceIds.
+      onConfirm({ costInstanceIds: [], targetInstanceIds: selectedCosts });
+      return;
+    }
+    onConfirm({ costInstanceIds: selectedCosts, targetInstanceIds: selectedTargets });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="activate-ability-title"
+        onClick={e => e.stopPropagation()}
+        className="rounded-2xl border border-amber-400/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[88vh] overflow-y-auto shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-2 border-b border-amber-500/20 pb-2">
+          <div>
+            <h3 id="activate-ability-title" className="font-bold text-sm text-amber-300 flex items-center gap-1.5">
+              <Zap className="w-4 h-4 text-amber-400" />
+              สั่งใช้ความสามารถ — {sourceCard.nameOverride ?? sourceCard.card.name}
+            </h3>
+            <div className="mt-1 flex flex-wrap gap-1">
+              <span className="rounded border border-emerald-400/60 bg-emerald-950/60 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
+                {ability.label}
+              </span>
+              {ability.isOncePerTurn && (
+                <span className="rounded border border-amber-400/60 bg-amber-950/60 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                  เทิร์นละครั้ง
+                </span>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="ปิดหน้าต่างสั่งใช้ความสามารถ"
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <p className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 text-[11px] text-slate-200 leading-relaxed whitespace-pre-line">
+          {ability.sourceText}
+        </p>
+
+        {/* Cost section (for non-Survival-Book abilities) */}
+        {ability.costSpec && !isSurvivalBook && (
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-amber-200">
+              {ability.costSpec.promptTh}
+              {' '}({selectedCosts.length}/{ability.costSpec.maxCount})
+            </p>
+            {isGalHandSummon && (
+              <p className="text-[10px] text-sky-300">
+                พลังหลังอัญเชิญของ กัล: <b>{sourceCard.card.power + selectedCosts.length * 3} POWER</b>
+                {(actor?.avatarZone.length ?? 0) >= 3 && ' (Avatar Zone เต็ม — ต้องส่งข้ารับใช้บน Avatar Zone อย่างน้อย 1 ใบ)'}
+              </p>
+            )}
+            <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
+              {ability.costSpec.candidateIds.map(id => {
+                const info = findCardInstanceAnywhere(state, id);
+                if (!info) return null;
+                const isSelected = selectedCosts.includes(id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => toggleSelection(id, selectedCosts, setSelectedCosts, ability.costSpec!.maxCount)}
+                    className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${
+                      isSelected
+                        ? 'border-amber-400 bg-amber-950/50 text-amber-100'
+                        : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'
+                    }`}
+                  >
+                    <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
+                    <span className="text-[9px] text-slate-400">
+                      {info.zoneLabel} · {info.card.card.type} · Cost {info.card.card.cost} · POWER {info.card.card.power}
+                    </span>
+                  </button>
+                );
+              })}
+              {ability.costSpec.candidateIds.length === 0 && isGalHandSummon && (
+                <p className="text-[10px] text-slate-400 px-1">ไม่มีข้ารับใช้บนสนาม — สามารถอัญเชิญด้วย POWER ตั้งต้น {sourceCard.card.power} ได้ทันที</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Target section */}
+        {ability.targetSpec && ability.targetSpec.kind !== 'none' && (
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-sky-200">
+              {ability.targetSpec.promptTh}
+              {ability.targetSpec.minCount > 0 && ` (${selectedTargets.length}/${ability.targetSpec.maxCount})`}
+            </p>
+            {ability.targetSpec.kind === 'hell_choice_pending' ? (
+              <p className="rounded-lg border border-sky-500/30 bg-sky-950/30 px-2.5 py-2 text-[10px] text-sky-200">
+                พบการ์ดที่เข้าเงื่อนไขในนรก {ability.targetSpec.candidateIds.length} ใบ — หลังกดยืนยันจะเปิดหน้าต่างนรกให้เลือกการ์ดทันที
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-1.5 max-h-48 overflow-y-auto">
+                {ability.targetSpec.candidateIds.map(id => {
+                  const info = findCardInstanceAnywhere(state, id);
+                  if (!info) return null;
+                  const isSelected = selectedTargets.includes(id);
+                  const discounted = isSurvivalBook
+                    ? getEffectiveCost(state, actorId, info.card, { magicZoneDiscount: 2 })
+                    : null;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        toggleSelection(id, selectedTargets, setSelectedTargets, ability.targetSpec!.maxCount);
+                        if (isSurvivalBook) setSelectedCosts([]);
+                      }}
+                      className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${
+                        isSelected
+                          ? 'border-sky-400 bg-sky-950/50 text-sky-100'
+                          : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-sky-500/60'
+                      }`}
+                    >
+                      <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
+                      <span className="text-[9px] text-slate-400">
+                        {info.playerName} · {info.zoneLabel} · Cost {info.card.card.cost}
+                        {discounted !== null && ` → ลดเหลือ ${discounted}`}
+                        {' · '}POWER {info.card.card.power}
+                        {info.card.card.type === 'Avatar' && (info.card.isRested ? ' · นอน' : ' · ตื่น')}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Survival Book GEM payment picker after selecting Blue Avatar */}
+        {isSurvivalBook && selectedBlueAvatar && discountedBlueCost > 0 && (
+          <div className="space-y-1.5 rounded-xl border border-emerald-500/40 bg-emerald-950/20 p-2.5">
+            <p className="text-[11px] font-bold text-emerald-200">
+              จ่าย GEM สำหรับ &quot;{selectedBlueAvatar.card.name}&quot; — ต้องการ Cost {discountedBlueCost} (สีฟ้า)
+            </p>
+            <div className="grid grid-cols-1 gap-1 max-h-40 overflow-y-auto">
+              {survivalPaymentPool.map(card => {
+                const isSelected = selectedCosts.includes(card.instanceId);
+                return (
+                  <button
+                    key={card.instanceId}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => toggleSelection(card.instanceId, selectedCosts, setSelectedCosts, survivalPaymentPool.length)}
+                    className={`text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
+                      isSelected
+                        ? 'border-emerald-400 bg-emerald-950/60 text-emerald-100'
+                        : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-500/60'
+                    }`}
+                  >
+                    <span className="font-bold">{card.card.name}</span>
+                    <span className="text-[9px] text-slate-400 block">
+                      GEM {card.card.gem ?? 0} · สี{card.card.gemColor ?? card.card.color}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {survivalGemValidation && !survivalGemValidation.valid && (
+              <p className="text-[10px] text-amber-300">
+                GEM ที่เลือกยังไม่ถูกต้องหรือยังไม่ถึง {discountedBlueCost} (ปัจจุบัน {survivalGemValidation.total}/{discountedBlueCost})
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="flex gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs"
+          >
+            ยกเลิก
+          </button>
+          <button
+            type="button"
+            disabled={!canConfirm}
+            onClick={handleSubmit}
+            className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+          >
+            <Check className="w-4 h-4" /> ยืนยันสั่งใช้ความสามารถ
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+

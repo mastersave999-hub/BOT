@@ -4,6 +4,7 @@ import React from 'react';
 import { CardInstance } from '../../engine/types';
 import { ClassificationBadge, OrnamentDivider, getCardClassification } from './botTheme';
 import { peekRuntimeCompileStatus, type ActivatedClauseInspectorEntry } from '../../engine/ai/runtimeFallback';
+import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { Loader2, Play, Sparkles, X, Zap } from 'lucide-react';
 
 interface CardDetailModalProps {
@@ -13,6 +14,10 @@ interface CardDetailModalProps {
   effectiveCost?: number;
   /** Always-available escape hatch into the Phase 8 Universal Manual Effect Resolver. */
   onManualOverride?: () => void;
+  /** Engine-verified activated abilities ("สั่งใช้" / "เทิร์นละครั้ง สั่งใช้") on this card. */
+  engineActivatedAbilities?: LegalActivatedAbility[];
+  /** Triggered when the player clicks to activate a verified engine activated ability. */
+  onActivateEngineAbility?: (ability: LegalActivatedAbility) => void;
   /** Phase 10: AI-compiled activated clauses on this field card during Main Phase. */
   activatedClauses?: ActivatedClauseInspectorEntry[];
   /** True while compiling/analyzing the card's AST on inspect. */
@@ -33,6 +38,8 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   onClose,
   effectiveCost,
   onManualOverride,
+  engineActivatedAbilities,
+  onActivateEngineAbility,
   activatedClauses,
   aiCompiling,
   aiActivationMessage,
@@ -40,6 +47,8 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
 }) => {
   if (!cardInstance) return null;
   const { card } = cardInstance;
+  const displayName = cardInstance.nameOverride ?? card.name;
+  const displaySymbol = cardInstance.symbolOverride ?? card.symbol;
   const classification = getCardClassification(card);
   const isAuto = classification.status === 'VERIFIED_WORKING';
   // Phase 9.5: synchronous peek at the versioned hybrid cache (never fetches).
@@ -93,7 +102,10 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
               <ClassificationBadge card={card} size="md" />
             </div>
 
-            <h2 className="text-xl font-bold text-amber-300 mt-2">{card.name}</h2>
+            <h2 className="text-xl font-bold text-amber-300 mt-2">{displayName}</h2>
+            {cardInstance.nameOverride && cardInstance.nameOverride !== card.name && (
+              <p className="text-[10px] text-sky-300 mt-0.5">ชื่อเดิม: {card.name}</p>
+            )}
           </div>
 
           <OrnamentDivider />
@@ -115,7 +127,10 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-300">
-            หมวด (Symbol): <b className="text-slate-100">{card.symbol || 'ทั่วไป'}</b>
+            หมวด (Symbol): <b className="text-slate-100">{displaySymbol || 'ทั่วไป'}</b>
+            {cardInstance.symbolOverride && cardInstance.symbolOverride !== card.symbol && (
+              <span className="text-sky-300"> (เดิม: {card.symbol || 'ทั่วไป'})</span>
+            )}
             {' · '}สี: <b className="text-slate-100">{card.color}</b>
           </p>
 
@@ -142,8 +157,58 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
             </div>
           )}
 
+          {/* Native Engine Activated Abilities ("สั่งใช้" / "เทิร์นละครั้ง สั่งใช้") */}
+          {engineActivatedAbilities && engineActivatedAbilities.length > 0 && (
+            <div className="rounded-lg border border-amber-400/50 bg-amber-950/25 p-2.5 space-y-2 text-[11px]">
+              <p className="font-bold text-amber-200 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+                ความสามารถสั่งใช้ (Activated Abilities)
+              </p>
+              <div className="space-y-2">
+                {engineActivatedAbilities.map(ability => (
+                  <div
+                    key={`${ability.sourceInstanceId}:${ability.abilityIndex}`}
+                    className="rounded-lg border border-slate-700/80 bg-slate-950/75 p-2 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="rounded border border-emerald-400/60 bg-emerald-950/60 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
+                        {ability.label}
+                      </span>
+                      {ability.isOncePerTurn && (
+                        <span className="rounded border border-amber-400/60 bg-amber-950/60 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                          เทิร์นละครั้ง
+                        </span>
+                      )}
+                      {ability.usedThisTurn && (
+                        <span className="rounded border border-red-400/60 bg-red-950/70 px-1.5 py-0.5 text-[9px] font-bold text-red-200">
+                          ใช้แล้วเทิร์นนี้
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-200 leading-relaxed whitespace-pre-line">{ability.sourceText}</p>
+                    <button
+                      type="button"
+                      disabled={!ability.canActivate || !onActivateEngineAbility}
+                      onClick={() => onActivateEngineAbility?.(ability)}
+                      className="w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-400 disabled:border disabled:border-slate-700 px-3 py-2 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      {ability.usedThisTurn
+                        ? 'ใช้ความสามารถไปแล้วเทิร์นนี้'
+                        : `สั่งใช้ความสามารถ (${ability.label})`}
+                    </button>
+                    {!ability.canActivate && ability.blockedReason && !ability.usedThisTurn && (
+                      <p className="text-[10px] text-amber-300/90">{ability.blockedReason}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Phase 10: AI Activated Abilities ("สั่งใช้" / "เทิร์นละครั้ง") on Field Cards */}
-          {(aiCompiling || (activatedClauses && activatedClauses.length > 0) || aiActivationMessage) && (
+          {(!engineActivatedAbilities || engineActivatedAbilities.length === 0) &&
+            (aiCompiling || (activatedClauses && activatedClauses.length > 0) || aiActivationMessage) && (
             <div className="rounded-lg border border-sky-500/40 bg-sky-950/30 p-2.5 space-y-2 text-[11px]">
               <p className="font-bold text-sky-200 flex items-center gap-1.5">
                 <Zap className="w-3.5 h-3.5 text-amber-400" />

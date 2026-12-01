@@ -609,7 +609,9 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
         (watcher.watchedAvatarId === currentAttacker.instanceId && destroyedDefender) ||
         (watcher.watchedAvatarId === resolvedTarget?.instanceId && destroyedAttacker);
       if (!wonCombat) continue;
-    const opp = next.players[watcher.targetPlayerId];
+      const oppPlayerId = watcher.targetPlayerId ||
+        (watcher.watchedAvatarId === currentAttacker.instanceId ? redirected.target.playerId : attackerMatch.playerId);
+      const opp = next.players[oppPlayerId];
     if (!opp) continue;
     const topIndex = opp.lifeDeck.findIndex(card => !card.isFaceUp);
     if (topIndex === -1) continue;

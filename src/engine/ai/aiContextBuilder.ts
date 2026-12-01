@@ -21,6 +21,7 @@ export type AiActionKind =
   | 'CAST'
   | 'SET'
   | 'CAST_REACT'
+  | 'ACTIVATE_HAND'
   | 'DECLARE_ATTACK'
   | 'DECK_CHOICE'
   | 'HELL_CHOICE'

@@ -2,6 +2,7 @@ import type { Card, CardInstance, GameState } from './types';
 import {
   applySummonCostHooks,
   changeAvatarControl,
+  getColorlessGemInstanceIds,
   getEffectiveCost,
   getOriginalOwnerId,
   moveCardBetweenZones,
@@ -1151,11 +1152,11 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (validateAvatarZone({ avatarZone: [...actor.avatarZone, target] }) !== null) return null;
     const paymentIds = effect.paymentIds ?? [];
     const discountedCost = getEffectiveCost(state, plan.actorId, target, { magicZoneDiscount: 2 });
-    const paymentPool = actor.hand.filter(card => card.instanceId !== target.instanceId);
-    const payment = validateGemPayment(paymentPool, target, paymentIds, discountedCost);
+    const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, plan.actorId, actor.hand);
+    const payment = validateGemPayment(actor.hand, target, paymentIds, discountedCost, { colorlessGemInstanceIds });
     if (!payment.valid) return null;
     const paidIds = payment.effectiveSelectedIds ?? paymentIds;
-    const paidCards = paymentPool.filter(card => paidIds.includes(card.instanceId));
+    const paidCards = actor.hand.filter(card => card.instanceId !== target.instanceId && paidIds.includes(card.instanceId));
     let next = state;
     const destroyedSource = moveCardBetweenZones(next, {
       instanceId: source.instanceId, actorId: plan.actorId,
@@ -1857,14 +1858,15 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const opposingId = effect.targetId === battle.attackerInstanceId
       ? (battle.targetPlayerId ?? (battle.targetInstanceId ? findAvatar(state, battle.targetInstanceId)?.playerId : undefined))
       : findAvatar(state, battle.attackerInstanceId)?.playerId;
-    if (!opposingId || opposingId === plan.actorId || !state.players[opposingId]) return null;
+    if (opposingId !== undefined && (opposingId === plan.actorId || !state.players[opposingId])) return null;
+    if (opposingId === undefined && battle.targetType !== 'PENDING') return null;
     return {
       ...state,
       battleContext: {
         ...battle,
         battleWinLifeFlipWatchers: [
           ...(battle.battleWinLifeFlipWatchers ?? []),
-          { controllerId: plan.actorId, watchedAvatarId: effect.targetId, targetPlayerId: opposingId }
+          { controllerId: plan.actorId, watchedAvatarId: effect.targetId, targetPlayerId: opposingId ?? '' }
         ]
       }
     };

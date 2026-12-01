@@ -26,13 +26,14 @@ import {
   isNormalMagicTreatedAsReact,
   openReactionWindow,
   passReactionPriority,
-  sendResolvedMagicToHell
+  sendResolvedMagicToHell,
+  finalizeResolvedMagic
 } from '../../engine/reactionEngine';
 import { CardView } from './CardView';
 import { CardDetailModal } from './CardDetailModal';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
 import { executeDrawPhase, eliminatePlayer, finishEndPhaseTurn, mainPhaseAdvanceLabel, nextPhaseAfterMain, transitionGamePhase } from '../../engine/turnEngine';
-import { confirmAttackTarget, declareAttack, describeShieldRedirect, payCombatKeyword, resolveDeclaredBattle, validateAttackTarget } from '../../engine/combatKeywords';
+import { battlePower, confirmAttackTarget, declareAttack, describeShieldRedirect, payCombatKeyword, resolveDeclaredBattle, validateAttackTarget } from '../../engine/combatKeywords';
 import { resolveAvatarCombat } from '../../engine/combatEngine';
 import {
   parseCardAbility,
@@ -41,10 +42,12 @@ import {
   recomputeContinuousAuras,
   executeCardAbility
 } from '../../engine/abilityEngine';
+import { isCardAbilitiesBlanked } from '../../engine/continuousEffects';
+import { activateRegisteredCardTextAbility } from '../../engine/cardTextAdapter';
 import { calculateNetPower } from '../../engine/layers';
 import { checkModificationEquip } from '../../engine/equipLegality';
 import { appendGameEvents, subscribeGameEvents, type GameEvent } from '../../engine/gameEvents';
-import { beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
+import { applySummonCostHooks, beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
 import {
   getGemPaymentCardUnavailableReason,
   getSelectedGemTotal,
@@ -76,7 +79,16 @@ import {
 import type { AiEffectAst } from '../../engine/ai/effectAst';
 import { executeAstClause, findActiveFieldSource } from '../../engine/ai/astEngineAdapter';
 import { AiInteractivePromptModal, type PendingAiInteractivePrompt } from './AiInteractivePromptModal';
-import { deriveLegalAvatarActions, deriveLegalHandActions, deriveLegalSummonSlots, describeBlockedHandReason, type HandActionKind } from '../../engine/legalActions';
+import {
+  deriveLegalActivatedAbilities,
+  deriveLegalAvatarActions,
+  deriveLegalHandActions,
+  deriveLegalSummonSlots,
+  describeBlockedHandReason,
+  type ActivatedAbilitySourceZone,
+  type HandActionKind,
+  type LegalActivatedAbility
+} from '../../engine/legalActions';
 import { applyMulligan } from '../../engine/mulligan';
 import { pileTopCard, pileTopToBottom } from '../../engine/zoneOrder';
 import { applyAiDeferredAction, shouldAiAct } from '../../engine/ai/aiDriver';
@@ -90,6 +102,7 @@ import {
   type DispatchGuard
 } from '../../engine/tapFirstInteraction';
 import {
+  ActivateAbilityModal,
   DeckChoiceModal,
   HellChoiceModal,
   ModalChoiceModal,
@@ -109,7 +122,7 @@ import {
 import {
   Swords, Shield, Flame, Play, RefreshCw,
   CheckCircle2, Check, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause,
-  Volume2, VolumeX, MessageSquare, Send, RotateCcw
+  Volume2, VolumeX, MessageSquare, Send, RotateCcw, Zap
 } from 'lucide-react';
 import { clearLocalMatch, saveLocalMatch } from '../../engine/localMatchPersistence';
 import { createCardInstance, shuffled } from '../../engine/localMatch';
@@ -370,57 +383,64 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
 /** Magic or Construct card lying in a zone: art thumbnail + name, so played cards are recognisable at a glance. */
 const MagicChip: React.FC<{
   card: CardInstance['card'];
+  displayName?: string;
   onClick: () => void;
   small?: boolean;
   tone?: 'magic' | 'construct';
   netPower?: number;
   isAttackTarget?: boolean;
   targetLabel?: string;
-}> = ({ card, onClick, small = false, tone = 'magic', netPower, isAttackTarget = false, targetLabel = 'เป้าหมาย' }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    aria-label={
-      isAttackTarget
-        ? `โจมตี Construct ${card.name}${netPower !== undefined ? ` (POWER ${netPower})` : ''}`
-        : `${card.name}${tone === 'construct' && netPower !== undefined ? ` (POWER ${netPower})` : ''}`
-    }
-    className={`relative flex shrink-0 items-center gap-1.5 rounded-lg border pl-0.5 pr-2 transition ${small ? 'py-0.5' : 'py-0.5'} ${
-      isAttackTarget
-        ? 'animate-pulse cursor-pointer border-red-400 bg-red-950/85 ring-2 ring-red-500/70 shadow-[0_0_12px_rgba(239,68,68,0.45)] hover:border-red-300 hover:bg-red-900/80'
-        : tone === 'construct'
-          ? 'border-emerald-500/40 bg-emerald-950/80 hover:border-emerald-300'
-          : 'border-indigo-500/40 bg-indigo-950/80 hover:border-indigo-300'
-    }`}
-  >
-    <img
-      src={card.imageUrl}
-      alt=""
-      crossOrigin="anonymous"
-      referrerPolicy="no-referrer"
-      loading="lazy"
-      className={`shrink-0 rounded object-cover ${small ? 'h-7 w-5' : 'h-8 w-6'}`}
-      onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
-    />
-    <span className="flex min-w-0 flex-col items-start leading-tight">
-      <span className={`max-w-[7rem] truncate font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${
-        isAttackTarget ? 'text-red-100' : tone === 'construct' ? 'text-emerald-100' : 'text-indigo-100'
-      }`}>
-        {card.name}
+  hasReadyAbility?: boolean;
+}> = ({ card, displayName, onClick, small = false, tone = 'magic', netPower, isAttackTarget = false, targetLabel = 'เป้าหมาย', hasReadyAbility = false }) => {
+  const label = displayName ?? card.name;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={
+        isAttackTarget
+          ? `โจมตี Construct ${label}${netPower !== undefined ? ` (POWER ${netPower})` : ''}`
+          : `${label}${tone === 'construct' && netPower !== undefined ? ` (POWER ${netPower})` : ''}${hasReadyAbility ? ' (สั่งใช้ความสามารถได้)' : ''}`
+      }
+      className={`relative flex shrink-0 items-center gap-1.5 rounded-lg border pl-0.5 pr-2 transition ${small ? 'py-0.5' : 'py-0.5'} ${
+        isAttackTarget
+          ? 'animate-pulse cursor-pointer border-red-400 bg-red-950/85 ring-2 ring-red-500/70 shadow-[0_0_12px_rgba(239,68,68,0.45)] hover:border-red-300 hover:bg-red-900/80'
+          : hasReadyAbility
+            ? 'cursor-pointer border-amber-400 bg-amber-950/75 ring-1 ring-amber-400/70 shadow-[0_0_10px_rgba(251,191,36,0.35)] hover:border-amber-300'
+            : tone === 'construct'
+              ? 'border-emerald-500/40 bg-emerald-950/80 hover:border-emerald-300'
+              : 'border-indigo-500/40 bg-indigo-950/80 hover:border-indigo-300'
+      }`}
+    >
+      <img
+        src={card.imageUrl}
+        alt=""
+        crossOrigin="anonymous"
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        className={`shrink-0 rounded object-cover ${small ? 'h-7 w-5' : 'h-8 w-6'}`}
+        onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+      />
+      <span className="flex min-w-0 flex-col items-start leading-tight">
+        <span className={`max-w-[7rem] truncate font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${
+          isAttackTarget ? 'text-red-100' : hasReadyAbility ? 'text-amber-100' : tone === 'construct' ? 'text-emerald-100' : 'text-indigo-100'
+        }`}>
+          {label}
+        </span>
+        <span className={`text-[8px] font-medium ${
+          isAttackTarget ? 'text-red-200' : hasReadyAbility ? 'text-amber-300' : tone === 'construct' ? 'text-emerald-300/80' : 'text-indigo-300/80'
+        }`}>
+          {hasReadyAbility ? '⚡ สั่งใช้ได้' : tone === 'construct' && netPower !== undefined ? `PWR ${netPower}` : card.subtype}
+        </span>
       </span>
-      <span className={`text-[8px] font-medium ${
-        isAttackTarget ? 'text-red-200' : tone === 'construct' ? 'text-emerald-300/80' : 'text-indigo-300/80'
-      }`}>
-        {tone === 'construct' && netPower !== undefined ? `PWR ${netPower}` : card.subtype}
-      </span>
-    </span>
-    {isAttackTarget && (
-      <span className="ml-0.5 rounded bg-red-600 px-1 py-px text-[7px] font-black text-white shadow">
-        {targetLabel}
-      </span>
-    )}
-  </button>
-);
+      {isAttackTarget && (
+        <span className="ml-0.5 rounded bg-red-600 px-1 py-px text-[7px] font-black text-white shadow">
+          {targetLabel}
+        </span>
+      )}
+    </button>
+  );
+};
 
 const KEYWORD_LEGEND = [
   { kw: 'จุติ', color: 'bg-blue-600', desc: 'เมื่อ Avatar ตัวนี้ถูกอัญเชิญลงสนามแบบจ่าย Cost จะเกิดผลตามที่กำหนด' },
@@ -437,14 +457,20 @@ const KEYWORD_LEGEND = [
 const AVATAR_KEYWORDS = KEYWORD_LEGEND.map(item => item.kw);
 
 /** Compact status row under an Avatar: live POWER delta, active keyword tags and tucked Modification cards. */
-const AvatarStatusChips: React.FC<{ avatar: CardInstance }> = ({ avatar }) => {
+const AvatarStatusChips: React.FC<{ avatar: CardInstance; turnNumber?: number }> = ({ avatar, turnNumber }) => {
   const netPower = calculateNetPower(avatar);
   const delta = netPower - avatar.card.power;
-  const keywords = AVATAR_KEYWORDS.filter(kw => avatarHasKeyword(avatar, kw));
+  const blanked = turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber);
+  const keywords = blanked ? [] : AVATAR_KEYWORDS.filter(kw => avatarHasKeyword(avatar, kw));
   const attachments = avatar.attachedInstances ?? [];
-  if (delta === 0 && keywords.length === 0 && attachments.length === 0) return null;
+  if (delta === 0 && !blanked && keywords.length === 0 && attachments.length === 0) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 -bottom-1 z-20 flex max-w-[9rem] flex-wrap justify-center gap-0.5">
+      {blanked && (
+        <span className="rounded border border-red-500/70 bg-red-950/95 px-1 text-[7px] font-black leading-tight text-red-200">
+          สูญเสียความสามารถ
+        </span>
+      )}
       {delta !== 0 && (
         <span
           className={`rounded border px-1 text-[8px] font-black leading-tight ${
@@ -631,6 +657,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [notificationLeaving, setNotificationLeaving] = useState(false);
   const notificationTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [pendingAbility, setPendingAbility] = useState<PendingAbilityAction | null>(null);
+  const [pendingActivateAbility, setPendingActivateAbility] = useState<{
+    sourceCard: CardInstance;
+    ability: LegalActivatedAbility;
+  } | null>(null);
   const [pendingCost, setPendingCost] = useState<PendingCostPayment | null>(null);
   // Rule Book 3.2: the summoning player chooses the Avatar Zone slot (1..4, or 1..6 with Tokens).
   const [pendingSummonSlot, setPendingSummonSlot] = useState<PendingSummonSlot | null>(null);
@@ -821,6 +851,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     return found;
   }, [gameState, liveInspectedCard, meId]);
 
+  const findCardZoneForActivation = (state: GameState, cardInstanceId: string): ActivatedAbilitySourceZone | null => {
+    if (state.landMagicZone?.instanceId === cardInstanceId) return 'landMagicZone';
+    const player = state.players[meId];
+    if (!player) return null;
+    if (player.avatarZone.some(c => c.instanceId === cardInstanceId)) return 'avatarZone';
+    if (player.constructZone.some(c => c.instanceId === cardInstanceId)) return 'constructZone';
+    if (player.magicZone.some(c => c.instanceId === cardInstanceId)) return 'magicZone';
+    if (player.hand.some(c => c.instanceId === cardInstanceId)) return 'hand';
+    return null;
+  };
+
+  const inspectedEngineAbilities = useMemo<LegalActivatedAbility[]>(() => {
+    if (!liveInspectedCard) return [];
+    const zone = findCardZoneForActivation(gameState, liveInspectedCard.instanceId);
+    if (!zone) return [];
+    return deriveLegalActivatedAbilities(gameState, meId, liveInspectedCard, zone);
+  }, [gameState, liveInspectedCard, meId]);
+
   useEffect(() => {
     if (!liveInspectedCard || !inspectedFieldSource || activeRuleMode !== 'HYBRID' || !shouldAttemptAiResolution(liveInspectedCard.card)) {
       setInspectedAiAst(null);
@@ -955,7 +1003,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           !isDeckChoiceCommandCurrent(gameState, msg.command, senderPlayerId)) return;
         const resolved = resolveDeckChoice(gameState, senderPlayerId, msg.command.selectedInstanceIds, msg.command.expectedRevision, {
           commandId: msg.command.commandId,
-          ...(msg.command.topOrderIds ? { topOrderIds: msg.command.topOrderIds } : {})
+          ...(msg.command.topOrderIds ? { topOrderIds: msg.command.topOrderIds } : {}),
+          ...(msg.command.bottomOrderIds ? { bottomOrderIds: msg.command.bottomOrderIds } : {})
         });
         if (!resolved.ok) return;
         finishDeckChoice(resolved, senderPlayerId);
@@ -1683,6 +1732,111 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     executeAiActivatedAction(liveInspectedCard, inspectedAiAst.ast, clauseIndex);
   };
 
+  const runEngineActivatedAbility = (
+    baseState: GameState,
+    actorId: string,
+    sourceCard: CardInstance,
+    abilityIndex: number,
+    bindings: { costInstanceIds?: string[]; targetInstanceIds?: string[] }
+  ): { ok: boolean; state: GameState; handledPrompt: boolean; reason?: string } => {
+    const beforeAvatarIds = new Set((baseState.players[actorId]?.avatarZone ?? []).map(c => c.instanceId));
+    const res = activateRegisteredCardTextAbility(baseState, sourceCard.instanceId, abilityIndex, {
+      actorId,
+      ...(bindings.costInstanceIds?.length ? { costInstanceIds: bindings.costInstanceIds } : {}),
+      ...(bindings.targetInstanceIds?.length ? { targetInstanceIds: bindings.targetInstanceIds } : {})
+    });
+    if (!res.ok) {
+      return { ok: false, state: baseState, handledPrompt: false, reason: res.reason };
+    }
+    const actorName = res.state.players[actorId]?.name ?? actorId;
+    const cardLabel = sourceCard.nameOverride ?? sourceCard.card.name;
+    let nextState = appendLogs(
+      recomputeContinuousAuras(res.state),
+      [`⚡ ${actorName} สั่งใช้ความสามารถของ "${cardLabel}"`],
+      'ABILITY',
+      actorId
+    );
+    const newlySummoned = (nextState.players[actorId]?.avatarZone ?? []).find(c => !beforeAvatarIds.has(c.instanceId));
+    if (newlySummoned && actorId === meId) {
+      const parsed = parseCardAbility(newlySummoned.card);
+      if (parsed.hasJuti) {
+        if (parsed.needsTargetAvatar) {
+          setGameState(nextState);
+          setPendingAbility({
+            sourceCard: newlySummoned,
+            triggerType: 'SUMMON_JUTI',
+            targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
+            prompt: `ความสามารถ จุติ ของ "${newlySummoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+          });
+          showNotification(`เลือก Avatar เป้าหมายสำหรับ จุติ ของ "${newlySummoned.card.name}"`);
+          return { ok: true, state: nextState, handledPrompt: true };
+        }
+        const jutiRes = executeCardAbility(nextState, actorId, newlySummoned, 'SUMMON_JUTI');
+        nextState = appendLogs(jutiRes.state, jutiRes.logs, 'ABILITY', actorId);
+      }
+    }
+    return { ok: true, state: nextState, handledPrompt: false };
+  };
+
+  const executeEngineActivatedAbility = (
+    sourceCard: CardInstance,
+    ability: LegalActivatedAbility,
+    bindings: { costInstanceIds?: string[]; targetInstanceIds?: string[] }
+  ) => {
+    setPendingActivateAbility(null);
+    setInspectedCard(null);
+    const cardLabel = sourceCard.nameOverride ?? sourceCard.card.name;
+    const abilityWindow = openReactionWindow(
+      gameState,
+      {
+        type: 'ABILITY_USED',
+        actorId: meId,
+        sourceCardName: cardLabel,
+        sourceInstanceId: sourceCard.instanceId
+      },
+      {
+        type: 'RESOLVE_ABILITY',
+        actorId: meId,
+        sourceCard,
+        abilityTrigger: 'CARD_TEXT_ACTIVATE',
+        abilityIndex: ability.abilityIndex,
+        ...(bindings.costInstanceIds?.length ? { costInstanceIds: bindings.costInstanceIds } : {}),
+        ...(bindings.targetInstanceIds?.length ? { targetInstanceIds: bindings.targetInstanceIds } : {})
+      }
+    );
+    if (abilityWindow !== gameState) {
+      setGameState(abilityWindow);
+      showNotification(`สั่งใช้ความสามารถ "${cardLabel}" — เปิด Reaction Window`);
+      return;
+    }
+    const outcome = runEngineActivatedAbility(gameState, meId, sourceCard, ability.abilityIndex, bindings);
+    if (!outcome.ok) {
+      showNotification(outcome.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้');
+      return;
+    }
+    if (outcome.handledPrompt) return;
+    setGameState(outcome.state);
+    showNotification(`สั่งใช้ความสามารถ "${cardLabel}" สำเร็จ`);
+  };
+
+  const startActivateEngineAbility = (sourceCard: CardInstance, ability: LegalActivatedAbility) => {
+    if (!ability.canActivate) {
+      showNotification(ability.blockedReason ?? 'ยังไม่สามารถสั่งใช้ความสามารถนี้ได้');
+      return;
+    }
+    const needsModal =
+      ability.costSpec !== null ||
+      (ability.targetSpec !== null &&
+        ability.targetSpec.kind !== 'none' &&
+        ability.targetSpec.kind !== 'hell_choice_pending');
+    if (!needsModal) {
+      executeEngineActivatedAbility(sourceCard, ability, {});
+      return;
+    }
+    setInspectedCard(null);
+    setPendingActivateAbility({ sourceCard, ability });
+  };
+
   const handleConfirmAiInteractivePrompt = (selection: {
     costInstanceIds: string[];
     selectedTargetIds: string[];
@@ -1820,10 +1974,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       declared = confirmed.state;
     }
     const snapshotPower = declared.battleContext!.snapshotPower;
-    const layerFourPower = attacker.layerModifiers
-      .filter(modifier => modifier.layer === 4)
-      .reduce((total, modifier) => total + modifier.powerMod, 0);
-    const preview = resolveAvatarCombat(attacker, target, snapshotPower + layerFourPower);
+    const preview = resolveAvatarCombat(attacker, target, battlePower(snapshotPower, attacker), declared.turnNumber);
     const leavingAvatars = [
       ...(preview.attackerDestroyed ? [attacker] : []),
       ...(preview.defenderDestroyed ? [target] : [])
@@ -2041,7 +2192,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         !nextState.pendingDeckChoice &&
         !nextState.pendingDeckSearchVerification
       ) {
-        nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
+        nextState = finalizeResolvedMagic(nextState, action.actorId, action.sourceCard);
       }
       noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
     } else if (action?.type === 'RESOLVE_ABILITY') {
@@ -2090,6 +2241,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           });
           return;
         }
+      } else if (action.abilityTrigger === 'CARD_TEXT_ACTIVATE') {
+        const outcome = runEngineActivatedAbility(
+          nextState,
+          action.actorId,
+          action.sourceCard,
+          action.abilityIndex ?? 0,
+          {
+            costInstanceIds: action.costInstanceIds,
+            targetInstanceIds: action.targetInstanceIds
+          }
+        );
+        if (!outcome.ok) {
+          showNotification(outcome.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้');
+        }
+        if (outcome.handledPrompt) return;
+        nextState = outcome.state;
       } else {
         const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, action.abilityTrigger);
         nextState = appendLogs(ability.state, ability.logs, 'ABILITY', action.actorId);
@@ -2416,7 +2583,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (resolved.winnerId) setWinnerName(nextState.players[resolved.winnerId]?.name ?? resolved.winnerId);
   };
 
-  const submitDeckChoice = (selectedInstanceIds: string[]) => {
+  const submitDeckChoice = (
+    selectedInstanceIds: string[],
+    options?: { topOrderIds?: string[]; bottomOrderIds?: string[] }
+  ) => {
     const pending = gameState.pendingDeckChoice;
     if (!pending || pending.authorizedViewerId !== meId) return;
     if (submittedChoiceRevision === pending.expectedRevision) return;
@@ -2425,11 +2595,22 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       setSubmittedChoiceRevision(pending.expectedRevision);
       link.send({
         type: 'DECK_CHOICE_COMMAND',
-        command: { playerId: meId, commandId, expectedRevision: pending.expectedRevision, selectedInstanceIds }
+        command: {
+          playerId: meId,
+          commandId,
+          expectedRevision: pending.expectedRevision,
+          selectedInstanceIds,
+          ...(options?.topOrderIds ? { topOrderIds: options.topOrderIds } : {}),
+          ...(options?.bottomOrderIds ? { bottomOrderIds: options.bottomOrderIds } : {})
+        }
       });
       return;
     }
-    const resolved = resolveDeckChoice(gameState, meId, selectedInstanceIds, pending.expectedRevision, { commandId });
+    const resolved = resolveDeckChoice(gameState, meId, selectedInstanceIds, pending.expectedRevision, {
+      commandId,
+      ...(options?.topOrderIds ? { topOrderIds: options.topOrderIds } : {}),
+      ...(options?.bottomOrderIds ? { bottomOrderIds: options.bottomOrderIds } : {})
+    });
     finishDeckChoice(resolved, meId);
   };
 
@@ -2562,7 +2743,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (nextPhase) {
       const reactionState = openReactionWindow(
         gameState,
-        { type: 'BEFORE_PHASE_CHANGE', actorId: meId },
+        { type: 'BEFORE_PHASE_CHANGE', actorId: meId, nextPhase },
         { type: 'ADVANCE_PHASE', actorId: meId, nextPhase }
       );
       if (reactionState !== gameState) {
@@ -2714,6 +2895,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     dispatchGuardRef.current = decision.guard;
     if (!decision.allowed) return;
     setSelectedHandCardId(null);
+    if (kind === 'ACTIVATE_HAND') {
+      const ready = deriveLegalActivatedAbilities(gameState, meId, handCard, 'hand').find(a => a.canActivate);
+      if (!ready) {
+        showNotification('ยังไม่สามารถสั่งใช้ความสามารถจากมือได้');
+        return;
+      }
+      startActivateEngineAbility(handCard, ready);
+      return;
+    }
     handleInitiatePlayCard(handCard);
   };
 
@@ -2741,9 +2931,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     };
     nextState.players = { ...nextState.players, [meId]: updatedMe };
     nextState = recomputeContinuousAuras(nextState);
+    const summonHook = applySummonCostHooks(nextState, meId, discardedCards, summoned);
+    nextState = summonHook.state;
     nextState = appendLogs(
       nextState,
-      [`${me.name} อัญเชิญ Avatar "${handCard.card.name}" ลงช่องที่ ${slotIndex}${discardedCards.length > 0 ? ` (จ่าย Cost ${discardedCards.length} ใบ)` : ''}`],
+      [
+        `${me.name} อัญเชิญ Avatar "${handCard.card.name}" ลงช่องที่ ${slotIndex}${discardedCards.length > 0 ? ` (จ่าย Cost ${discardedCards.length} ใบ)` : ''}`,
+        ...summonHook.logs
+      ],
       'CARD_SUMMONED'
     );
 
@@ -3044,7 +3239,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           !nextState.pendingDeckChoice &&
           !nextState.pendingDeckSearchVerification
         ) {
-          nextState = sendResolvedMagicToHell(nextState, meId, handCard);
+          nextState = finalizeResolvedMagic(nextState, meId, handCard);
         }
         noteManualResolutionFromLogs(handCard, res.logs, nextState);
         setGameState(nextState);
@@ -3293,7 +3488,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         !nextState.pendingDeckSearchVerification
       ) {
         // Rulebook "Normal Magic": resolved Magic leaves the Magic Zone for Hell.
-        nextState = sendResolvedMagicToHell(nextState, meId, pendingAbility.sourceCard);
+        nextState = finalizeResolvedMagic(nextState, meId, pendingAbility.sourceCard);
       }
       setGameState(nextState);
       setPendingAbility(null);
@@ -3579,6 +3774,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       setInspectedCard(cons);
       return;
     }
+    const engineAbilities = deriveLegalActivatedAbilities(gameState, meId, cons, 'constructZone');
+    if (engineAbilities.length > 0) {
+      const ready = engineAbilities.find(a => a.canActivate);
+      if (ready) {
+        startActivateEngineAbility(cons, ready);
+        return;
+      }
+      setInspectedCard(cons);
+      return;
+    }
     if (activeRuleMode === 'HYBRID' && shouldAttemptAiResolution(cons.card)) {
       setInspectedCard(cons);
       return;
@@ -3702,7 +3907,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
                       onInspect={() => setInspectedCard(avatar)}
                     />
-                    <AvatarStatusChips avatar={avatar} />
+                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} />
                     {(isAttackDeclared || pendingAbility) && (
                       <div className="pointer-events-none absolute -bottom-1 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] text-white shadow">
                         เป้าหมาย
@@ -3712,7 +3917,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 ))
               )}
               {boardPlayer.magicZone.map(m => (
-                <MagicChip key={m.instanceId} card={m.card} small onClick={() => setInspectedCard(m)} />
+                <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} small onClick={() => setInspectedCard(m)} />
               ))}
               {boardPlayer.constructZone.map(c => {
                 const isConstructTarget = canTargetOpponentConstruct(boardPlayerId, c.instanceId);
@@ -3849,7 +4054,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               {boardPlayer.magicZone.length > 0 && (
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                   {boardPlayer.magicZone.map(m => (
-                    <MagicChip key={m.instanceId} card={m.card} small onClick={() => setInspectedCard(m)} />
+                    <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} small onClick={() => setInspectedCard(m)} />
                   ))}
                 </div>
               )}
@@ -3914,7 +4119,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
                       onInspect={() => setInspectedCard(avatar)}
                     />
-                    <AvatarStatusChips avatar={avatar} />
+                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} />
                     {(isAttackDeclared || pendingAbility) && (
                       <div className="pointer-events-none absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1.5 py-0.5 text-[8px] text-white shadow">
                         เป้าหมาย
@@ -4263,42 +4468,72 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </div>
               <div className="flex items-center gap-1.5 mt-1 overflow-x-auto no-scrollbar">
                 {me.constructZone.length === 0 ? null : (
-                  me.constructZone.map(cons => (
-                    <MagicChip
-                      key={cons.instanceId}
-                      card={cons.card}
-                      tone="construct"
-                      netPower={calculateNetPower(cons)}
-                      onClick={() => handleConstructClick(cons)}
-                    />
-                  ))
+                  me.constructZone.map(cons => {
+                    const hasReady = deriveLegalActivatedAbilities(gameState, meId, cons, 'constructZone').some(a => a.canActivate);
+                    return (
+                      <MagicChip
+                        key={cons.instanceId}
+                        card={cons.card}
+                        displayName={cons.nameOverride}
+                        tone="construct"
+                        netPower={calculateNetPower(cons)}
+                        hasReadyAbility={hasReady}
+                        onClick={() => handleConstructClick(cons)}
+                      />
+                    );
+                  })
                 )}
               </div>
             </div>
 
             {/* Land Magic Zone (Center ~20% -> col-span-2) */}
-            <div
-              onClick={() => gameState.landMagicZone && setInspectedCard(gameState.landMagicZone)}
-              className="bot-zone col-span-2 rounded-xl p-1.5 flex flex-col items-center justify-center text-center cursor-pointer hover:border-amber-400 transition"
-            >
-              <span className="text-[10px] font-black tracking-wider text-amber-400 leading-tight">LAND</span>
-              {gameState.landMagicZone ? (
-                <>
-                  <img
-                    src={gameState.landMagicZone.card.imageUrl}
-                    alt=""
-                    crossOrigin="anonymous"
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                    className="mt-1 h-8 w-6 shrink-0 rounded object-cover"
-                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
-                  />
-                  <span className="text-[9px] text-white font-semibold mt-0.5 truncate max-w-full">
-                    {gameState.landMagicZone.card.name}
-                  </span>
-                </>
-              ) : null}
-            </div>
+            {(() => {
+              const landCard = gameState.landMagicZone;
+              const readyLandAbility = landCard
+                ? deriveLegalActivatedAbilities(gameState, meId, landCard, 'landMagicZone').find(a => a.canActivate)
+                : undefined;
+              return (
+                <div
+                  onClick={() => landCard && setInspectedCard(landCard)}
+                  className={`bot-zone col-span-2 rounded-xl p-1.5 flex flex-col items-center justify-center text-center cursor-pointer transition ${
+                    readyLandAbility
+                      ? 'border-amber-400 ring-1 ring-amber-400/70 shadow-[0_0_12px_rgba(251,191,36,0.3)] hover:border-amber-300'
+                      : 'hover:border-amber-400'
+                  }`}
+                >
+                  <span className="text-[10px] font-black tracking-wider text-amber-400 leading-tight">LAND</span>
+                  {landCard ? (
+                    <>
+                      <img
+                        src={landCard.card.imageUrl}
+                        alt=""
+                        crossOrigin="anonymous"
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="mt-1 h-8 w-6 shrink-0 rounded object-cover"
+                        onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                      />
+                      <span className="text-[9px] text-white font-semibold mt-0.5 truncate max-w-full">
+                        {landCard.nameOverride ?? landCard.card.name}
+                      </span>
+                      {readyLandAbility && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            startActivateEngineAbility(landCard, readyLandAbility);
+                          }}
+                          className="mt-0.5 inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-px text-[8px] font-black text-slate-950 shadow hover:bg-amber-400"
+                        >
+                          <Zap className="h-2.5 w-2.5" />
+                          สั่งใช้
+                        </button>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              );
+            })()}
 
             {/* Dark Dimension Zone (Rule Book 3.2 Zone 7 — มิติมืด, public banish pile) */}
             <div
@@ -4394,6 +4629,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                         performAvatarSummon(choice.handCard, choice.discardIds, choice.paidCost, slot);
                       };
                       if (occupant) {
+                        const readyAvatarAbility =
+                          !pendingSummonSlot && !pendingAbility && isMyTurn && gameState.currentPhase === 'MAIN'
+                            ? deriveLegalActivatedAbilities(gameState, meId, occupant, 'avatarZone').find(a => a.canActivate)
+                            : undefined;
                         return (
                           <div key={slot} className="relative flex flex-col items-center">
                             <CardView
@@ -4404,10 +4643,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                               onClick={pendingSummonSlot && legal ? placeHere : () => handleAvatarClick(occupant, true)}
                               onInspect={() => setInspectedCard(occupant)}
                             />
-                            <AvatarStatusChips avatar={occupant} />
+                            <AvatarStatusChips avatar={occupant} turnNumber={gameState.turnNumber} />
                             <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-slate-950/80 px-0.5 text-[7px] font-bold leading-tight text-amber-300/80">
                               {slot}
                             </span>
+                            {readyAvatarAbility && (
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  startActivateEngineAbility(occupant, readyAvatarAbility);
+                                }}
+                                title={readyAvatarAbility.label}
+                                className="absolute -top-2 right-0 z-30 inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-[8px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
+                              >
+                                <Zap className="h-2.5 w-2.5" />
+                                สั่งใช้
+                              </button>
+                            )}
                             {selectedAttackerId === occupant.instanceId && (
                               <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-black text-[8px] px-1.5 py-0.5 rounded shadow">
                                 โจมตี!
@@ -4455,9 +4708,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
                   <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
                     {me.magicZone.length === 0 ? null : (
-                      me.magicZone.map(m => (
-                        <MagicChip key={m.instanceId} card={m.card} onClick={() => setInspectedCard(m)} />
-                      ))
+                      me.magicZone.map(m => {
+                        const readyMagicAbility = deriveLegalActivatedAbilities(gameState, meId, m, 'magicZone').find(a => a.canActivate);
+                        return (
+                          <MagicChip
+                            key={m.instanceId}
+                            card={m.card}
+                            displayName={m.nameOverride}
+                            hasReadyAbility={!!readyMagicAbility}
+                            onClick={() => readyMagicAbility ? startActivateEngineAbility(m, readyMagicAbility) : setInspectedCard(m)}
+                          />
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -5587,6 +5849,24 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         />
       )}
 
+      {/* Authoritative Engine Activated Ability Modal (สั่งใช้ / เทิร์นละครั้ง สั่งใช้) */}
+      {pendingActivateAbility && (
+        <ActivateAbilityModal
+          state={gameState}
+          actorId={meId}
+          sourceCard={pendingActivateAbility.sourceCard}
+          ability={pendingActivateAbility.ability}
+          onConfirm={bindings =>
+            executeEngineActivatedAbility(
+              pendingActivateAbility.sourceCard,
+              pendingActivateAbility.ability,
+              bindings
+            )
+          }
+          onClose={() => setPendingActivateAbility(null)}
+        />
+      )}
+
       {/* Card Detail Inspection Modal */}
       <CardDetailModal
         cardInstance={liveInspectedCard}
@@ -5597,6 +5877,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         onManualOverride={liveInspectedCard && canUseManualEscapeHatch
           ? () => openManualOverrideEscapeHatch(liveInspectedCard)
           : undefined}
+        engineActivatedAbilities={inspectedEngineAbilities}
+        onActivateEngineAbility={ability => {
+          if (liveInspectedCard) startActivateEngineAbility(liveInspectedCard, ability);
+        }}
         activatedClauses={inspectedActivatedClauses}
         aiCompiling={inspectedAiCompiling}
         aiActivationMessage={inspectedAiMessage}

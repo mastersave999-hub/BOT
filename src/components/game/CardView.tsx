@@ -71,6 +71,7 @@ export const CardView: React.FC<CardProps> = ({
     );
   }
 
+  const displayName = cardInstance.nameOverride ?? card.name;
   const frameGradient = FRAME_GRADIENT[card.color] ?? DEFAULT_FRAME_GRADIENT;
   const badgeSize = BADGE_SIZE[size];
   const showCost = (card.cost ?? 0) > 0;
@@ -87,7 +88,7 @@ export const CardView: React.FC<CardProps> = ({
       className={`group relative ${sizeClasses} rounded-lg transition-all duration-200 hover:scale-105 hover:-translate-y-0.5 hover:z-20 cursor-pointer ${
         isRested ? 'rotate-90 origin-center my-3' : ''
       } ${isSelected ? 'scale-[1.06] -translate-y-1' : ''} ${className}`}
-      title={card.name}
+      title={displayName}
     >
       {/* Color-coded frame: a 2px gradient bezel around the art window. */}
       <div
@@ -101,7 +102,7 @@ export const CardView: React.FC<CardProps> = ({
           {card.imageUrl ? (
             <img
               src={card.imageUrl}
-              alt={card.name}
+              alt={displayName}
               referrerPolicy="no-referrer"
               crossOrigin="anonymous"
               className="absolute inset-0 h-full w-full object-cover"
@@ -114,12 +115,12 @@ export const CardView: React.FC<CardProps> = ({
           ) : null}
           {/* Name fallback: only visible when the card has no artwork or it fails to load. */}
           <div className="absolute inset-0 flex items-center justify-center p-1 text-center font-semibold leading-tight text-slate-200">
-            {card.name}
+            {displayName}
           </div>
 
           {/* Name scrim: appears on hover so board cards stay pure art at rest. */}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 translate-y-1 bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent px-1 pb-0.5 pt-2 opacity-0 transition-all duration-200 group-hover:translate-y-0 group-hover:opacity-100">
-            <span className="block truncate text-center font-bold leading-tight text-amber-100">{card.name}</span>
+            <span className="block truncate text-center font-bold leading-tight text-amber-100">{displayName}</span>
           </div>
 
           {/* Holo sheen sweep on hover. */}

@@ -235,7 +235,7 @@ export function matchesCardName(cardName: string, reference: NameReference, alia
 }
 
 function parseEffectSelector(source: string): CardTextSelector | undefined {
-  const selected = source.match(/(?:เลือก|หยิบ|นำ)\s*((?:Avatar|Construct|Magic|LIFE Card)[^:\n]{0,140}?\d+\s*ใบ)/);
+  const selected = source.match(/(?:เลือก|หยิบ|นำ)\s*((?:Avatar|Construct|Magic|LIFE Card)[^:\n]{0,140}?\d+\s*ใบ(?:\s+ใน\s+Avatar Zone)?(?:\s+ที่มี[^:\n]{0,100}?(?=\s+(?:นำ|ทำลาย|เปลี่ยน|มาไว้|ได้รับ|POWER)|$))?)/);
   const targetText = selected?.[1] ?? source;
   return parseSelector(targetText);
 }
@@ -405,16 +405,19 @@ function parseCost(source: string): CardTextCost | undefined {
   // Restriction text after "แล้วเลือก/แล้วนำ/แล้วหยิบ" describes the effect's target,
   // not the cost payment; the cost selector must not absorb it (e.g. Asgard's
   // "ทิ้งการ์ด 1 ใบ แล้วเลือก Avatar …" discards any card, not an Avatar).
+  // Also slice from the matched cost verb so preceding gate conditions
+  // (e.g. "ถ้าใน Construct Zone ฝ่ายเรามี \"ยานรายการ เถียงทันหน่วง\" ทิ้งการ์ดบนมือ 1 ใบ")
+  // never bleed into the cost selector.
   const costScope = source.split(/\s+แล้ว(?:เลือก|นำ|หยิบ)\s+/)[0];
-  let match = source.match(/ทิ้ง(?:การ์ด|Avatar|Construct|Magic)?[^:]{0,100}?(\d+)\s*ใบ/);
-  if (match) return { kind: 'discard_from_hand', count: Number(match[1]), selector: parseSelector(costScope) };
-  match = source.match(/เซ่นไหว้[^:]{0,100}?(\d+)\s*ใบ/);
-  if (match) return { kind: 'sacrifice_avatar', count: Number(match[1]), selector: parseSelector(costScope) };
-  match = source.match(/ธรณีสูบ[^\d]*(\d+)\s*ใบ/);
+  let match = costScope.match(/ทิ้ง(?:การ์ด|Avatar|Construct|Magic)?[^:]{0,100}?(\d+)\s*ใบ/);
+  if (match) return { kind: 'discard_from_hand', count: Number(match[1]), selector: parseSelector(costScope.slice(match.index ?? 0)) };
+  match = costScope.match(/เซ่นไหว้[^:]{0,100}?(\d+)\s*ใบ/);
+  if (match) return { kind: 'sacrifice_avatar', count: Number(match[1]), selector: parseSelector(costScope.slice(match.index ?? 0)) };
+  match = costScope.match(/ธรณีสูบ[^\d]*(\d+)\s*ใบ/);
   if (match) return { kind: 'mill', count: Number(match[1]) };
-  match = source.match(/เนรเทศ[^\d]*(\d+)\s*ใบ/);
-  if (match) return { kind: 'banish', count: Number(match[1]), selector: parseSelector(costScope) };
-  match = source.match(/(หงาย|คว่ำ)\s*LIFE Card\s*(\d+)\s*ใบ/);
+  match = costScope.match(/เนรเทศ[^\d]*(\d+)\s*ใบ/);
+  if (match) return { kind: 'banish', count: Number(match[1]), selector: parseSelector(costScope.slice(match.index ?? 0)) };
+  match = costScope.match(/(หงาย|คว่ำ)\s*LIFE Card\s*(\d+)\s*ใบ/);
   if (match) return { kind: 'flip_life', face: match[1] === 'หงาย' ? 'up' : 'down', count: Number(match[2]) };
   return undefined;
 }
@@ -507,6 +510,7 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactBt09061 = /^เลือก Avatar ของเราที่ POWER ตั้งแต่ 8 ขึ้นไปและกำลังต่อสู้อยู่\s+ถ้า Avatar ของเราทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้ได้สำเร็จ\s*:\s*หงาย LIFE Card ใบบนสุดของฝ่ายตรงข้าม 1 ใบ$/.test(source);
   const exactBt09062 = /^เมื่อเข้าสู่ Battle Phase\s*:\s*ในเทิร์นนี้ Avatar ทุกใบบนสนามของทั้ง 2 ฝ่ายจะ\s*สูญเสียความสามารถและความสามารถที่ได้รับมาทั้งหมดจนจบเทิร์น$/.test(source);
   const exactCc01059 = /^เทิร์นละครั้ง\s+สามารถทิ้งการ์ดจากมือ 1 ใบ\s*:\s*เลือกการ์ด Avatar จากในนรก 1 ใบที่ Cost ไม่เกิน 3 ขึ้นมือได้/.test(source);
+  const exactCc02042Scout = /^สอดแนม\s*2\s*ใบ\s*:\s*เลือก\s+การ์ด\s+สีฟ้า\s+จากที่\s+สอดแนม\s+1\s*ใบ\s+ขึ้นมือ\s+ที่เหลือนำไปไว้ใต้\s*Deck$/.test(source);
   const exactCc02042Place = /^จากนั้นนำการ์ดใบนี้\s+วางไว้บน Magic Zone$/.test(source);
   const exactCc02042Wait = /^สามารถสั่งใช้ได้หลังจากการ์ดใบนี้ถูกวางไว้ใน Magic Zone แล้ว\s*1\s*เทิร์น$/.test(source);
   const exactCc02042Activate = /^สั่งใช้\s+จาก Magic Zone\s+ทำลายการ์ดใบนี้\s*:\s*อัญเชิญ Avatar สีฟ้า 1 ใบ จากมือทันที\s+โดยที่ Avatar ใบนั้นจะค่า Cost ลด 2$/.test(source);
@@ -522,7 +526,7 @@ function parseClause(source: string): ParsedCardTextClause {
     exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2;
   const rraiwaEffectHandled = Boolean(exactBt04041) || exactBt06014LastWords || exactBt06016 || exactBt06066 ||
     exactBt09018 || exactBt09020Hand || exactBt09020Juti || exactBt09061 || exactBt09062 || exactCc01059 ||
-    exactCc02042Activate || exactKd01015Exec || exactKd03017 || exactKd04020 || exactKd02022 || exactKd02023;
+    exactCc02042Scout || exactCc02042Activate || exactKd01015Exec || exactKd03017 || exactKd04020 || exactKd02022 || exactKd02023;
 
   const recognizedInherentRule = rraiwaInherent ||
     /ไม่ถูกทำลายจากการต่อสู้จาก Avatar ที่ POWER น้อยกว่า \d+/.test(source) && /ไม่ถูกทำลายจากความสามารถของ Magic Card/.test(source) ||
@@ -576,6 +580,7 @@ function parseClause(source: string): ParsedCardTextClause {
     if (keyword === 'เทิร์นละครั้ง') return { keyword, kind: 'ONCE_PER_TURN' };
     if (keyword === 'ต่อเนื่อง') return { keyword, kind: 'CONTINUOUS' };
     if (keyword === 'สั่งใช้' && timing.mode === 'ACTIVATED') return { keyword, kind: 'ACTIVATED', ...(timing.event ? { event: timing.event } : {}) };
+    if (recognizedInherentRule && keyword === 'สั่งใช้') return { keyword, kind: 'INHERENT_RULE' };
     if (keyword === 'อัตโนมัติ' || keyword === 'สั่งใช้' || ['จุติ', 'คำสั่งเสีย', 'พอดี'].includes(keyword) || timing.event) {
       return { keyword, kind: 'TRIGGER', ...(timing.event ? { event: timing.event } : {}) };
     }
@@ -622,6 +627,11 @@ function parseClause(source: string): ParsedCardTextClause {
   if (exactBt09061) effects.push({ kind: 'bt09_061_watch_battle_win', target: 'selected_avatar' });
   if (exactBt09062) effects.push({ kind: 'blank_avatar_abilities', targetScope: 'ALL_FIELD' });
   if (exactCc01059) effects.push({ kind: 'hospital_recover_from_hell' });
+  if (exactCc02042Scout) effects.push({
+    kind: 'scout_cards', count: 2, destination: 'hand', selectionMin: 1, selectionMax: 1,
+    selectionSelector: { controller: 'self', cardTypes: [], colors: ['ฟ้า'], zones: [] },
+    unselectedDeckPosition: 'bottom'
+  });
   if (exactCc02042Activate) effects.push({ kind: 'survival_book_summon' });
   if (exactKd01015Exec) effects.push({ kind: 'kd01_015_choice' });
   if (exactKd03017) effects.push({ kind: 'blank_avatar_abilities', targetScope: 'SINGLE', target: 'selected_avatar' });
@@ -790,7 +800,7 @@ function parseClause(source: string): ParsedCardTextClause {
       unresolved.push('effect clause has no complete verified Phase 2 primitive mapping');
     }
   }
-  if (split.costText && !cost) unresolved.push('cost syntax is not represented by a validated typed cost primitive');
+  if (split.costText && !cost && !(rraiwaEffectHandled && !exactCc01059)) unresolved.push('cost syntax is not represented by a validated typed cost primitive');
   if (split.costText && cost && cost.kind !== 'discard_from_hand' && cost.kind !== 'sacrifice_avatar') unresolved.push('typed cost primitive is not part of the Phase 2 atomic effect resolver');
   const keywordOnly = effects.length === 0 && keywordSpecs.some(spec => spec.kind === 'COMBAT_KEYWORD') && !split.costText && !/(?:เลือก|จั่ว|POWER\s*[+-]|POWER\s*(?:เท่ากับ|เป็น)|หงาย LIFE|คว่ำ LIFE|ทำลาย|กลับขึ้นมือ|เนรเทศ|สอดแนม|ธรณีสูบ|นำ.*(?:Deck|นรก)|อัญเชิญ)/i.test(effectText);
   if (!effects.length && !keywordOnly && !continuousAura && !equipRestriction && attachedPowerModifier === undefined && !attachedEndPhaseReady && !recognizedInherentRule && !unresolved.length) unresolved.push('effect clause has no complete verified Phase 2 primitive mapping');
@@ -1057,6 +1067,7 @@ export function toEffectPlan(
     targetInstanceIds.length === 0;
   const allowFlexibleTargets = clause.effects.some(effect =>
     effect.kind === 'bt09_020_hand_summon' || effect.kind === 'survival_book_summon' ||
+    effect.kind === 'hospital_recover_from_hell' ||
     effect.kind === 'kd01_015_choice' || effect.kind === 'kd04_020_battle_mod_recover' ||
     effect.kind === 'bt06_014_last_words_send_servant'
   );
@@ -1191,7 +1202,7 @@ export function activateRegisteredCardTextAbility(
   state: GameState,
   sourceInstanceId: string,
   abilityIndex: number,
-  bindings: { costInstanceIds?: string[]; targetInstanceIds?: string[] } = {}
+  bindings: { actorId?: string; costInstanceIds?: string[]; targetInstanceIds?: string[] } = {}
 ): import('./effectResolver').EffectResolution {
   const fieldCards = state.playerOrder.flatMap(playerId => {
     const player = state.players[playerId];
@@ -1205,6 +1216,14 @@ export function activateRegisteredCardTextAbility(
     fromHand = !!source;
   }
   if (!source) return { ok: false, state, logs: [], reason: 'Activated ability source card was not found' };
+  const isLandMagic = state.landMagicZone?.instanceId === source.instanceId;
+  const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+  // Rule Book 3.2 p.2: Land Magic Zone is shared by all players, so either player
+  // can activate a Land Magic's ability during their own Main Phase.
+  const actorId = bindings.actorId ?? (isLandMagic ? activePlayerId : source.controllerId);
+  if (!isLandMagic && actorId !== source.controllerId) {
+    return { ok: false, state, logs: [], reason: 'Only the card controller can activate this ability' };
+  }
   const parsedAbilities = source.registeredActivatedAbilities?.length
     ? source.registeredActivatedAbilities
     : parseCardText(source.card).clauses.filter(c => c.timing.mode === 'ACTIVATED');
@@ -1216,20 +1235,19 @@ export function activateRegisteredCardTextAbility(
   if (!fromHand && source.card.type === 'Avatar' && source.abilitiesBlankedUntilTurnNumber !== undefined && source.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
     return { ok: false, state, logs: [], reason: 'Avatar has lost all abilities until end of turn' };
   }
-  if (isHospitalRestrictedThisTurn(state, source.controllerId, source.card.name)) {
+  if (!isLandMagic && isHospitalRestrictedThisTurn(state, actorId, source.card.name)) {
     return { ok: false, state, logs: [], reason: 'Card recovered by โรงบาล cannot use abilities this turn' };
   }
-  const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
   const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้/.test(clause.source);
   const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
   const timingAllowed = explicitlyOpponentTurn
-    ? activePlayerId !== source.controllerId
-    : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === source.controllerId
-      : state.currentPhase === 'MAIN' && activePlayerId === source.controllerId;
+    ? activePlayerId !== actorId
+    : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === actorId
+      : state.currentPhase === 'MAIN' && activePlayerId === actorId;
   if (!timingAllowed) return { ok: false, state, logs: [], reason: 'Activated ability timing is not currently permitted' };
-  const player = state.players[source.controllerId];
+  const player = state.players[actorId];
   if (!player) return { ok: false, state, logs: [], reason: 'Ability controller does not exist' };
-  const usageKey = `${state.turnNumber}:${source.controllerId}:${source.instanceId}:card-text:${abilityIndex}`;
+  const usageKey = `${state.turnNumber}:${actorId}:${source.instanceId}:card-text:${abilityIndex}`;
   if (clause.timing.frequency === 'ONCE_PER_TURN' && state.triggerUsage?.includes(usageKey)) {
     return { ok: false, state, logs: [], reason: 'Activated ability has already been used this turn' };
   }
@@ -1237,7 +1255,7 @@ export function activateRegisteredCardTextAbility(
   if (magicType && player.usedMagicTypesThisTurn.has(magicType)) {
     return { ok: false, state, logs: [], reason: `${magicType} Magic quota has already been used this turn` };
   }
-  const plan = toEffectPlan(clause, source.controllerId, bindings.costInstanceIds, state, bindings.targetInstanceIds, source.instanceId);
+  const plan = toEffectPlan(clause, actorId, bindings.costInstanceIds, state, bindings.targetInstanceIds, source.instanceId);
   if (!plan) return { ok: false, state, logs: [], reason: 'Activated ability has unresolved costs, targets, or effects' };
   const stagedPlayer = {
     ...player,

@@ -1,5 +1,6 @@
 import type { CardInstance, DeferredReactionAction, GameState, MagicSubtype } from '../types';
 import {
+  applySummonCostHooks,
   beginEndPhaseDiscard,
   declineExitPrevention,
   discardToHandLimit,
@@ -12,7 +13,7 @@ import {
   getGemPaymentCardUnavailableReason,
   validateGemPayment
 } from '../gemPayment';
-import { deriveLegalAvatarActions, deriveLegalHandActions, type HandActionKind } from '../legalActions';
+import { deriveLegalActivatedAbilities, deriveLegalAvatarActions, deriveLegalHandActions, type ActivatedAbilitySourceZone, type HandActionKind, type LegalActivatedAbility } from '../legalActions';
 import {
   avatarHasKeyword,
   executeCardAbility,
@@ -24,6 +25,7 @@ import {
 import {
   canCancelMagicCard,
   effectiveMagicSubtype,
+  finalizeResolvedMagic,
   getEligibleReactionCards,
   openReactionWindow,
   passReactionPriority,
@@ -32,9 +34,10 @@ import {
 } from '../reactionEngine';
 import { calculateNetPower } from '../layers';
 import { checkModificationEquip } from '../equipLegality';
-import { confirmAttackTarget, declareAttack, resolveDeclaredBattle, validateAttackTarget } from '../combatKeywords';
+import { battlePower, confirmAttackTarget, declareAttack, resolveDeclaredBattle, validateAttackTarget } from '../combatKeywords';
 import { recomputeContinuousEffects } from '../continuousEffects';
 import { resolveAvatarCombat } from '../combatEngine';
+import { activateRegisteredCardTextAbility } from '../cardTextAdapter';
 import { confirmNoSearchTarget, resolveDeckChoice } from '../deckOperations';
 import { resolveHellChoice } from '../hellChoice';
 import { resolveModalChoice } from '../modalChoice';
@@ -339,15 +342,19 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
     return { kind: 'WAITING', state, logs: [], reason: 'Deck choice is not authorized for the AI' };
   }
   const deckOwner = state.players[pending.deckOwnerId];
-  const candidates = pending.candidateInstanceIds
+  const selectableIds = pending.selectableInstanceIds ?? pending.candidateInstanceIds;
+  const candidates = selectableIds
     .map(instanceId => deckOwner?.deck.find(card => card.instanceId === instanceId))
     .filter((card): card is CardInstance => !!card)
     .sort((a, b) => deckChoiceCandidateScore(b) - deckChoiceCandidateScore(a));
   const goodCount = candidates.filter(card => deckChoiceCandidateScore(card) > 0).length;
-  const selectCount = Math.min(pending.maxSelect, Math.max(pending.minSelect, goodCount));
+  const selectCount = Math.min(pending.maxSelect, candidates.length, Math.max(pending.minSelect, goodCount));
   const selected = candidates.slice(0, Math.max(0, selectCount)).map(card => card.instanceId);
+  const selectedSet = new Set(selected);
+  const unselectedIds = pending.candidateInstanceIds.filter(id => !selectedSet.has(id));
   const result = resolveDeckChoice(state, aiPlayerId, selected, pending.expectedRevision, {
-    commandId: pending.commandId ?? `ai-deck-choice:${pending.expectedRevision}:${aiPlayerId}`
+    commandId: pending.commandId ?? `ai-deck-choice:${pending.expectedRevision}:${aiPlayerId}`,
+    ...(pending.bottomOrderAllowed ? { bottomOrderIds: unselectedIds } : {})
   });
   if (!result.ok) {
     return { kind: 'WAITING', state, logs: [], reason: result.reason ?? 'Deck choice failed' };
@@ -357,7 +364,7 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
       .map(instanceId => deckOwner?.deck.find(card => card.instanceId === instanceId)?.card.name)
       .filter(Boolean).map(name => `"${name}"`).join(', ')
     : 'ไม่เลือกการ์ด';
-  const logs = [`${state.players[aiPlayerId]?.name ?? aiPlayerId} เลือกการ์ดจาก ${pending.kind === 'SCOUT' ? 'Scout' : 'Deck Search'}: ${chosenNames} (ส่วนที่เหลือถูกสับตามกติกา)`];
+  const logs = [`${state.players[aiPlayerId]?.name ?? aiPlayerId} เลือกการ์ดจาก ${pending.kind === 'SCOUT' ? 'Scout' : 'Deck Search'}: ${chosenNames}`];
   const deckOut = detectDeckOut(result.state);
   return {
     kind: 'APPLIED',
@@ -519,6 +526,44 @@ export function chooseAiReaction(state: GameState, aiPlayerId: string): Reaction
     }
   }
 
+  // BEFORE_PHASE_CHANGE -> BATTLE: BT09-062 (ตัดเน็ต) blanks all Avatars on the field.
+  if (trigger.type === 'BEFORE_PHASE_CHANGE' && trigger.nextPhase === 'BATTLE') {
+    const cutNet = eligible.find(card => /เมื่อเข้าสู่ Battle Phase/.test(card.card.mainEffect ?? ''));
+    const opponentHasAbilityAvatar = state.playerOrder.some(id => id !== aiPlayerId &&
+      (state.players[id]?.avatarZone ?? []).some(av => (av.card.mainEffect ?? '').trim().length > 0));
+    if (cutNet && opponentHasAbilityAvatar) {
+      return { play: cutNet, reason: 'ตัดความสามารถของ Avatar ทุกใบบนสนามก่อนเข้าสู่ Battle Phase' };
+    }
+    return null;
+  }
+
+  // ABILITY_USED by opponent Avatar: KD03-017 (เชาว์ปัญญาลิง - ชิงปัญญาเรา).
+  if (trigger.type === 'ABILITY_USED' && trigger.actorId !== aiPlayerId && trigger.sourceInstanceId) {
+    const blankReact = eligible.find(card => /เมื่อฝ่ายตรงข้ามใช้ความสามารถของ Avatar/.test(card.card.mainEffect ?? ''));
+    if (blankReact) {
+      return { play: blankReact, targetAvatarId: trigger.sourceInstanceId, reason: 'ปิดความสามารถของ Avatar ฝ่ายตรงข้ามจนจบเทิร์น' };
+    }
+    return null;
+  }
+
+  // Own battle reactions: BT09-061 (POWER >= 8 battle win -> flip opponent LIFE) and KD04-020 (Mod recover + -1 POWER).
+  if (trigger.type === 'ATTACK_DECLARED' && trigger.actorId === aiPlayerId && trigger.targetInstanceId) {
+    const ownAttacker = state.players[aiPlayerId]?.avatarZone.find(card => card.instanceId === trigger.targetInstanceId);
+    if (ownAttacker && calculateNetPower(ownAttacker) >= 8) {
+      const bt09061 = eligible.find(card => /POWER ตั้งแต่ 8 ขึ้นไป/.test(card.card.mainEffect ?? ''));
+      if (bt09061) {
+        return { play: bt09061, targetAvatarId: ownAttacker.instanceId, reason: 'เตรียมหงาย LIFE ฝ่ายตรงข้ามเมื่อชนะการต่อสู้' };
+      }
+    }
+    const ownHasModInHell = (state.players[aiPlayerId]?.hell ?? []).some(c => c.card.type === 'Magic' && c.card.subtype === 'Modification');
+    if (ownAttacker && ownHasModInHell) {
+      const kd04020 = eligible.find(card => /เลือก Modification Magic จากในนรกฝ่ายเรา/.test(card.card.mainEffect ?? ''));
+      if (kd04020) {
+        return { play: kd04020, reason: 'เก็บ Modification จากนรกขึ้นมือและลด POWER คู่ต่อสู้' };
+      }
+    }
+  }
+
   const attackDeclaredByOpponent = trigger.type === 'ATTACK_DECLARED' &&
     !!trigger.targetInstanceId &&
     state.playerOrder.some(id => id !== aiPlayerId &&
@@ -648,10 +693,12 @@ function resolveAiCombat(
     };
   }
 
-  const layerFourPower = attacker.layerModifiers
-    .filter(modifier => modifier.layer === 4)
-    .reduce((total, modifier) => total + modifier.powerMod, 0);
-  const preview = resolveAvatarCombat(attacker, target, declared.battleContext!.snapshotPower + layerFourPower);
+  const preview = resolveAvatarCombat(
+    attacker,
+    target,
+    battlePower(declared.battleContext!.snapshotPower, attacker),
+    declared.turnNumber
+  );
   const leavingAvatars = [
     ...(preview.attackerDestroyed ? [attacker] : []),
     ...(preview.defenderDestroyed ? [target] : [])
@@ -1051,7 +1098,7 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
         !nextState.pendingDeckChoice &&
         !nextState.pendingDeckSearchVerification
       ) {
-        nextState = sendResolvedMagicToHell(nextState, aiPlayerId, action.sourceCard);
+        nextState = finalizeResolvedMagic(nextState, aiPlayerId, action.sourceCard);
       }
       logs.push(...result.logs);
       break;
@@ -1214,6 +1261,8 @@ export function chooseMainPhaseAction(state: GameState, aiPlayerId: string): Sco
         }
       } else if (action.kind === 'SET') {
         score = 5;
+      } else if (action.kind === 'ACTIVATE_HAND') {
+        score = 12 + card.card.power / 10;
       } else {
         continue; // CAST_REACT belongs to the reaction policy, not the Main Phase
       }
@@ -1274,6 +1323,37 @@ export function applyHandAction(
     : '';
   const aiName = ai.name;
 
+  if (handCard.card.type === 'Avatar' && kind === 'ACTIVATE_HAND') {
+    const abilities = deriveLegalActivatedAbilities(state, aiPlayerId, handCard, 'hand').filter(a => a.canActivate);
+    const ability = abilities[0];
+    if (!ability) return null;
+    const sacrificeIds = ability.costSpec?.kind === 'optional_servant_sacrifice'
+      ? ability.costSpec.candidateIds.slice(0, ability.costSpec.maxCount)
+      : [];
+    const activated = activateRegisteredCardTextAbility(state, handCard.instanceId, ability.abilityIndex, {
+      actorId: aiPlayerId,
+      targetInstanceIds: sacrificeIds
+    });
+    if (!activated.ok) return null;
+    let nextState = recomputeContinuousAuras(activated.state);
+    const logs = [`${aiName} สั่งใช้ความสามารถจากมือของ "${handCard.card.name}"${sacrificeIds.length ? ` (ส่งข้ารับใช้ ${sacrificeIds.length} ใบลงนรก)` : ''}`];
+    const summoned = nextState.players[aiPlayerId]?.avatarZone.find(c => c.instanceId === handCard.instanceId);
+    if (summoned && parseCardAbility(summoned.card).hasJuti) {
+      const galPower = calculateNetPower(summoned);
+      const validJutiTarget = nextState.playerOrder
+        .filter(id => id !== aiPlayerId)
+        .flatMap(id => nextState.players[id]?.avatarZone ?? [])
+        .filter(av => calculateNetPower(av) < galPower)
+        .sort((a, b) => calculateNetPower(b) - calculateNetPower(a))[0];
+      if (validJutiTarget) {
+        const jutiRes = executeCardAbility(nextState, aiPlayerId, summoned, 'SUMMON_JUTI', validJutiTarget.instanceId);
+        nextState = appendEventLog(jutiRes.state, jutiRes.logs, 'ABILITY', aiPlayerId);
+        logs.push(...jutiRes.logs);
+      }
+    }
+    return { state: appendEventLog(nextState, logs, 'ABILITY', aiPlayerId), logs };
+  }
+
   if (handCard.card.type === 'Avatar' && kind === 'SUMMON') {
     const summoned: CardInstance = { ...handCard, isFaceUp: true, isRested: false };
     let nextState: GameState = {
@@ -1288,8 +1368,12 @@ export function applyHandAction(
         }
       }
     };
-    nextState = recomputeContinuousAuras(nextState);
-    const logs = [`${aiName} อัญเชิญ Avatar "${handCard.card.name}" (PWR ${handCard.card.power})${paymentNote}`];
+    const costHookResult = applySummonCostHooks(nextState, aiPlayerId, discardedCards, summoned);
+    nextState = recomputeContinuousAuras(costHookResult.state);
+    const logs = [
+      `${aiName} อัญเชิญ Avatar "${handCard.card.name}" (PWR ${handCard.card.power})${paymentNote}`,
+      ...costHookResult.logs
+    ];
     const parsed = parseCardAbility(handCard.card);
     const summonWindow = openReactionWindow(
       nextState,
@@ -1307,14 +1391,9 @@ export function applyHandAction(
     if (summonWindow !== nextState) {
       return { state: summonWindow, logs };
     }
-    if (paidCost && parsed.hasJuti) {
-      const result = executeCardAbility(
-        nextState,
-        aiPlayerId,
-        summoned,
-        'SUMMON_JUTI',
-        parsed.needsTargetAvatar ? chooseAbilityTarget(nextState, aiPlayerId, parsed) : undefined
-      );
+    if (paidCost && parsed.hasJuti && !nextState.pendingDeckChoice) {
+      const targetId = parsed.needsTargetAvatar ? chooseAbilityTarget(nextState, aiPlayerId, parsed) : undefined;
+      const result = executeCardAbility(nextState, aiPlayerId, summoned, 'SUMMON_JUTI', targetId);
       nextState = appendEventLog(result.state, result.logs, 'ABILITY', aiPlayerId);
       logs.push(...result.logs);
     }
@@ -1480,7 +1559,7 @@ export function applyHandAction(
       !nextState.pendingDeckChoice &&
       !nextState.pendingDeckSearchVerification
     ) {
-      nextState = sendResolvedMagicToHell(nextState, aiPlayerId, handCard);
+      nextState = finalizeResolvedMagic(nextState, aiPlayerId, handCard);
     }
     return { state: nextState, logs: [`ร่าย Magic "${handCard.card.name}"`, ...result.logs] };
   }
@@ -1515,7 +1594,7 @@ export function advanceFromPhase(state: GameState, aiPlayerId: string, phase: 'M
   const nextPhase = phase === 'MAIN' ? nextPhaseAfterMain(state, aiPlayerId) : 'END';
   const reactionState = openReactionWindow(
     state,
-    { type: 'BEFORE_PHASE_CHANGE', actorId: aiPlayerId },
+    { type: 'BEFORE_PHASE_CHANGE', actorId: aiPlayerId, nextPhase },
     { type: 'ADVANCE_PHASE', actorId: aiPlayerId, nextPhase }
   );
   if (reactionState !== state) {
@@ -1528,12 +1607,81 @@ export function advanceFromPhase(state: GameState, aiPlayerId: string, phase: 'M
   return applyAiDeferredAction(state, { type: 'ADVANCE_PHASE', actorId: aiPlayerId, nextPhase }, aiPlayerId);
 }
 
+function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiStepOutcome | null {
+  const ai = state.players[aiPlayerId];
+  if (!ai) return null;
+  const sources: Array<{ card: CardInstance; zone: ActivatedAbilitySourceZone }> = [
+    ...ai.constructZone.map(card => ({ card, zone: 'constructZone' as const })),
+    ...ai.avatarZone.map(card => ({ card, zone: 'avatarZone' as const })),
+    ...ai.magicZone.map(card => ({ card, zone: 'magicZone' as const })),
+    ...(state.landMagicZone ? [{ card: state.landMagicZone, zone: 'landMagicZone' as const }] : [])
+  ];
+  for (const { card, zone } of sources) {
+    const abilities: LegalActivatedAbility[] = deriveLegalActivatedAbilities(state, aiPlayerId, card, zone)
+      .filter(ability => ability.canActivate);
+    for (const ability of abilities) {
+      let costInstanceIds: string[] = [];
+      let targetInstanceIds: string[] = [];
+      if (ability.targetSpec?.kind === 'hand_blue_avatar') {
+        const bestBlue = ability.targetSpec.candidateIds
+          .map(id => ai.hand.find(c => c.instanceId === id))
+          .filter((c): c is CardInstance => !!c)
+          .sort((a, b) => b.card.power - a.card.power)[0];
+        if (!bestBlue) continue;
+        const discounted = getEffectiveCost(state, aiPlayerId, bestBlue, { magicZoneDiscount: 2 });
+        const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, aiPlayerId, ai.hand);
+        const payment = discounted > 0
+          ? selectGemPayment(ai.hand, bestBlue, discounted, colorlessGemInstanceIds)
+          : [];
+        if (payment === null) continue;
+        targetInstanceIds = [bestBlue.instanceId];
+        costInstanceIds = payment;
+      } else {
+        if (ability.costSpec) {
+          if (ability.costSpec.kind === 'discard_from_hand') {
+            if (ai.hand.length <= ability.costSpec.minCount) continue; // keep at least 1 card unless free
+            const sortedDiscard = ability.costSpec.candidateIds
+              .map(id => ai.hand.find(c => c.instanceId === id))
+              .filter((c): c is CardInstance => !!c)
+              .sort((a, b) => a.card.power - b.card.power);
+            costInstanceIds = sortedDiscard.slice(0, ability.costSpec.minCount).map(c => c.instanceId);
+          } else if (ability.costSpec.kind === 'sacrifice_avatar') {
+            const weakest = ability.costSpec.candidateIds
+              .map(id => ai.avatarZone.find(c => c.instanceId === id))
+              .filter((c): c is CardInstance => !!c)
+              .sort((a, b) => calculateNetPower(a) - calculateNetPower(b));
+            costInstanceIds = weakest.slice(0, ability.costSpec.minCount).map(c => c.instanceId);
+          }
+          if (costInstanceIds.length < ability.costSpec.minCount) continue;
+        }
+        if (ability.targetSpec && ability.targetSpec.minCount > 0) {
+          targetInstanceIds = ability.targetSpec.candidateIds.slice(0, ability.targetSpec.minCount);
+          if (targetInstanceIds.length < ability.targetSpec.minCount) continue;
+        }
+      }
+      const activated = activateRegisteredCardTextAbility(state, card.instanceId, ability.abilityIndex, {
+        actorId: aiPlayerId,
+        costInstanceIds,
+        targetInstanceIds
+      });
+      if (!activated.ok) continue;
+      const recomputed = recomputeContinuousAuras(activated.state);
+      const logs = [`${ai.name} สั่งใช้ความสามารถของ "${card.card.name}" (${ability.label})`];
+      return { kind: 'APPLIED', state: appendEventLog(recomputed, logs, 'ABILITY', aiPlayerId), logs };
+    }
+  }
+  return null;
+}
+
 function runAiMainStep(state: GameState, aiPlayerId: string): AiStepOutcome {
   const choice = chooseMainPhaseAction(state, aiPlayerId);
-  if (!choice) return advanceFromPhase(state, aiPlayerId, 'MAIN');
-  const result = applyHandAction(state, aiPlayerId, choice.card, choice.kind);
-  if (!result) return advanceFromPhase(state, aiPlayerId, 'MAIN');
-  return { kind: 'APPLIED', state: result.state, logs: result.logs };
+  if (choice) {
+    const result = applyHandAction(state, aiPlayerId, choice.card, choice.kind);
+    if (result) return { kind: 'APPLIED', state: result.state, logs: result.logs };
+  }
+  const activated = tryAiFieldActivatedAbility(state, aiPlayerId);
+  if (activated) return activated;
+  return advanceFromPhase(state, aiPlayerId, 'MAIN');
 }
 
 function runAiBattleStep(state: GameState, aiPlayerId: string): AiStepOutcome {
