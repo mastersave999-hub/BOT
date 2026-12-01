@@ -540,9 +540,9 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       </header>
 
       {/* Title & Matchmaking hero */}
-      <main className="safe-x relative z-10 mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
+      <main className="safe-x relative z-10 mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center gap-3.5 py-4 text-center">
         {/* Official emblem in a gold ring */}
-        <div className="relative mb-1 h-24 w-24 sm:h-28 sm:w-28">
+        <div className="relative h-20 w-20 sm:h-24 sm:w-24">
           <span aria-hidden="true" className="absolute -inset-1.5 rounded-full border border-amber-500/45 shadow-[0_0_28px_rgba(251,191,36,0.2)]" />
           <img
             src={CARD_BACK_SRC}
@@ -552,19 +552,19 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
         </div>
 
         <div>
-          <h1 className="bg-gradient-to-b from-amber-100 via-amber-400 to-amber-600 bg-clip-text text-4xl font-black tracking-wide text-transparent drop-shadow-[0_2px_14px_rgba(251,191,36,0.28)] sm:text-5xl">
+          <h1 className="bg-gradient-to-b from-amber-100 via-amber-400 to-amber-600 bg-clip-text text-3xl font-black tracking-wide text-transparent drop-shadow-[0_2px_14px_rgba(251,191,36,0.28)] sm:text-4xl">
             ศึกตลิ่งชัน
           </h1>
-          <p className="mt-1 text-[11px] font-bold tracking-[0.35em] text-amber-400/85 sm:text-xs">
+          <p className="mt-0.5 text-[10px] font-bold tracking-[0.32em] text-amber-400/85 sm:text-xs">
             BATTLE OF TALINGCHAN ONLINE
           </p>
         </div>
 
-        <OrnamentDivider className="w-56 sm:w-72" />
+        <OrnamentDivider className="w-48 sm:w-64" />
 
         {/* Active deck selector pill */}
-        <div className="flex w-full max-w-sm flex-col items-center gap-2">
-          <div className="flex items-center gap-2 rounded-full border border-amber-500/45 bg-slate-950/85 px-4 py-1.5 shadow-lg">
+        <div className="flex w-full flex-col items-center gap-2">
+          <div className="flex items-center gap-2 rounded-full border border-amber-500/45 bg-slate-950/85 px-3.5 py-1 shadow-lg">
             <Library className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
             <span className="max-w-[11rem] truncate text-xs font-bold text-amber-200">{activeDeckName}</span>
             <span className="shrink-0 rounded-full border border-emerald-600/70 bg-emerald-950/75 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-emerald-300">
@@ -575,7 +575,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
 
           {/* Saved deck chips */}
           {deckSlots.length > 0 && (
-            <div className="no-scrollbar flex w-full max-w-sm items-center gap-2 overflow-x-auto pb-1">
+            <div className="no-scrollbar flex w-full items-center gap-1.5 overflow-x-auto pb-0.5">
               {deckSlots.map((deck) => (
                 <button
                   key={deck.id}
@@ -604,12 +604,12 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
         </div>
 
         {/* Primary & secondary triggers */}
-        <div className="flex w-full max-w-sm flex-col gap-2.5">
+        <div className="flex w-full flex-col gap-2.5">
           {resumableMatch && (
             <button
               type="button"
               onClick={resumeLocalMatch}
-              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-950/60 px-6 py-3 text-sm font-black text-emerald-100 shadow-lg transition hover:bg-emerald-900/70"
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-950/60 px-5 py-2.5 text-sm font-black text-emerald-100 shadow-lg transition hover:bg-emerald-900/70"
             >
               <Play className="h-4 w-4" aria-hidden="true" />
               กลับสู่เกมที่ยังไม่จบ
@@ -630,24 +630,24 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
           {/* AI Deck Code selector for Quick Match */}
           <div
             data-testid="ai-deck-bar"
-            className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-slate-950/80 px-3.5 py-2.5 text-left shadow"
+            className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-slate-950/75 px-3 py-2 text-left shadow"
           >
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <Bot className={`h-4 w-4 shrink-0 ${customAiDeck ? 'text-amber-400' : 'text-slate-300'}`} aria-hidden="true" />
               <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-slate-300">เด็คฝ่าย AI (เล่นด่วน)</p>
+                <p className="text-[10px] font-semibold text-slate-400">เด็คฝ่าย AI (เล่นด่วน)</p>
                 <p className={`truncate text-xs font-bold ${customAiDeck ? 'text-amber-300' : 'text-slate-100'}`}>
                   {customAiDeck ? `${customAiDeck.name} (50+5)` : 'เด็คมาตรฐาน (สุ่มชุดตัวอย่าง)'}
                 </p>
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 onClick={() => setIsAiDeckModalOpen(true)}
-                className="min-h-9 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500 hover:text-slate-950"
+                className="min-h-8 rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500 hover:text-slate-950"
               >
-                {customAiDeck ? 'เปลี่ยนรหัสเด็ค' : 'ใส่รหัสเด็ค AI'}
+                {customAiDeck ? 'เปลี่ยนรหัส' : 'ใส่รหัส AI'}
               </button>
               {customAiDeck && (
                 <button
@@ -655,7 +655,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
                   onClick={handleResetAiDeck}
                   aria-label="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
                   title="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -668,7 +668,7 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
               {roomInvites.map((invite) => (
                 <div
                   key={invite.id}
-                  className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-950/45 px-3 py-2.5 text-xs shadow"
+                  className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-950/45 px-3 py-2 text-xs shadow"
                 >
                   <Bell className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
@@ -703,70 +703,62 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2.5">
+          {/* Other Match Modes (3-col compact) */}
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => setCurrentView('LOBBY')}
-              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-amber-200 shadow transition hover:border-amber-400/70 hover:bg-slate-900"
+              className="flex min-h-11 flex-col items-center justify-center gap-1 rounded-xl border border-amber-500/35 bg-slate-950/80 px-2 py-2 text-[11px] font-bold text-amber-200 shadow transition hover:border-amber-400/70 hover:bg-slate-900"
             >
-              <Globe className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-              <span>ห้องออนไลน์ 2–4 คน</span>
+              <Globe className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              <span>ห้องออนไลน์</span>
             </button>
+            <button
+              type="button"
+              onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 3)}
+              className="flex min-h-11 flex-col items-center justify-center gap-1 rounded-xl border border-purple-500/35 bg-slate-950/80 px-2 py-2 text-[11px] font-bold text-purple-200 shadow transition hover:border-purple-400/70 hover:bg-slate-900"
+            >
+              <Users className="h-4 w-4 text-purple-400" aria-hidden="true" />
+              <span>อัดมั่ว 3 คน</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 4)}
+              className="flex min-h-11 flex-col items-center justify-center gap-1 rounded-xl border border-purple-500/35 bg-slate-950/80 px-2 py-2 text-[11px] font-bold text-purple-200 shadow transition hover:border-purple-400/70 hover:bg-slate-900"
+            >
+              <Users className="h-4 w-4 text-purple-400" aria-hidden="true" />
+              <span>อัดมั่ว 4 คน</span>
+            </button>
+          </div>
+
+          {/* Deck & Reference Utilities (3-col subtle bar) */}
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => {
                 setAccountMessage(null);
                 setCurrentView('DECK_BUILDER');
               }}
-              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-600/70 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-slate-100 shadow transition hover:border-slate-400 hover:bg-slate-900"
+              className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/70 px-2.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"
             >
-              <Library className="h-4 w-4 shrink-0 text-slate-300" aria-hidden="true" />
-              <span>จัดเด็ค (Deck Builder)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 3)}
-              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-purple-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-purple-200 shadow transition hover:border-purple-400/70 hover:bg-slate-900"
-            >
-              <Users className="h-4 w-4 shrink-0 text-purple-400" aria-hidden="true" />
-              <span>อัดมั่ว 3 คน (ฉัน + 2 AI)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 4)}
-              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-purple-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-purple-200 shadow transition hover:border-purple-400/70 hover:bg-slate-900"
-            >
-              <Users className="h-4 w-4 shrink-0 text-purple-400" aria-hidden="true" />
-              <span>อัดมั่ว 4 คน (ฉัน + 3 AI)</span>
+              <Library className="h-3.5 w-3.5 shrink-0 text-slate-300" aria-hidden="true" />
+              <span>จัดเด็ค</span>
             </button>
             <button
               type="button"
               onClick={() => setCurrentView('LIBRARY')}
-              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-emerald-200 shadow transition hover:border-emerald-400/70 hover:bg-slate-900"
+              className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-slate-900/70 px-2.5 py-2 text-xs font-semibold text-emerald-200 transition hover:border-emerald-400/60 hover:bg-slate-800"
             >
-              <BookMarked className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-              <span>คลังการ์ด (2,014 ใบ)</span>
+              <BookMarked className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+              <span>คลังการ์ด</span>
             </button>
             <button
               type="button"
               onClick={() => setIsRulebookOpen(true)}
-              className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-sky-500/35 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-sky-200 shadow transition hover:border-sky-400/70 hover:bg-slate-900"
+              className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-sky-500/30 bg-slate-900/70 px-2.5 py-2 text-xs font-semibold text-sky-200 transition hover:border-sky-400/60 hover:bg-slate-800"
             >
-              <BookOpen className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-              <span>คู่มือกติกา v3.2</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCurrentView('FRIENDS')}
-              className="col-span-2 flex min-h-11 items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-slate-950/80 px-3 py-2.5 text-xs font-bold text-amber-200 shadow transition hover:border-amber-400/75 hover:bg-slate-900"
-            >
-              <UserPlus className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-              <span>เพื่อน (แอดเพื่อน / คำขอ / เชิญเข้าห้อง)</span>
-              {pendingFriendRequestsCount > 0 && (
-                <span className="rounded-full bg-red-600 px-1.5 py-px text-[10px] font-black text-white">
-                  {pendingFriendRequestsCount}
-                </span>
-              )}
+              <BookOpen className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+              <span>กติกา v3.2</span>
             </button>
           </div>
         </div>

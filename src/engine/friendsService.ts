@@ -14,63 +14,65 @@ export type {
   RoomInvite
 } from './authTypes';
 
-const FRIENDS_STORAGE_KEY = 'bot-friends-state-v1';
-const INVITES_STORAGE_KEY = 'bot-room-invites-v1';
-
 const EMPTY_SNAPSHOT: FriendsSnapshot = {
   friends: [],
   incoming: [],
   outgoing: []
 };
 
-function readStorage<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
+async function readErrorMessage(response: Response, fallback: string): Promise<string> {
   try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const data = (await response.json()) as { message?: string };
+    if (data?.message) return data.message;
   } catch {
-    return fallback;
+    // Ignore non-JSON error bodies.
   }
-}
-
-function writeStorage<T>(key: string, value: T): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota or private browsing restrictions.
-  }
+  return fallback;
 }
 
 export async function fetchFriends(): Promise<FriendsSnapshot> {
-  const stored = readStorage<FriendsSnapshot>(FRIENDS_STORAGE_KEY, EMPTY_SNAPSHOT);
+  const response = await fetch('/api/friends', { cache: 'no-store' });
+  if (response.status === 401) return EMPTY_SNAPSHOT;
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response, 'โหลดรายชื่อเพื่อนไม่สำเร็จ'));
+  }
+  const data = (await response.json()) as Partial<FriendsSnapshot>;
   return {
-    friends: Array.isArray(stored.friends) ? stored.friends : [],
-    incoming: Array.isArray(stored.incoming) ? stored.incoming : [],
-    outgoing: Array.isArray(stored.outgoing) ? stored.outgoing : []
+    friends: Array.isArray(data.friends) ? data.friends : [],
+    incoming: Array.isArray(data.incoming) ? data.incoming : [],
+    outgoing: Array.isArray(data.outgoing) ? data.outgoing : []
   };
 }
 
 export async function fetchRoomInvites(): Promise<RoomInvite[]> {
-  const stored = readStorage<RoomInvite[]>(INVITES_STORAGE_KEY, []);
-  return Array.isArray(stored) ? stored : [];
+  const response = await fetch('/api/friends/invites', { cache: 'no-store' });
+  if (response.status === 401) return [];
+  if (!response.ok) return [];
+  const data = (await response.json()) as unknown;
+  return Array.isArray(data) ? (data as RoomInvite[]) : [];
 }
 
 export async function dismissRoomInvite(inviteId: string): Promise<void> {
-  const invites = await fetchRoomInvites();
-  writeStorage(
-    INVITES_STORAGE_KEY,
-    invites.filter(invite => invite.id !== inviteId)
-  );
+  await fetch('/api/friends/invites', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ inviteId })
+  }).catch(() => undefined);
 }
 
 export async function sendRoomInvite(
-  _friendId: string,
-  _roomCode: string,
-  _mode: 'DUEL' | 'AD_MUA'
+  friendId: string,
+  roomCode: string,
+  mode: 'DUEL' | 'AD_MUA'
 ): Promise<void> {
-  // No-op until a shared multiplayer friend-invite backend is enabled.
+  const response = await fetch('/api/friends/invites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ friendId, roomCode, mode })
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response, 'ส่งคำเชิญเข้าห้องไม่สำเร็จ'));
+  }
 }
 
 export async function registerActiveRoom(
@@ -86,53 +88,43 @@ export async function unregisterActiveRoom(_roomCode: string): Promise<void> {
 
 export async function sendFriendRequest(username: string): Promise<FriendsSnapshot> {
   const trimmed = username.trim();
-  const snapshot = await fetchFriends();
-  if (!trimmed) return snapshot;
-  const entry: FriendRequestEntry = {
-    id: `req-${Date.now()}`,
-    fromId: trimmed.toLowerCase(),
-    fromName: trimmed,
-    fromAvatar: null,
-    createdAt: Date.now()
-  };
-  const next: FriendsSnapshot = {
-    ...snapshot,
-    outgoing: [entry, ...snapshot.outgoing.filter(item => item.fromName !== trimmed)]
-  };
-  writeStorage(FRIENDS_STORAGE_KEY, next);
-  return next;
+  if (!trimmed) {
+    throw new Error('กรุณาระบุชื่อผู้เล่นที่ต้องการเพิ่ม');
+  }
+  const response = await fetch('/api/friends', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: trimmed })
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response, 'ส่งคำขอเพื่อนไม่สำเร็จ กรุณาลองอีกครั้ง'));
+  }
+  return fetchFriends();
 }
 
 export async function respondFriendRequest(
   requestId: string,
   action: 'accept' | 'decline'
 ): Promise<FriendsSnapshot> {
-  const snapshot = await fetchFriends();
-  const target = snapshot.incoming.find(item => item.id === requestId);
-  const incoming = snapshot.incoming.filter(item => item.id !== requestId);
-  const friends: FriendSummary[] =
-    action === 'accept' && target
-      ? [
-          {
-            id: target.fromId,
-            username: target.fromName,
-            avatarUrl: target.fromAvatar,
-            since: Date.now()
-          },
-          ...snapshot.friends.filter(friend => friend.id !== target.fromId)
-        ]
-      : snapshot.friends;
-  const next: FriendsSnapshot = { ...snapshot, friends, incoming };
-  writeStorage(FRIENDS_STORAGE_KEY, next);
-  return next;
+  const response = await fetch('/api/friends', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId, action })
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response, 'ตอบคำขอเพื่อนไม่สำเร็จ กรุณาลองอีกครั้ง'));
+  }
+  return fetchFriends();
 }
 
 export async function removeFriend(friendId: string): Promise<FriendsSnapshot> {
-  const snapshot = await fetchFriends();
-  const next: FriendsSnapshot = {
-    ...snapshot,
-    friends: snapshot.friends.filter(friend => friend.id !== friendId)
-  };
-  writeStorage(FRIENDS_STORAGE_KEY, next);
-  return next;
+  const response = await fetch('/api/friends', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ friendId })
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response, 'ลบเพื่อนไม่สำเร็จ กรุณาลองอีกครั้ง'));
+  }
+  return fetchFriends();
 }

@@ -22,6 +22,8 @@ interface FriendsScreenProps {
 export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) => {
   const [usernameInput, setUsernameInput] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const { data: snapshot, mutate } = useSWR<FriendsSnapshot>(
     user ? FRIENDS_KEY : null,
@@ -31,21 +33,40 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) =>
   const handleAddFriend = async (event: React.FormEvent) => {
     event.preventDefault();
     const target = usernameInput.trim();
-    if (!target) return;
-    const next = await sendFriendRequest(target);
-    await mutate(next, false);
-    setUsernameInput('');
-    setFeedback(`ส่งคำขอเป็นเพื่อนถึง "${target}" แล้ว`);
+    if (!target || submitting) return;
+    setErrorMsg(null);
+    setFeedback(null);
+    setSubmitting(true);
+    try {
+      const next = await sendFriendRequest(target);
+      await mutate(next, false);
+      setUsernameInput('');
+      setFeedback(`ส่งคำขอเป็นเพื่อนถึง "${target}" แล้ว`);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'ส่งคำขอเพื่อนไม่สำเร็จ');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleRespond = async (requestId: string, action: 'accept' | 'decline') => {
-    const next = await respondFriendRequest(requestId, action);
-    await mutate(next, false);
+    setErrorMsg(null);
+    try {
+      const next = await respondFriendRequest(requestId, action);
+      await mutate(next, false);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'ตอบคำขอเพื่อนไม่สำเร็จ');
+    }
   };
 
   const handleRemove = async (friendId: string) => {
-    const next = await removeFriend(friendId);
-    await mutate(next, false);
+    setErrorMsg(null);
+    try {
+      const next = await removeFriend(friendId);
+      await mutate(next, false);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'ลบเพื่อนไม่สำเร็จ');
+    }
   };
 
   const friends = snapshot?.friends ?? [];
@@ -91,13 +112,19 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({ user, onBack }) =>
               />
               <button
                 type="submit"
-                disabled={!usernameInput.trim()}
+                disabled={!usernameInput.trim() || submitting}
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-40"
               >
                 <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                เพิ่มเพื่อน
+                {submitting ? 'กำลังส่ง...' : 'เพิ่มเพื่อน'}
               </button>
             </form>
+
+            {errorMsg && (
+              <p role="alert" className="rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs text-red-200">
+                {errorMsg}
+              </p>
+            )}
 
             {feedback && (
               <p role="status" aria-live="polite" className="rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-200">
