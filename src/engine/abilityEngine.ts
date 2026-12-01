@@ -495,10 +495,26 @@ export function executeCardAbility(
   // (all-or-nothing, exact costs/conditions); the legacy flag path below stays
   // as the fallback for cards whose text the adapter does not fully parse.
   const textParsed = parseCardText(sourceCard.card);
-  // The legacy ON_ATTACK / ON_TARGETED path applies the self-buff as a Layer 4
-  // combat modifier; keep it whenever the printed text is a plain attack/targeted POWER buff.
-  const legacyCombatSelfBuff = (triggerType === 'ON_ATTACK' || triggerType === 'ON_TARGETED') && parsed.powerMod !== 0;
-  if (textParsed.status === 'PARSED_READY' && !legacyCombatSelfBuff) {
+  // The legacy ON_ATTACK / ON_TARGETED path applies a plain fixed self-buff as a Layer 4
+  // combat modifier. Only bypass PARSED_READY when every matching combat clause is a plain
+  // fixed modify_power self-buff (so scaled/conditional effects like BT11-018 run typed).
+  const isPlainFixedCombatSelfBuff = (() => {
+    if (triggerType !== 'ON_ATTACK' && triggerType !== 'ON_TARGETED') return false;
+    if (parsed.powerMod === 0) return false;
+    if (textParsed.status !== 'PARSED_READY') return true;
+    const matching = textParsed.clauses.filter(clause =>
+      clause.timing.mode !== 'ACTIVATED' &&
+      (triggerType === 'ON_ATTACK'
+        ? clause.timing.event === 'ATTACK_DECLARED'
+        : clause.timing.event === 'ATTACK_TARGET_CONFIRMED' || clause.timing.event === 'AVATAR_TARGETED')
+    );
+    return matching.length > 0 && matching.every(clause =>
+      clause.effects.length === 1 &&
+      clause.effects[0].kind === 'modify_power' &&
+      clause.effects[0].target === 'source_avatar'
+    );
+  })();
+  if (textParsed.status === 'PARSED_READY' && !isPlainFixedCombatSelfBuff) {
     if (triggerType === 'CONSTRUCT_ACTIVATE' || triggerType === 'CARD_TEXT_ACTIVATE') {
       const activated = activateRegisteredCardTextAbility(state, sourceCard.instanceId, 0, {
         actorId,
@@ -506,13 +522,16 @@ export function executeCardAbility(
       });
       if (activated.ok) {
         const recomputed = recomputeContinuousAuras(activated.state);
-        if (recomputed.pendingHellChoice || recomputed.pendingDeckChoice || recomputed.pendingModalChoice) {
+        const addedNewEvent = (recomputed.gameEvents?.length ?? 0) > (state.gameEvents?.length ?? 0);
+        const lastEvent = addedNewEvent ? recomputed.gameEvents?.at(-1)?.event : undefined;
+        const resolvedState = lastEvent ? dispatchTriggersForEvent(recomputed, lastEvent) : recomputed;
+        if (resolvedState.pendingHellChoice || resolvedState.pendingDeckChoice || resolvedState.pendingModalChoice) {
           return {
-            state: recomputed,
+            state: resolvedState,
             logs: [`${sourceCard.card.name}: เปิดหน้าต่างให้ผู้เล่นเลือกการ์ด`]
           };
         }
-        return { state: recomputed, logs: [`${sourceCard.card.name}: สั่งใช้ความสามารถสำเร็จ`] };
+        return { state: resolvedState, logs: [`${sourceCard.card.name}: สั่งใช้ความสามารถสำเร็จ`] };
       }
       logs.push(`${sourceCard.card.name}: ${activated.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้'}`);
       return { state, logs };

@@ -3,7 +3,8 @@ import { appendGameEvents } from './gameEvents';
 import { getOriginalOwnerId, moveCardBetweenZones, normalizeCardNameText } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { applyKd01015DeckStep, cleanupResolvingMagicToHell } from './modalContinuation';
-import type { GameState, PendingHellChoice } from './types';
+import { cardMatchesName } from './layers';
+import type { CardInstance, GameState, PendingHellChoice } from './types';
 
 export type HellChoiceRequest = Omit<PendingHellChoice, 'candidateInstanceIds' | 'expectedRevision' | 'commandId' | 'minSelect' | 'maxSelect'> & {
   count: number;
@@ -13,10 +14,11 @@ export type HellChoiceResult =
   | { ok: true; state: GameState; choiceRequired: true }
   | { ok: false; state: GameState; reason: string };
 
-function matchesName(name: string, reference: NonNullable<PendingHellChoice['names']>[number]): boolean {
+function matchesName(cardOrName: string | CardInstance, reference: NonNullable<PendingHellChoice['names']>[number]): boolean {
+  const name = typeof cardOrName === 'string' ? cardOrName : (cardOrName.nameOverride ?? cardOrName.card.name);
   if (reference.matching === 'EXACT_CARD_NAME') return name.trim() === reference.value.trim();
-  const escaped = reference.value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, 'u').test(name);
+  if (typeof cardOrName !== 'string') return cardMatchesName(cardOrName, reference.value);
+  return name.includes(reference.value.trim());
 }
 
 export function beginHellChoice(state: GameState, request: HellChoiceRequest): HellChoiceResult {
@@ -200,6 +202,43 @@ export function resolveHellChoice(
       if (!step2.ok) return null;
       next = step2.state;
       if (!step2.matched && continuation.cleanupMagicToHell && continuation.sourceCardInstanceId) {
+        next = cleanupResolvingMagicToHell(next, continuation.actorId, continuation.sourceCardInstanceId);
+      }
+    } else if (continuation?.kind === 'BT11_057_POST_SUMMON') {
+      const pAfter = next.players[continuation.playerId];
+      if (pAfter) {
+        const collectField = (items: typeof pAfter.avatarZone): typeof pAfter.avatarZone =>
+          items.flatMap(item => [item, ...collectField(item.attachedInstances)]);
+        const allField = collectField([...pAfter.avatarZone, ...pAfter.constructZone, ...pAfter.magicZone]);
+        const hasChachaOrMimmi = allField.some(card => {
+          const name = card.nameOverride ?? card.card.name;
+          return name.includes('ชาช่า') || name.includes('มีมมิ');
+        });
+        if (hasChachaOrMimmi && pAfter.deck.length > 0) {
+          const drawn = pAfter.deck[0];
+          const drawnMove = moveCardBetweenZones(next, {
+            instanceId: drawn.instanceId,
+            actorId: continuation.actorId,
+            destination: 'hand',
+            destinationPlayerId: continuation.playerId,
+            effectMove: true
+          });
+          if (drawnMove.ok) {
+            const pDrawn = drawnMove.state.players[continuation.playerId];
+            next = {
+              ...drawnMove.state,
+              players: {
+                ...drawnMove.state.players,
+                [continuation.playerId]: {
+                  ...pDrawn,
+                  hand: pDrawn.hand.map(item => item.instanceId === drawn.instanceId ? { ...item, isFaceUp: true, isRested: false } : item)
+                }
+              }
+            };
+          }
+        }
+      }
+      if (continuation.sourceCardInstanceId) {
         next = cleanupResolvingMagicToHell(next, continuation.actorId, continuation.sourceCardInstanceId);
       }
     } else if (continuation?.kind === 'MAGIC_CLEANUP_TO_HELL') {

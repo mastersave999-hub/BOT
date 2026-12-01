@@ -22755,7 +22755,7 @@
     "soi": 3,
     "cost": 0,
     "gem": 2,
-    "gemColor": "ไร้สี",
+    "gemColor": "ม่วง",
     "power": 0,
     "symbol": "จอมเวทย์",
     "color": "ม่วง",
@@ -28564,6 +28564,10 @@
     "cost": 0,
     "gem": 1,
     "gemColor": "แดง",
+    "gemColors": [
+      "แดง",
+      "ฟ้า"
+    ],
     "power": 0,
     "symbol": "จอมเวทย์",
     "color": "ไร้สี",

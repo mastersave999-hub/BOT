@@ -5,7 +5,7 @@ import { CardInstance } from '../../engine/types';
 import { ClassificationBadge, OrnamentDivider, getCardClassification } from './botTheme';
 import { peekRuntimeCompileStatus, type ActivatedClauseInspectorEntry } from '../../engine/ai/runtimeFallback';
 import type { LegalActivatedAbility } from '../../engine/legalActions';
-import { resolveEffectiveGemColor } from '../../engine/gemPayment';
+import { resolveEffectiveGemColors } from '../../engine/gemPayment';
 import { Loader2, Play, Sparkles, X, Zap } from 'lucide-react';
 
 interface CardDetailModalProps {
@@ -122,13 +122,16 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
             <div>
               <span className="text-slate-400 block text-[10px]">เจม (GEM)</span>
               <span className="font-bold text-emerald-400 text-sm">{card.gem ?? 0}</span>
-              {(card.gem ?? 0) > 0 && (
-                <span className="block text-[9px] text-emerald-300/80">
-                  {resolveEffectiveGemColor(cardInstance) === 'ไร้สี'
-                    ? 'ไร้สี'
-                    : `สี${resolveEffectiveGemColor(cardInstance)}`}
-                </span>
-              )}
+              {(card.gem ?? 0) > 0 && (() => {
+                const colors = resolveEffectiveGemColors(cardInstance);
+                return (
+                  <span className="block text-[9px] text-emerald-300/80">
+                    {colors.length === 1 && colors[0] === 'ไร้สี'
+                      ? 'ไร้สี'
+                      : `สี${colors.join('/')}`}
+                  </span>
+                );
+              })()}
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">พลัง (POWER)</span>

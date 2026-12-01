@@ -49,6 +49,23 @@ export function resolveEffectiveGemColor(
   return 'ไร้สี';
 }
 
+export function resolveEffectiveGemColors(
+  paymentCard: CardInstance,
+  options: GemPaymentOptions = {}
+): string[] {
+  if (options.colorlessGemInstanceIds?.has(paymentCard.instanceId)) {
+    return ['ไร้สี'];
+  }
+  const printedMulti = paymentCard.card.gemColors
+    ?.map(c => c.trim())
+    .filter(Boolean)
+    .map(c => (isColorlessGemColor(c) ? 'ไร้สี' : c));
+  if (printedMulti && printedMulti.length > 0) {
+    return printedMulti;
+  }
+  return [resolveEffectiveGemColor(paymentCard, options)];
+}
+
 export function getGemPaymentCardUnavailableReason(
   paymentCard: CardInstance,
   targetCard: CardInstance,
@@ -68,10 +85,12 @@ export function getGemPaymentCardUnavailableReason(
   const gem = paymentCard.card.gem ?? 0;
   if (!Number.isFinite(gem) || gem < 1) return 'GEM 0 ไม่สามารถใช้จ่าย Cost ได้';
 
-  const gemColor = resolveEffectiveGemColor(paymentCard, options);
+  const gemColors = resolveEffectiveGemColors(paymentCard, options);
   const targetColor = targetCard.card.color?.trim() ?? '';
-  if (gemColor !== 'ไร้สี' && gemColor !== targetColor) {
-    return `GEM สี${gemColor} ใช้ได้กับการ์ดสี${gemColor}เท่านั้น`;
+  if (!gemColors.includes('ไร้สี') && !gemColors.includes(targetColor)) {
+    return gemColors.length > 1
+      ? `GEM สี${gemColors.join('/')} ใช้ได้กับการ์ดสี${gemColors.join(' หรือ สี')}เท่านั้น`
+      : `GEM สี${gemColors[0]} ใช้ได้กับการ์ดสี${gemColors[0]}เท่านั้น`;
   }
 
   return null;

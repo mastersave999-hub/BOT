@@ -541,7 +541,7 @@ describe('# Rไรวะ deck: 100% AUTO (VERIFIED_WORKING)', () => {
     const confirmed3 = confirmAttackTarget(declared3, { type: 'AVATAR', playerId: 'p2', instanceId: defender.instanceId });
     expect(confirmed3.ok).toBe(true);
     if (!confirmed3.ok) return;
-    const rw3 = openReactionWindow(confirmed3.state, { type: 'ATTACK_DECLARED', actorId: 'p1', targetInstanceId: bigAttacker.instanceId });
+    const rw3 = openReactionWindow(confirmed3.state, { type: 'COMBAT_STARTED', actorId: 'p1', targetInstanceId: bigAttacker.instanceId });
     expect(rw3.reactionWindow).toBeDefined();
     let prep3 = rw3;
     if (prep3.reactionWindow?.priorityPlayerId === 'p2') {

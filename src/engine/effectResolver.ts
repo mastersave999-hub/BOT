@@ -6,6 +6,7 @@ import {
   getColorlessGemInstanceIds,
   getEffectiveCost,
   getOriginalOwnerId,
+  getRemainingAvatarSlots,
   moveCardBetweenZones,
   normalizeCardNameText,
   validateAvatarSummonRules,
@@ -25,6 +26,20 @@ import {
   cleanupResolvingMagicToHell,
   isKd01015EligibleAvatar
 } from './modalContinuation';
+
+type EffectDestructionReactionOpener = (
+  state: GameState,
+  targetAvatar: CardInstance,
+  actorId: string,
+  sourceCardType?: Card['type']
+) => GameState;
+
+let effectDestructionReactionOpener: EffectDestructionReactionOpener | null = null;
+
+/** Registered by reactionEngine to open AVATAR_WOULD_BE_DESTROYED before effect destruction (Rule Book 3.2 p.24). */
+export function registerEffectDestructionReactionOpener(opener: EffectDestructionReactionOpener): void {
+  effectDestructionReactionOpener = opener;
+}
 
 export type EffectCondition =
   | { kind: 'player_has_avatar'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
@@ -52,7 +67,7 @@ export type EffectDefinition =
   | { kind: 'search_to_hand'; playerId: string; instanceIds: string[]; name: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'; cardType: string; shuffle: boolean }
   | { kind: 'search_deck_or_hell_to_hand'; playerId: string; name: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'; cardType: string; count: number }
   | { kind: 'reset_power'; targetId: string }
-  | { kind: 'destroy_avatar'; targetId: string }
+  | { kind: 'destroy_avatar'; targetId: string; destructionReactionChecked?: boolean }
   | { kind: 'bounce_avatar'; targetId: string }
   | { kind: 'banish_avatar'; targetId: string }
   | { kind: 'destroy_construct' | 'bounce_construct' | 'banish_construct'; targetId: string }
@@ -477,13 +492,31 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (effect.kind !== 'destroy_avatar') return null;
     // BT07-024's จุติ destroys an Avatar sitting in our Magic Zone, not only
     // Avatars on the Avatar Zones.
-    const found = findAvatar(state, effect.targetId) ??
+    const onAvatarZone = findAvatar(state, effect.targetId);
+    const found = onAvatarZone ??
       state.playerOrder.flatMap(playerId => (state.players[playerId]?.magicZone ?? [])
         .filter(item => item.instanceId === effect.targetId)
         .map(item => ({ playerId, avatar: item })))[0];
     if (!found) return null;
     const targeting = preventTargeting(state, plan.actorId, effect.targetId);
     if (targeting.prevented) return targeting.state;
+    // Rule Book 3.2 p.24: before an Avatar on Avatar Zone is destroyed by an effect,
+    // allow destruction-prevention React Magic (e.g. BT01-040 หมอมาแล้วววว) or
+    // activated destruction shields to respond unless an automatic shield handles it.
+    if (
+      onAvatarZone &&
+      !effect.destructionReactionChecked &&
+      !state.reactionWindow &&
+      effectDestructionReactionOpener
+    ) {
+      const hasAutomaticShield = found.avatar.preventionShields?.some(shield =>
+        shield.kind === 'DESTRUCTION' && (shield.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && shield.usesRemaining !== 0
+      );
+      if (!hasAutomaticShield) {
+        const reactionState = effectDestructionReactionOpener(state, found.avatar, plan.actorId, plan.sourceCardType);
+        if (reactionState !== state) return reactionState;
+      }
+    }
     const movement = moveCardBetweenZones(state, {
       instanceId: effect.targetId, actorId: plan.actorId, destination: 'hell',
       destinationPlayerId: getOriginalOwnerId(found.avatar), effectMove: true, cause: 'EFFECT',
@@ -2259,7 +2292,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       (cardMatchesName(avatar, 'ไอ้นัท') || cardMatchesName(avatar, 'เซอร์นัท'))
     );
     if (!selected) return null;
-    if (player.avatarZone.length >= 5) return null;
+    if (getRemainingAvatarSlots(player) <= 0) return null;
     const maxCost = calculateEffectiveCost(selected);
     const hellCandidates = player.hell.filter(card =>
       card.card.type === 'Avatar' &&
@@ -2267,6 +2300,34 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       (card.card.cost ?? 0) <= maxCost &&
       !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '')
     );
+    if (hellCandidates.length === 0) return null;
+    if (!effect.hellSummonId && hellCandidates.length > 1) {
+      const expectedRevision = (state.stateRevision ?? 0) + 1;
+      return {
+        ...state,
+        stateRevision: expectedRevision,
+        pendingHellChoice: {
+          effectKind: 'summon_from_hell',
+          playerId: effect.playerId,
+          actorId: plan.actorId,
+          authorizedViewerId: plan.actorId,
+          candidateInstanceIds: hellCandidates.map(card => card.instanceId),
+          minSelect: 1,
+          maxSelect: 1,
+          cardType: 'Avatar',
+          names: [{ value: 'อัศวินตลิ่งชัน', matching: 'DELIMITED_WORD_SEQUENCE' }],
+          costAtMost: maxCost,
+          destination: 'avatarZone',
+          expectedRevision
+        },
+        pendingChoiceContinuation: {
+          kind: 'BT11_057_POST_SUMMON',
+          actorId: plan.actorId,
+          playerId: effect.playerId,
+          ...(plan.sourceInstanceId ? { sourceCardInstanceId: plan.sourceInstanceId } : {})
+        }
+      };
+    }
     const chosen = effect.hellSummonId
       ? hellCandidates.find(card => card.instanceId === effect.hellSummonId)
       : hellCandidates[0];
@@ -2335,12 +2396,9 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!discardCard) return null;
     const sirNatCandidates = player.deck.filter(card =>
       card.card.type === 'Avatar' && cardMatchesName(card, 'เซอร์นัท'));
-    const chosenSirNat = effect.deckTargetId
-      ? sirNatCandidates.find(card => card.instanceId === effect.deckTargetId)
-      : sirNatCandidates[0];
-    if (!chosenSirNat) return null;
+    if (sirNatCandidates.length === 0) return null;
 
-    // 1) Sacrifice host Avatar (and send its attached cards to owners' Hell)
+    // 1) Sacrifice host Avatar (and send its attached cards to owners' Hell) + discard 1 hand card
     const players = { ...state.players };
     const detached: CardInstance[] = [];
     const collectAttached = (items: CardInstance[]) => {
@@ -2353,8 +2411,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     players[effect.playerId] = {
       ...player,
       avatarZone: player.avatarZone.filter(avatar => avatar.instanceId !== host.instanceId),
-      hand: player.hand.filter(card => card.instanceId !== discardCard.instanceId),
-      deck: player.deck.filter(card => card.instanceId !== chosenSirNat.instanceId)
+      hand: player.hand.filter(card => card.instanceId !== discardCard.instanceId)
     };
     const hostOwnerId = getOriginalOwnerId(host);
     players[hostOwnerId] = {
@@ -2370,6 +2427,36 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       ...players[discardOwnerId],
       hell: [...players[discardOwnerId].hell, { ...discardCard, isFaceUp: true, isRested: false, attachedInstances: [], layerModifiers: [] }]
     };
+
+    // If multiple distinct "เซอร์นัท" choices exist in Deck and caller didn't pre-select one,
+    // open an authorized private Deck search modal so the player chooses which "เซอร์นัท" to summon with จุติ.
+    if (!effect.deckTargetId && sirNatCandidates.length > 1) {
+      const expectedRevision = (state.stateRevision ?? 0) + 1;
+      return recomputeContinuousEffects({
+        ...state,
+        players,
+        stateRevision: expectedRevision,
+        pendingDeckChoice: {
+          kind: 'SEARCH',
+          deckOwnerId: effect.playerId,
+          actorId: plan.actorId,
+          authorizedViewerId: plan.actorId,
+          candidateInstanceIds: sirNatCandidates.map(card => card.instanceId),
+          minSelect: 1,
+          maxSelect: 1,
+          destination: 'avatarZone',
+          summonWithJuti: true,
+          unselectedDeckPosition: 'shuffle',
+          expectedRevision
+        }
+      });
+    }
+
+    const chosenSirNat = effect.deckTargetId
+      ? sirNatCandidates.find(card => card.instanceId === effect.deckTargetId)
+      : sirNatCandidates[0];
+    if (!chosenSirNat) return null;
+
     // 2) Summon "เซอร์นัท" with จุติ from Deck onto Avatar Zone, then shuffle Deck
     const summonedSirNat: CardInstance = {
       ...chosenSirNat,
@@ -2379,7 +2466,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       attachedInstances: [],
       layerModifiers: []
     };
-    const remainingDeck = [...players[effect.playerId].deck];
+    const remainingDeck = players[effect.playerId].deck.filter(card => card.instanceId !== chosenSirNat.instanceId);
     for (let i = remainingDeck.length - 1; i > 0; i -= 1) {
       const j = Math.floor(Math.random() * (i + 1));
       [remainingDeck[i], remainingDeck[j]] = [remainingDeck[j], remainingDeck[i]];
@@ -2401,7 +2488,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (effect.kind !== 'cc02_011_tutankhamun_juti') return null;
     const player = state.players[effect.playerId];
     if (!player) return null;
-    const freeSlots = Math.max(0, 5 - player.avatarZone.length);
+    const freeSlots = getRemainingAvatarSlots(player);
     if (freeSlots === 0) return state;
 
     const allSummonable = state.playerOrder.flatMap(pid =>

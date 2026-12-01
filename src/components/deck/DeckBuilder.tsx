@@ -563,7 +563,18 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between text-[10px] text-slate-400">
-                      <span>ใช้ {card.cost ?? 0} | เจม {card.gem ?? 0}</span>
+                      {card.type === 'Magic' ? (
+                        <span>
+                          {(card.gem ?? 0) > 0
+                            ? `เจม ${card.gem} (${card.gemColors?.length ? card.gemColors.join('/') : (card.gemColor || 'ไร้สี')})`
+                            : 'ไม่มีเจม'}
+                        </span>
+                      ) : (
+                        <span>
+                          ใช้ {card.cost ?? 0} | เจม {card.gem ?? 0}
+                          {(card.gem ?? 0) > 0 && card.gemColor ? ` (${card.gemColor})` : ''}
+                        </span>
+                      )}
                       {card.power ? <span className="text-red-400 font-bold">PWR {card.power}</span> : null}
                     </div>
 

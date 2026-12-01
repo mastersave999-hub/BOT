@@ -46,6 +46,7 @@ export const CardLibraryView: React.FC<CardLibraryViewProps> = ({
       if (selectedType !== 'ALL' && card.type !== selectedType) return false;
       if (selectedColor !== 'ALL' && card.color !== selectedColor) return false;
       if (costFilter !== 'ALL') {
+        if (card.type === 'Magic') return false;
         const c = card.cost ?? 0;
         if (costFilter === '4+' ? c < 4 : c !== Number(costFilter)) return false;
       }
@@ -59,9 +60,19 @@ export const CardLibraryView: React.FC<CardLibraryViewProps> = ({
 
     if (sortBy === 'DEFAULT') return list;
     const sorted = [...list];
-    if (sortBy === 'COST_ASC') sorted.sort((a, b) => (a.cost ?? 0) - (b.cost ?? 0));
-    else if (sortBy === 'COST_DESC') sorted.sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0));
-    else if (sortBy === 'POWER_DESC') sorted.sort((a, b) => (b.power ?? 0) - (a.power ?? 0));
+    if (sortBy === 'COST_ASC') {
+      sorted.sort((a, b) => {
+        if (a.type === 'Magic' && b.type !== 'Magic') return 1;
+        if (b.type === 'Magic' && a.type !== 'Magic') return -1;
+        return (a.cost ?? 0) - (b.cost ?? 0);
+      });
+    } else if (sortBy === 'COST_DESC') {
+      sorted.sort((a, b) => {
+        if (a.type === 'Magic' && b.type !== 'Magic') return 1;
+        if (b.type === 'Magic' && a.type !== 'Magic') return -1;
+        return (b.cost ?? 0) - (a.cost ?? 0);
+      });
+    } else if (sortBy === 'POWER_DESC') sorted.sort((a, b) => (b.power ?? 0) - (a.power ?? 0));
     else if (sortBy === 'NAME') sorted.sort((a, b) => a.name.localeCompare(b.name, 'th'));
     return sorted;
   }, [allCards, searchTerm, selectedType, selectedColor, costFilter, supportFilter, sortBy]);

@@ -22,6 +22,14 @@ def get_official_card_image_url(print_id, rare):
     m = f"{print_id}-{rare}" if (rare and (rare in special_rares or p in special_sets)) else print_id
     return f"{base_path}/{m}.png"
 
+# Official artwork-verified GEM errata for upstream JSON omissions/single-color schema limits:
+# - BT10-066 (cdn.bottcg.com/cards/BT10-066.png): printed 2 Purple GEMs (raw JSON has gemColor: null).
+# - BT12-073 (cdn.bottcg.com/cards/thankyoupnes/BT12-073.png): printed dual-color 1 Red + 1 Blue GEM.
+OFFICIAL_PRINTED_GEM_ERRATA = {
+    'BT10-066': {'gemColor': 'ม่วง'},
+    'BT12-073': {'gemColor': 'แดง', 'gemColors': ['แดง', 'ฟ้า']},
+}
+
 normalized = []
 for c in cards:
     print_id = c.get('print', '').strip()
@@ -61,6 +69,10 @@ for c in cards:
         norm_gem = c.get('gem', 0) if c.get('gem') is not None else 0
         norm_gem_color = raw_gem_color or (card_color if c.get('color') else None)
 
+    errata = OFFICIAL_PRINTED_GEM_ERRATA.get(print_id)
+    if errata and 'gemColor' in errata:
+        norm_gem_color = errata['gemColor']
+
     norm_card = {
         'printId': print_id,
         'name': c.get('name', '').strip(),
@@ -70,6 +82,7 @@ for c in cards:
         'cost': norm_cost,
         'gem': norm_gem,
         'gemColor': norm_gem_color,
+        **({'gemColors': errata['gemColors']} if errata and 'gemColors' in errata else {}),
         'power': c.get('power', 0) if c.get('power') is not None else 0,
         'symbol': c.get('symbol', '').strip() if c.get('symbol') else None,
         'color': card_color,

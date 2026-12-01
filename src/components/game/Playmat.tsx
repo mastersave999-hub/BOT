@@ -2461,6 +2461,37 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       setPendingHelperInstanceId(null);
       showNotification(result.events[result.events.length - 1] ?? 'การต่อสู้สิ้นสุดลง');
       return;
+    } else if (action?.type === 'RESOLVE_LIFE_ATTACK') {
+      if (!nextState.battleContext || nextState.battleContext.targetType !== 'LIFE') {
+        setGameState(nextState);
+        setSelectedAttackerId(null);
+        setAttackCommittedId(null);
+        setPendingHelperInstanceId(null);
+        return;
+      }
+      const battle = resolveDeclaredBattle(nextState);
+      if (!battle.ok) {
+        setGameState(nextState);
+        showNotification(battle.reason ?? 'การโจมตี LIFE ไม่สำเร็จ');
+        return;
+      }
+      let resolvedState = appendLogs(battle.state, battle.events, 'ATTACK_LIFE', action.actorId);
+      const isGameOver = battle.events.some(event => event.includes('lost the game'));
+      if (isGameOver) {
+        if (resolvedState.mode === 'AD_MUA') {
+          const elimination = eliminatePlayer(resolvedState, action.targetPlayerId, 'LIFE หมดและถูกกำจัดออกจากเกม (การ์ดทั้งหมดถูกนำออกจากเกม)');
+          resolvedState = elimination.state;
+          if (elimination.winnerId) setWinnerName(resolvedState.players[elimination.winnerId].name);
+        } else {
+          setWinnerName(resolvedState.players[action.actorId]?.name ?? me.name);
+        }
+      }
+      setGameState(resolvedState);
+      setSelectedAttackerId(null);
+      setAttackCommittedId(null);
+      setPendingHelperInstanceId(null);
+      showNotification(battle.events.join(' '));
+      return;
     } else if (action?.type === 'START_ATTACK') {
       const attacker = nextState.players[action.actorId]?.avatarZone.find(card => card.instanceId === action.sourceCard.instanceId);
       if (attacker) {
@@ -3924,6 +3955,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       showNotification('reason' in confirmed ? confirmed.reason : 'การโจมตี LIFE ไม่ถูกต้อง');
       return;
     }
+    const lifeWindow = openReactionWindow(
+      confirmed.state,
+      {
+        type: 'LIFE_ATTACK',
+        actorId: meId,
+        sourceInstanceId: attacker.instanceId,
+        sourceCardName: attacker.card.name,
+        targetCardName: 'LIFE Card Zone'
+      },
+      {
+        type: 'RESOLVE_LIFE_ATTACK',
+        actorId: meId,
+        sourceCard: attacker,
+        targetPlayerId
+      }
+    );
+    if (lifeWindow !== confirmed.state) {
+      setGameState(lifeWindow);
+      showNotification(`โจมตี LIFE Card Zone ด้วย "${attacker.card.name}" — เปิด Reaction Window`);
+      return;
+    }
     const battle = resolveDeclaredBattle(confirmed.state);
     if (!battle.ok) {
       showNotification(battle.reason ?? 'การโจมตี LIFE ไม่สำเร็จ');
@@ -4539,7 +4591,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         const rw = gameState.reactionWindow;
         const isMyPriority = rw.priorityPlayerId === meId && !rw.pendingReaction;
         const eligibleReactCards = isMyPriority ? getEligibleReactionCards(gameState, meId) : [];
+        const reactiveFieldAbilities = isMyPriority
+          ? me.avatarZone.flatMap(avatar =>
+              deriveLegalActivatedAbilities(gameState, meId, avatar, 'avatarZone')
+                .filter(ab => ab.canActivate)
+                .map(ab => ({ card: avatar, ability: ab }))
+            )
+          : [];
+        const reactiveHandAbilities = isMyPriority
+          ? me.hand.flatMap(handCard =>
+              deriveLegalActivatedAbilities(gameState, meId, handCard, 'hand')
+                .filter(ab => ab.canActivate)
+                .map(ab => ({ card: handCard, ability: ab }))
+            )
+          : [];
+        const reactiveAbilities = [...reactiveHandAbilities, ...reactiveFieldAbilities];
         const hasReactiveFieldAbility = isMyPriority && (
+          reactiveAbilities.length > 0 ||
           me.avatarZone.some(a =>
             (!a.isRested && avatarHasKeyword(a, 'โล่มนุษย์', gameState.turnNumber) && (rw.trigger.type === 'ATTACK_DECLARED' || rw.trigger.type === 'AVATAR_TARGETED')) ||
             (a.preventionShields?.some(s => s.kind === 'DESTRUCTION' && s.mode === 'ACTIVATED' && s.usesRemaining !== 0) && rw.trigger.type === 'AVATAR_WOULD_BE_DESTROYED')
@@ -4554,7 +4622,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <span>สิทธิ์: {gameState.players[rw.priorityPlayerId]?.name ?? 'ผู้เล่น'}</span>
                 <span>
                   {isMyPriority
-                    ? `${eligibleReactCards.length} ใบที่ใช้ได้${hasReactiveFieldAbility ? ' · มีความสามารถตอบโต้บนสนาม' : ''}`
+                    ? `${eligibleReactCards.length + reactiveAbilities.length} ตัวเลือกที่ใช้ได้${hasReactiveFieldAbility ? ' · มีความสามารถตอบโต้พร้อมใช้' : ''}`
                     : 'รอคู่แข่ง'}
                 </span>
                 {isMyPriority && passedRoot && (
@@ -4580,13 +4648,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </ol>
             </div>
             {isMyPriority && (
-              <button
-                type="button"
-                onClick={handleReactionPass}
-                className="min-h-9 shrink-0 rounded-md border border-amber-300/60 bg-amber-400 px-3 py-1 font-bold text-slate-950 hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-              >
-                ผ่าน / ไม่ตอบโต้
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {reactiveAbilities.map(({ card, ability }) => (
+                  <button
+                    key={`${card.instanceId}-${ability.abilityIndex}`}
+                    type="button"
+                    onClick={() => startActivateEngineAbility(card, ability)}
+                    className="min-h-9 inline-flex items-center gap-1 rounded-md border border-emerald-300/70 bg-emerald-400 px-3 py-1 font-bold text-slate-950 hover:bg-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>ใช้ {card.nameOverride ?? card.card.name}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleReactionPass}
+                  className="min-h-9 shrink-0 rounded-md border border-amber-300/60 bg-amber-400 px-3 py-1 font-bold text-slate-950 hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  ผ่าน / ไม่ตอบโต้
+                </button>
+              </div>
             )}
           </section>
         );
@@ -5428,8 +5509,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <span className="max-w-[7rem] shrink-0 truncate text-[11px] font-bold text-amber-300">{selectedHandCard.card.name}</span>
                 <ClassificationBadge card={selectedHandCard.card} size="md" />
                 <span className="shrink-0 font-mono text-[10px] text-slate-400">
-                  ใช้ {selectedHandCard.card.cost ?? 0} · GEM {selectedHandCard.card.gem ?? 0}
-                  {selectedHandCard.card.power ? ` · PWR ${selectedHandCard.card.power}` : ''}
+                  {selectedHandCard.card.type === 'Magic'
+                    ? ((selectedHandCard.card.gem ?? 0) > 0
+                        ? `GEM ${selectedHandCard.card.gem} (${selectedHandCard.card.gemColors?.length ? selectedHandCard.card.gemColors.join('/') : (selectedHandCard.card.gemColor || 'ไร้สี')})`
+                        : 'ไม่มี GEM')
+                    : `ใช้ ${selectedHandCard.card.cost ?? 0} · GEM ${selectedHandCard.card.gem ?? 0}${selectedHandCard.card.power ? ` · PWR ${selectedHandCard.card.power}` : ''}`}
                 </span>
                 {(() => {
                   const legalHandActions = deriveLegalHandActions(gameState, meId, selectedHandCard);
@@ -5726,33 +5810,56 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-[10px] text-slate-500">เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด) — แตะการ์ดเพื่อดูรายละเอียด</p>
+            <p className="text-[10px] text-slate-500">เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด) — แตะการ์ดเพื่อดูรายละเอียด หรือกดสั่งใช้จากนรกเมื่อเงื่อนไขครบ</p>
             <div className="grid grid-cols-3 gap-2">
-              {pileTopToBottom(hellPlayer.hell).map((c, idx) => (
-                <button
+              {pileTopToBottom(hellPlayer.hell).map((c, idx) => {
+                const hellAbilities = hellPlayerId === meId
+                  ? deriveLegalActivatedAbilities(gameState, meId, c, 'hell').filter(ab => ab.canActivate)
+                  : [];
+                return (
+                <div
                   key={`${c.instanceId}-${idx}`}
-                  type="button"
-                  onClick={() => setInspectedCard(c)}
-                  aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
-                  className="relative overflow-hidden rounded-lg border-2 border-slate-800 text-left transition hover:border-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  className="flex flex-col overflow-hidden rounded-lg border-2 border-slate-800 bg-slate-950/60 transition hover:border-amber-500"
                 >
-                  <img
-                    src={c.card.imageUrl}
-                    alt={c.card.name}
-                    crossOrigin="anonymous"
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                    className="h-24 w-full object-cover"
-                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
-                  />
-                  <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
-                    {c.card.name}
-                  </span>
-                  {idx === 0 && (
-                    <span className="absolute left-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">ใบล่าสุด</span>
-                  )}
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => setInspectedCard(c)}
+                    aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
+                    className="relative w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  >
+                    <img
+                      src={c.card.imageUrl}
+                      alt={c.card.name}
+                      crossOrigin="anonymous"
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="h-24 w-full object-cover"
+                      onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                    />
+                    <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                      {c.card.name}
+                    </span>
+                    {idx === 0 && (
+                      <span className="absolute left-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">ใบล่าสุด</span>
+                    )}
+                  </button>
+                  {hellAbilities.map(ab => (
+                    <button
+                      key={`${c.instanceId}-hell-ab-${ab.abilityIndex}`}
+                      type="button"
+                      onClick={() => {
+                        setShowHellModalPlayerId(null);
+                        startActivateEngineAbility(c, ab);
+                      }}
+                      className="w-full flex items-center justify-center gap-1 border-t border-emerald-400/40 bg-emerald-500/90 px-1.5 py-1 text-[9px] font-black text-slate-950 hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      <span>สั่งใช้จากนรก</span>
+                    </button>
+                  ))}
+                </div>
+                );
+              })}
               {hellPlayer.hell.length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มีการ์ดในนรก</div>
               )}

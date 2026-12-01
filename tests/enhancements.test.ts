@@ -39,7 +39,9 @@ describe('Deck Analytics', () => {
     expect(summary.mainCount).toBe(50);
     expect(summary.lifeCount).toBe(5);
     expect(summary.costBuckets).toHaveLength(7);
-    expect(summary.costBuckets.reduce((sum, b) => sum + b.count, 0)).toBe(50);
+    expect(summary.costBuckets.reduce((sum, b) => sum + b.count, 0)).toBe(
+      summary.typeCounts.Avatar + summary.typeCounts.Construct
+    );
     expect(summary.typeCounts.Avatar + summary.typeCounts.Magic + summary.typeCounts.Construct + summary.typeCounts.Other).toBe(50);
     expect(summary.gemBreakdown.gem0 + summary.gemBreakdown.gem1 + summary.gemBreakdown.gem2Plus).toBe(50);
     expect(summary.advice.length).toBeGreaterThan(0);

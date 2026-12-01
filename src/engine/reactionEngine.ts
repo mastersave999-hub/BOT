@@ -2,7 +2,7 @@ import { executeCardAbility, getUnsupportedEffectReason, hasCompleteCardTextExec
 import { parseCardText } from './cardTextAdapter';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { battlePower } from './combatKeywords';
-import { resolveEffectPlan } from './effectResolver';
+import { registerEffectDestructionReactionOpener, resolveEffectPlan } from './effectResolver';
 import { canUseMagicTypeThisTurn, isHospitalRestrictedThisTurn, resolveExitPreventionChainEntry } from './gameRules';
 import { calculateNetPower } from './layers';
 import type {
@@ -238,10 +238,11 @@ export function isCanonicalReactMagic(card: Card): boolean {
   );
 }
 
-let canonicalMagicByKey: Map<string, Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'>> | null = null;
-let canonicalMagicById: Map<string, Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'>> | null = null;
+type CanonicalMagicRecord = Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'> & { gemColors?: string[] };
+let canonicalMagicByKey: Map<string, CanonicalMagicRecord> | null = null;
+let canonicalMagicById: Map<string, CanonicalMagicRecord> | null = null;
 
-function getCanonicalMagicRecord(card: Card): Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'> | undefined {
+function getCanonicalMagicRecord(card: Card): CanonicalMagicRecord | undefined {
   if (!canonicalMagicByKey || !canonicalMagicById) {
     canonicalMagicByKey = new Map();
     canonicalMagicById = new Map();
@@ -251,7 +252,8 @@ function getCanonicalMagicRecord(card: Card): Pick<Card, 'name' | 'cost' | 'gem'
         name: raw.name,
         cost: raw.cost ?? 0,
         gem: raw.gem ?? 0,
-        gemColor: raw.gemColor ?? null
+        gemColor: raw.gemColor ?? null,
+        ...(raw.gemColors?.length ? { gemColors: raw.gemColors } : {})
       };
       canonicalMagicByKey.set(`${raw.printId}|${raw.rarity ?? ''}`, entry);
       if (!canonicalMagicById.has(raw.printId)) {
@@ -270,11 +272,19 @@ export function normalizeCanonicalCard(card: Card): Card {
   }
   if (next.type === 'Magic') {
     const canonical = getCanonicalMagicRecord(next);
+    const sameGemColors =
+      (next.gemColors?.join(',') ?? '') === (canonical?.gemColors?.join(',') ?? '');
     if (
       canonical &&
-      (next.gem !== canonical.gem || next.cost !== canonical.cost || (next.gemColor ?? null) !== (canonical.gemColor ?? null))
+      (next.gem !== canonical.gem || next.cost !== canonical.cost || (next.gemColor ?? null) !== (canonical.gemColor ?? null) || !sameGemColors)
     ) {
-      next = { ...next, cost: canonical.cost, gem: canonical.gem, gemColor: canonical.gemColor };
+      next = {
+        ...next,
+        cost: canonical.cost,
+        gem: canonical.gem,
+        gemColor: canonical.gemColor,
+        ...(canonical.gemColors?.length ? { gemColors: canonical.gemColors } : { gemColors: undefined })
+      };
     }
   }
   return next;
@@ -449,6 +459,69 @@ function nextEligiblePriority(state: GameState, window: ReactionWindow): string 
   return null;
 }
 
+function hasEligibleReactiveFieldOrHandAbility(
+  state: GameState,
+  playerId: string,
+  window: ReactionWindow
+): boolean {
+  const player = state.players[playerId];
+  if (!player) return false;
+  const trigger = window.trigger;
+
+  // 1) Activated destruction-prevention shields on field (Rule Book 3.2 p.24)
+  if (trigger.type === 'AVATAR_WOULD_BE_DESTROYED') {
+    const hasActivatedShield = player.avatarZone.some(avatar =>
+      avatar.preventionShields?.some(shield =>
+        shield.kind === 'DESTRUCTION' && shield.mode === 'ACTIVATED' && shield.usesRemaining !== 0
+      )
+    );
+    if (hasActivatedShield) return true;
+  }
+
+  // 2) Hand-activated LIFE_ATTACK responses (e.g. BT11-024 เพนกวิ้น ฮัท while Critical)
+  if (trigger.type === 'LIFE_ATTACK' && trigger.actorId !== playerId && player.isCritical) {
+    const hasLifeHandAbility = player.hand.some(card => {
+      if (card.card.type !== 'Avatar') return false;
+      const parsed = parseCardText(card.card);
+      return parsed.status === 'PARSED_READY' && parsed.clauses.some(clause =>
+        clause.timing.mode === 'ACTIVATED' &&
+        clause.effects.some(effect => effect.kind === 'bt11_024_penguin_hut_end_turn')
+      );
+    });
+    if (hasLifeHandAbility) return true;
+  }
+
+  // 3) Any-turn field ability negation (e.g. BT11-003 เซอร์นัท ผู้นำแห่งอัศวินตลิ่งชัน)
+  if (
+    (trigger.type === 'MAGIC_PLAYED' || trigger.type === 'ABILITY_USED') &&
+    trigger.actorId !== playerId
+  ) {
+    const onlyKnightsOnBoard = player.avatarZone.every(avatar => {
+      const name = avatar.nameOverride ?? avatar.card.name;
+      return name.includes('อัศวินตลิ่งชัน') || name.includes('เซอร์นัท') || name.includes('ไอ้นัท');
+    });
+    if (onlyKnightsOnBoard) {
+      const hasQuickNegate = player.avatarZone.some(avatar => {
+        if (avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+          return false;
+        }
+        if (avatar.attachedInstances.length < 2) return false;
+        const parsed = parseCardText(avatar.card);
+        const clauseIndex = parsed.clauses.findIndex(clause =>
+          clause.timing.mode === 'ACTIVATED' &&
+          clause.effects.some(effect => effect.kind === 'bt11_003_negate_opponent_ability')
+        );
+        if (clauseIndex === -1) return false;
+        const usageKey = `${state.turnNumber}:${playerId}:${avatar.instanceId}:text-activate:${clauseIndex}`;
+        return !(state.triggerUsage ?? []).includes(usageKey);
+      });
+      if (hasQuickNegate) return true;
+    }
+  }
+
+  return false;
+}
+
 export function openReactionWindow(
   state: GameState,
   trigger: ReactionTrigger,
@@ -459,12 +532,14 @@ export function openReactionWindow(
   // the AD_MUA house rules extend the same window clockwise across every surviving player.
   if (state.reactionWindow || state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || !state.playerOrder.includes(trigger.actorId)) return state;
   const turnOwnerId = state.playerOrder[state.currentTurnPlayerIndex];
-  if (!turnOwnerId || turnOwnerId !== trigger.actorId) return state;
+  if (!turnOwnerId) return state;
+  // AVATAR_WOULD_BE_DESTROYED may be triggered by an opponent's React Magic (e.g. อุบัติเหตุ!!!).
+  if (trigger.type !== 'AVATAR_WOULD_BE_DESTROYED' && turnOwnerId !== trigger.actorId) return state;
 
-  const ownerIndex = state.playerOrder.indexOf(turnOwnerId);
+  const actorIndex = state.playerOrder.indexOf(trigger.actorId);
   const opponentPriorityOrder = [
-    ...state.playerOrder.slice(ownerIndex + 1),
-    ...state.playerOrder.slice(0, ownerIndex)
+    ...state.playerOrder.slice(actorIndex + 1),
+    ...state.playerOrder.slice(0, actorIndex)
   ];
   const priorityPlayerId = opponentPriorityOrder[0];
   if (!priorityPlayerId) return state;
@@ -478,7 +553,7 @@ export function openReactionWindow(
     turnOwnerId,
     priorityPlayerId,
     passedPlayerIds: [],
-    priorityOrder: [...opponentPriorityOrder, turnOwnerId],
+    priorityOrder: [...opponentPriorityOrder, trigger.actorId],
     chain: [],
     revision: 0,
     pendingAction
@@ -486,9 +561,10 @@ export function openReactionWindow(
   if (!options?.forceOpen) {
     const candidateExists = state.playerOrder.some(playerId => {
       const candidateWindow = { ...provisional, priorityPlayerId: playerId };
-      return state.players[playerId]?.hand.some(({ card }) =>
+      const hasHandReact = state.players[playerId]?.hand.some(({ card }) =>
         getReactionEligibility({ ...state, reactionWindow: candidateWindow }, playerId, card).eligible
       );
+      return hasHandReact || hasEligibleReactiveFieldOrHandAbility(state, playerId, candidateWindow);
     });
     if (!candidateExists) return state;
   }
@@ -952,6 +1028,34 @@ export function resolveReactionCard(
   };
 }
 
+function finalizeDeferredEffectDestroy(
+  closedState: GameState,
+  pendingAction: ReactionWindow['pendingAction']
+): { state: GameState; pendingAction: ReactionWindow['pendingAction']; logs?: string[] } {
+  if (pendingAction?.type !== 'RESOLVE_EFFECT_DESTROY') {
+    return { state: closedState, pendingAction };
+  }
+  const stillOnBoard = closedState.playerOrder.some(pid =>
+    closedState.players[pid]?.avatarZone.some(avatar => avatar.instanceId === pendingAction.targetAvatarId)
+  );
+  if (!stillOnBoard) {
+    return { state: closedState, pendingAction: undefined };
+  }
+  const resolved = resolveEffectPlan(closedState, {
+    actorId: pendingAction.actorId,
+    ...(pendingAction.sourceCardType ? { sourceCardType: pendingAction.sourceCardType } : {}),
+    effects: [{
+      kind: 'destroy_avatar',
+      targetId: pendingAction.targetAvatarId,
+      destructionReactionChecked: true
+    }]
+  });
+  return {
+    state: resolved.ok ? resolved.state : closedState,
+    pendingAction: undefined
+  };
+}
+
 export function passReactionPriority(state: GameState, playerId: string): ReactionPassResult {
   const window = state.reactionWindow;
   if (!window) return { ok: false, state, reason: 'No valid Reaction Window is open.' };
@@ -990,7 +1094,8 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
   const top = chain.pop();
   if (!top) {
     const { reactionWindow: _reactionWindow, ...closedState } = state;
-    return { ok: true, state: closedState, pendingAction: window.pendingAction };
+    const finalized = finalizeDeferredEffectDestroy(closedState, window.pendingAction);
+    return { ok: true, state: finalized.state, pendingAction: finalized.pendingAction };
   }
 
   const hadBattle = !!state.battleContext;
@@ -1037,12 +1142,13 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
   }
 
   const { reactionWindow: _reactionWindow, ...closedState } = guardedResolvedState;
+  const finalized = finalizeDeferredEffectDestroy(closedState, pendingAction);
   return {
     ok: true,
     ...(top.entryType === 'REACT_MAGIC' ? { resolvedCard: top.sourceCard.card.name } : {}),
     logs,
-    state: closedState,
-    pendingAction
+    state: finalized.state,
+    pendingAction: finalized.pendingAction
   };
 }
 
@@ -1057,3 +1163,21 @@ export function getEligibleReactionCards(state: GameState, playerId: string) {
   if (!player || !state.reactionWindow) return [];
   return player.hand.filter(({ card }) => getReactionEligibility(state, playerId, card).eligible);
 }
+
+registerEffectDestructionReactionOpener((state, targetAvatar, actorId, sourceCardType) =>
+  openReactionWindow(
+    state,
+    {
+      type: 'AVATAR_WOULD_BE_DESTROYED',
+      actorId,
+      targetInstanceId: targetAvatar.instanceId,
+      targetCardName: targetAvatar.card.name
+    },
+    {
+      type: 'RESOLVE_EFFECT_DESTROY',
+      actorId,
+      targetAvatarId: targetAvatar.instanceId,
+      ...(sourceCardType ? { sourceCardType } : {})
+    }
+  )
+);

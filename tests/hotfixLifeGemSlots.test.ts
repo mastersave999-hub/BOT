@@ -86,34 +86,37 @@ describe('Hotfix: GEM payment counts same-color and colorless GEMs accurately', 
     expect(validateGemPayment(hand, redAvatar, ['colorless-gem'], 4).valid).toBe(true);
   });
 
-  it('validateGemPayment resolves a covering-but-oversized same-color selection to its minimal payment', () => {
-    // Regression: selecting every matching-color GEM in hand (2 + 1 + 2 = 5 for
-    // Cost 4) used to dead-end the payment modal even though a legal payment
-    // (2 + 2) exists. Rule Book 3.2 p.6 forbids paying MORE once the Cost is
-    // covered, so the engine now trims the unnecessary GEM 1 back to hand.
+  it('validateGemPayment strictly rejects oversized same-color selections per Rule Book 3.2 p.6 while trimGemPaymentToMinimal finds the minimal subset', () => {
     const redGemTwoA = makeCard('red-gem-2a', { gem: 2, gemColor: 'แดง', color: 'แดง' });
     const redGemOne = makeCard('red-gem-1', { gem: 1, gemColor: 'แดง', color: 'แดง' });
     const redGemTwoB = makeCard('red-gem-2b', { gem: 2, gemColor: 'แดง', color: 'แดง' });
     const hand = [redAvatar, redGemTwoA, redGemOne, redGemTwoB];
 
-    const validation = validateGemPayment(hand, redAvatar, ['red-gem-2a', 'red-gem-1', 'red-gem-2b'], 4);
+    // Rule Book 3.2 p.6: 2 + 1 + 2 = 5 includes unnecessary GEM 1 -> strictly rejected.
+    expect(validateGemPayment(hand, redAvatar, ['red-gem-2a', 'red-gem-1', 'red-gem-2b'], 4).valid).toBe(false);
+
+    // The standalone trim helper resolves to the legal minimal subset {2, 2} without mutating hand.
+    const minimal = trimGemPaymentToMinimal(hand, redAvatar, ['red-gem-2a', 'red-gem-1', 'red-gem-2b'], 4);
+    expect(minimal).toEqual(['red-gem-2a', 'red-gem-2b']);
+    const validation = validateGemPayment(hand, redAvatar, minimal, 4);
     expect(validation.valid).toBe(true);
     expect(validation.total).toBe(4);
     expect(validation.exactGemPaid).toBe(true);
-    expect(validation.effectiveSelectedIds).toEqual(['red-gem-2a', 'red-gem-2b']);
-
-    // The standalone trim helper agrees and never mutates the hand.
-    expect(trimGemPaymentToMinimal(hand, redAvatar, ['red-gem-2a', 'red-gem-1', 'red-gem-2b'], 4))
-      .toEqual(['red-gem-2a', 'red-gem-2b']);
   });
 
-  it('validateGemPayment mixes same-color and colorless GEMs and still trims to minimal', () => {
+  it('validateGemPayment mixes same-color and colorless GEMs legally and rejects unnecessary extra cards', () => {
     const redGemTwo = makeCard('red-gem-2', { gem: 2, gemColor: 'แดง', color: 'แดง' });
     const colorlessGemThree = makeCard('colorless-gem-3', { gem: 3, gemColor: 'ไร้สี', color: 'ไร้สี' });
     const colorlessGemOne = makeCard('colorless-gem-1', { gem: 1, gemColor: 'ไร้สี', color: 'ไร้สี' });
     const hand = [redAvatar, redGemTwo, colorlessGemThree, colorlessGemOne];
 
-    const validation = validateGemPayment(hand, redAvatar, ['red-gem-2', 'colorless-gem-3', 'colorless-gem-1'], 4);
+    // 2 + 3 + 1 = 6 has unnecessary GEM 1 -> strictly rejected per Rule Book 3.2 p.6.
+    expect(validateGemPayment(hand, redAvatar, ['red-gem-2', 'colorless-gem-3', 'colorless-gem-1'], 4).valid).toBe(false);
+
+    // Minimal mixed set {2, 3} = 5 (overpayment with no removable card) -> accepted.
+    const minimal = trimGemPaymentToMinimal(hand, redAvatar, ['red-gem-2', 'colorless-gem-3', 'colorless-gem-1'], 4);
+    expect(minimal).toEqual(['red-gem-2', 'colorless-gem-3']);
+    const validation = validateGemPayment(hand, redAvatar, minimal, 4);
     expect(validation.valid).toBe(true);
     expect(validation.total).toBe(5);
     expect(validation.effectiveSelectedIds).toEqual(['red-gem-2', 'colorless-gem-3']);

@@ -242,6 +242,31 @@ function applyChoice(
     const moved = moveDeckCard(next, id, pending.actorId, pending.destination, pending.deckOwnerId, pending.selectedDeckPosition);
     if (!moved) return null;
     next = moved;
+    if (pending.destination === 'avatarZone') {
+      const owner = next.players[pending.deckOwnerId];
+      if (owner) {
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [owner.id]: {
+              ...owner,
+              avatarZone: owner.avatarZone.map(item => item.instanceId === id
+                ? { ...item, controllerId: pending.deckOwnerId, isFaceUp: true, isRested: false, attachedInstances: [], layerModifiers: [] }
+                : item)
+            }
+          }
+        };
+      }
+      if (pending.summonWithJuti) {
+        events.push({
+          type: 'AVATAR_SUMMONED',
+          instanceId: id,
+          playerId: pending.deckOwnerId,
+          eventId: eventId(next, `deck-summon-juti:${id}`)
+        });
+      }
+    }
   }
 
   if (pending.unselectedDeckPosition === 'top') {

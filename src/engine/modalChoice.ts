@@ -1,5 +1,5 @@
 import type { GameEvent } from './gameEvents';
-import { getOriginalOwnerId, moveCardBetweenZones } from './gameRules';
+import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import {
   applyKd01015DeckStep,
@@ -154,7 +154,7 @@ export function resolveModalChoice(
       if (pending.kind === 'CC02_011') {
         const player = next.players[pending.playerId];
         if (!player) return null;
-        const freeSlots = Math.max(0, 5 - player.avatarZone.length);
+        const freeSlots = getRemainingAvatarSlots(player);
         if (freeSlots === 0) return next;
         const allSummonable = next.playerOrder.flatMap(pid =>
           (next.players[pid]?.hell ?? [])

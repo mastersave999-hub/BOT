@@ -18,6 +18,8 @@ export const CardSchema = z.object({
   cost: z.number().default(0),
   gem: z.number().default(0),
   gemColor: z.string().nullable().optional(),
+  /** Printed dual/multi-color GEM choices (e.g. BT12-073 แดง 1 / ฟ้า 1). */
+  gemColors: z.array(z.string()).optional(),
   power: z.number().default(0),
   symbol: z.string().nullable().optional(),
   color: z.string().default('ไร้สี'),
@@ -175,6 +177,7 @@ export type ReactionTriggerType =
   | 'ATTACK_DECLARED'
   | 'AVATAR_TARGETED'
   | 'COMBAT_STARTED'
+  | 'LIFE_ATTACK'
   | 'AVATAR_WOULD_BE_DESTROYED'
   | 'AVATAR_DESTROYED'
   | 'BEFORE_PHASE_CHANGE';
@@ -221,6 +224,18 @@ export type DeferredReactionAction =
       targetPlayerId: string;
       targetAvatarId: string;
       checkedAvatarIds?: string[];
+    }
+  | {
+      type: 'RESOLVE_LIFE_ATTACK';
+      actorId: string;
+      sourceCard: CardInstance;
+      targetPlayerId: string;
+    }
+  | {
+      type: 'RESOLVE_EFFECT_DESTROY';
+      actorId: string;
+      targetAvatarId: string;
+      sourceCardType?: CardType;
     }
   | {
       type: 'RESOLVE_ABILITY';
@@ -416,7 +431,9 @@ export interface PendingDeckChoice {
   selectableInstanceIds?: string[];
   minSelect: number;
   maxSelect: number;
-  destination: 'hand' | 'hell' | 'deck';
+  destination: 'hand' | 'hell' | 'deck' | 'avatarZone';
+  /** When destination is 'avatarZone', whether the summoned Avatar enters with จุติ. */
+  summonWithJuti?: boolean;
   selectedDeckPosition?: 'top' | 'bottom';
   unselectedDeckPosition?: 'top' | 'bottom' | 'shuffle';
   topOrderAllowed?: boolean;
@@ -484,6 +501,12 @@ export type PendingChoiceContinuation =
       deckTargetId?: string;
       sourceCardInstanceId?: string;
       cleanupMagicToHell?: boolean;
+    }
+  | {
+      kind: 'BT11_057_POST_SUMMON';
+      actorId: string;
+      playerId: string;
+      sourceCardInstanceId?: string;
     }
   | {
       kind: 'MAGIC_CLEANUP_TO_HELL';

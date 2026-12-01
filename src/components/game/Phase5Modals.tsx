@@ -14,7 +14,7 @@ import type {
 } from '../../engine/types';
 import { describeManualOverrideAction } from '../../engine/hybridMode';
 import { parseCardText } from '../../engine/cardTextAdapter';
-import { getColorlessGemInstanceIds, getEffectiveCost, getSummonSlotCount } from '../../engine/gameRules';
+import { getColorlessGemInstanceIds, getEffectiveCost, getRemainingAvatarSlots, getSummonSlotCount } from '../../engine/gameRules';
 import {
   getGemPaymentCardUnavailableReason,
   resolveEffectiveGemColor,
@@ -60,10 +60,12 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
   };
 
   const label = pending.kind === 'SCOUT' ? 'สอดแนม (Scout)' : 'ค้นหาการ์ดใน Deck';
-  const destinationLabel = pending.destination === 'hand' ? 'เลือกไปไว้บนมือ'
-    : pending.destination === 'hell' ? 'เลือกเพื่อส่งลงนรก'
-      : pending.selectedDeckPosition === 'top' ? 'เลือกวางกลับด้านบนสุดของ Deck'
-        : pending.selectedDeckPosition === 'bottom' ? 'เลือกวางกลับด้านล่างสุดของ Deck' : 'เลือกวางกลับใน Deck';
+  const destinationLabel = pending.destination === 'avatarZone'
+    ? (pending.summonWithJuti ? 'เลือกอัญเชิญ จุติ ลง Avatar Zone' : 'เลือกอัญเชิญลง Avatar Zone')
+    : pending.destination === 'hand' ? 'เลือกไปไว้บนมือ'
+      : pending.destination === 'hell' ? 'เลือกเพื่อส่งลงนรก'
+        : pending.selectedDeckPosition === 'top' ? 'เลือกวางกลับด้านบนสุดของ Deck'
+          : pending.selectedDeckPosition === 'bottom' ? 'เลือกวางกลับด้านล่างสุดของ Deck' : 'เลือกวางกลับใน Deck';
   const canConfirm = !submitted && selected.length >= pending.minSelect && selected.length <= pending.maxSelect;
 
   return (
@@ -1097,8 +1099,11 @@ function findCardInstanceAnywhere(state: GameState, instanceId: string): { card:
       [p.hell, 'นรก (Hell)']
     ];
     for (const [list, label] of zones) {
-      const found = list.find(item => item.instanceId === instanceId);
-      if (found) return { card: found, playerName: p.name, zoneLabel: label };
+      for (const item of list) {
+        if (item.instanceId === instanceId) return { card: item, playerName: p.name, zoneLabel: label };
+        const attached = item.attachedInstances.find(att => att.instanceId === instanceId);
+        if (attached) return { card: attached, playerName: p.name, zoneLabel: `สวมใส่บน ${item.nameOverride ?? item.card.name}` };
+      }
     }
   }
   return null;
@@ -1127,6 +1132,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
   const actor = state.players[actorId];
   const isSurvivalBook = ability.targetSpec?.kind === 'hand_blue_avatar';
   const isGalHandSummon = ability.costSpec?.kind === 'optional_servant_sacrifice';
+  const avatarZoneFull = actor ? getRemainingAvatarSlots(actor) <= 0 : false;
 
   const selectedBlueAvatar = isSurvivalBook && selectedTargets[0]
     ? actor?.hand.find(c => c.instanceId === selectedTargets[0])
@@ -1165,8 +1171,8 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
     if (isGalHandSummon) {
       const okCount = selectedCosts.length >= ability.costSpec.minCount && selectedCosts.length <= ability.costSpec.maxCount;
       if (!okCount) return false;
-      // If Avatar Zone is full (3/3), at least 1 selected servant must come from avatarZone to free a slot.
-      if ((actor?.avatarZone.length ?? 0) >= 3) {
+      // Rule Book 3.2: if Avatar Zone is full (4/4 Avatars), at least 1 selected servant must come from avatarZone.
+      if (avatarZoneFull) {
         return selectedCosts.some(id => actor?.avatarZone.some(av => av.instanceId === id));
       }
       return true;
@@ -1246,7 +1252,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
             {isGalHandSummon && (
               <p className="text-[10px] text-sky-300">
                 พลังหลังอัญเชิญของ กัล: <b>{sourceCard.card.power + selectedCosts.length * 3} POWER</b>
-                {(actor?.avatarZone.length ?? 0) >= 3 && ' (Avatar Zone เต็ม — ต้องส่งข้ารับใช้บน Avatar Zone อย่างน้อย 1 ใบ)'}
+                {avatarZoneFull && ' (Avatar Zone เต็ม — ต้องส่งข้ารับใช้บน Avatar Zone อย่างน้อย 1 ใบ)'}
               </p>
             )}
             <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">

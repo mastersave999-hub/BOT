@@ -48,6 +48,7 @@ export function analyzeDeckBalance(mainDeck: Card[], lifeDeck: Card[]): DeckAnal
   let gem2Plus = 0;
   let totalGemValue = 0;
   let totalCost = 0;
+  let costBearingCount = 0;
   let avatarPowerSum = 0;
   let avatarPowerCount = 0;
   let onlyOneCount = 0;
@@ -58,13 +59,17 @@ export function analyzeDeckBalance(mainDeck: Card[], lifeDeck: Card[]): DeckAnal
   }
 
   for (const card of mainDeck) {
-    const cost = Math.max(0, card.cost ?? 0);
+    const hasCost = card.type === 'Avatar' || card.type === 'Construct';
+    const cost = hasCost ? Math.max(0, card.cost ?? 0) : 0;
     const gem = Math.max(0, card.gem ?? 0);
-    totalCost += cost;
     totalGemValue += gem;
 
-    const bucketIdx = Math.min(6, cost);
-    bucketCounts[bucketIdx]++;
+    if (hasCost) {
+      totalCost += cost;
+      costBearingCount++;
+      const bucketIdx = Math.min(6, cost);
+      bucketCounts[bucketIdx]++;
+    }
 
     if (card.type === 'Avatar') {
       typeCounts.Avatar++;
@@ -87,9 +92,19 @@ export function analyzeDeckBalance(mainDeck: Card[], lifeDeck: Card[]): DeckAnal
     const colorKey = card.color || 'ไร้สี';
     const entry = colorMap.get(colorKey) ?? { color: colorKey, total: 0, gemProviders: 0, costDemands: 0 };
     entry.total++;
-    if (gem > 0) entry.gemProviders++;
-    if (cost > 0) entry.costDemands++;
+    if (hasCost && cost > 0) entry.costDemands++;
     colorMap.set(colorKey, entry);
+
+    if (gem > 0) {
+      const gemColorKeys = card.gemColors?.length
+        ? card.gemColors
+        : [card.gemColor?.trim() || (card.type === 'Magic' ? 'ไร้สี' : colorKey)];
+      for (const gc of gemColorKeys) {
+        const gemEntry = colorMap.get(gc) ?? { color: gc, total: 0, gemProviders: 0, costDemands: 0 };
+        gemEntry.gemProviders++;
+        colorMap.set(gc, gemEntry);
+      }
+    }
   }
 
   const maxCostBucketCount = Math.max(1, ...bucketCounts);
@@ -97,10 +112,10 @@ export function analyzeDeckBalance(mainDeck: Card[], lifeDeck: Card[]): DeckAnal
     label: idx === 6 ? '6+' : String(idx),
     cost: idx,
     count,
-    percent: mainDeck.length > 0 ? Math.round((count / mainDeck.length) * 100) : 0,
+    percent: costBearingCount > 0 ? Math.round((count / costBearingCount) * 100) : 0,
   }));
 
-  const avgCost = mainDeck.length > 0 ? Number((totalCost / mainDeck.length).toFixed(2)) : 0;
+  const avgCost = costBearingCount > 0 ? Number((totalCost / costBearingCount).toFixed(2)) : 0;
   const avgAvatarPower = avatarPowerCount > 0 ? Math.round(avatarPowerSum / avatarPowerCount) : 0;
 
   const advice: string[] = [];

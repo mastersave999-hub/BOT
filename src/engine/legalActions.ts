@@ -1,5 +1,5 @@
 import type { CardInstance, GameState } from './types';
-import { validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn } from './gameRules';
+import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn } from './gameRules';
 import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype } from './reactionEngine';
 import { classifyCard } from './hybridMode';
@@ -29,7 +29,7 @@ export interface LegalAvatarAction {
 export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell';
 
 export interface ActivatedAbilityCostSpec {
-  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment';
+  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'exile_attached';
   minCount: number;
   maxCount: number;
   candidateIds: string[];
@@ -70,7 +70,7 @@ const AVATAR_ACTION_LABELS: Record<AvatarActionKind, string> = {
   DECLARE_ATTACK: 'ประกาศโจมตี (Attack)'
 };
 
-function blockedByPendingChoice(state: GameState): boolean {
+function blockedByPendingModal(state: GameState): boolean {
   return !!(
     state.pendingEndPhaseDiscardPlayerId ||
     state.pendingExitPrevention ||
@@ -78,9 +78,12 @@ function blockedByPendingChoice(state: GameState): boolean {
     state.pendingDeckSearchVerification ||
     state.pendingHellChoice ||
     state.pendingModalChoice ||
-    state.pendingManualOverride ||
-    state.reactionWindow
+    state.pendingManualOverride
   );
+}
+
+function blockedByPendingChoice(state: GameState): boolean {
+  return blockedByPendingModal(state) || Boolean(state.reactionWindow);
 }
 
 function isNotActivePlayer(state: GameState, playerId: string): boolean {
@@ -99,10 +102,21 @@ export function deriveLegalHandActions(
   const player = state.players[playerId];
   if (!player) return [];
   if (!player.hand.some(card => card.instanceId === handCard.instanceId)) return [];
-  if (isNotActivePlayer(state, playerId)) return [];
-  if (blockedByPendingChoice(state)) return [];
+  if (blockedByPendingModal(state)) return [];
   // Auto-Strict rooms only allow cards the engine resolves 100% automatically.
   if (state.ruleMode === 'AUTO_STRICT' && classifyCard(handCard.card).status !== 'VERIFIED_WORKING') return [];
+
+  // Hand-activated reactive abilities (e.g. BT11-024 เพนกวิ้น ฮัท on opponent LIFE attack)
+  // are legal on the opponent's turn and during a LIFE_ATTACK Reaction Window.
+  if (isNotActivePlayer(state, playerId) || state.reactionWindow) {
+    if (handCard.card.type === 'Avatar') {
+      const handAbilities = deriveLegalActivatedAbilities(state, playerId, handCard, 'hand');
+      if (handAbilities.some(ability => ability.canActivate)) {
+        return [{ kind: 'ACTIVATE_HAND', label: HAND_ACTION_LABELS.ACTIVATE_HAND }];
+      }
+    }
+    return [];
+  }
 
   const inMainPhase = state.currentPhase === 'MAIN';
   const normalTreatedAsReact = canUseNormalMagicAsReactOnOwnBattle(state, playerId, handCard.card);
@@ -428,12 +442,26 @@ function effectNeedsTarget(effect: CardTextEffect): boolean {
 export function deriveLegalActivatedAbilities(
   state: GameState,
   playerId: string,
-  sourceCard: CardInstance,
+  sourceCardInput: CardInstance,
   sourceZone: ActivatedAbilitySourceZone
 ): LegalActivatedAbility[] {
   const player = state.players[playerId];
   if (!player) return [];
-  const isLandMagic = sourceZone === 'landMagicZone' && state.landMagicZone?.instanceId === sourceCard.instanceId;
+  const isLandMagic = sourceZone === 'landMagicZone' && state.landMagicZone?.instanceId === sourceCardInput.instanceId;
+  const liveCard = isLandMagic
+    ? state.landMagicZone
+    : sourceZone === 'avatarZone'
+      ? player.avatarZone.find(c => c.instanceId === sourceCardInput.instanceId)
+      : sourceZone === 'constructZone'
+        ? player.constructZone.find(c => c.instanceId === sourceCardInput.instanceId)
+        : sourceZone === 'magicZone'
+          ? player.magicZone.find(c => c.instanceId === sourceCardInput.instanceId)
+          : sourceZone === 'hand'
+            ? player.hand.find(c => c.instanceId === sourceCardInput.instanceId)
+            : sourceZone === 'hell'
+              ? player.hell.find(c => c.instanceId === sourceCardInput.instanceId)
+              : undefined;
+  const sourceCard = liveCard ?? sourceCardInput;
   if (!isLandMagic && sourceCard.controllerId !== playerId) return [];
 
   const parsed = parseCardText(sourceCard.card);
@@ -484,7 +512,12 @@ export function deriveLegalActivatedAbilities(
       results.push(buildBlocked('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ'));
       continue;
     }
-    if (blockedByPendingChoice(state)) {
+    const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
+    const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
+    const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้/.test(clause.source);
+    const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
+
+    if (explicitlyAnyTurn || explicitlyLifeAttacked ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
       results.push(buildBlocked('รอแก้ผลหรือเลือกการ์ดอื่นอยู่'));
       continue;
     }
@@ -497,14 +530,25 @@ export function deriveLegalActivatedAbilities(
       continue;
     }
 
-    const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
-    const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
-    const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้/.test(clause.source);
-    const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
+    const lifeAttackReactive =
+      (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === playerId) ||
+      (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
+        state.reactionWindow.trigger.actorId !== playerId &&
+        (!state.battleContext?.targetPlayerId || state.battleContext.targetPlayerId === playerId));
+    const opponentActionInWindow = Boolean(
+      state.reactionWindow &&
+      (
+        state.reactionWindow.trigger.actorId !== playerId ||
+        (state.reactionWindow.chain ?? []).some(entry =>
+          (entry.entryType === 'REACT_MAGIC' ? entry.playerId : entry.controllerId) !== playerId
+        ) ||
+        (state.reactionWindow.pendingReaction && state.reactionWindow.pendingReaction.playerId !== playerId)
+      )
+    );
     const timingAllowed = explicitlyAnyTurn
-      ? Boolean(state.reactionWindow)
+      ? opponentActionInWindow
       : explicitlyLifeAttacked
-        ? Boolean(state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === playerId)
+        ? lifeAttackReactive
         : explicitlyOpponentTurn
           ? activePlayerId !== playerId
           : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
@@ -548,10 +592,10 @@ export function deriveLegalActivatedAbilities(
       }
       const servants = [...player.avatarZone, ...player.magicZone.filter(c => c.card.type === 'Avatar')]
         .filter(c => (c.nameOverride ?? c.card.name).includes('ข้ารับใช้ของ มนุษย์ดาว R18'));
-      const needsSlotFree = player.avatarZone.length >= 3;
+      const needsSlotFree = getRemainingAvatarSlots(player) <= 0;
       const hasBoardServant = player.avatarZone.some(c => (c.nameOverride ?? c.card.name).includes('ข้ารับใช้ของ มนุษย์ดาว R18'));
       if (needsSlotFree && !hasBoardServant) {
-        results.push(buildBlocked('Avatar Zone เต็ม (3/3) และไม่มีข้ารับใช้บน Avatar Zone ให้ส่งลงนรก'));
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4) และไม่มีข้ารับใช้บน Avatar Zone ให้ส่งลงนรก'));
         continue;
       }
       results.push({
@@ -570,6 +614,163 @@ export function deriveLegalActivatedAbilities(
           candidateIds: servants.map(c => c.instanceId),
           promptTh: 'เลือกส่ง "ข้ารับใช้ของ มนุษย์ดาว R18" สูงสุด 2 ใบลงนรก (ใบละ +3 POWER)'
         },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt11_003_negate_opponent_ability') {
+      const onlyKnightsOnBoard = player.avatarZone.every(avatar => {
+        const name = avatar.nameOverride ?? avatar.card.name;
+        const rules = parseCardNameRules(avatar.card);
+        return (
+          matchesCardName(name, { kind: 'quoted-word', value: 'อัศวินตลิ่งชัน', matching: 'DELIMITED_WORD_SEQUENCE' }, rules) ||
+          matchesCardName(name, { kind: 'quoted-word', value: 'เซอร์นัท', matching: 'DELIMITED_WORD_SEQUENCE' }, rules) ||
+          matchesCardName(name, { kind: 'quoted-word', value: 'ไอ้นัท', matching: 'DELIMITED_WORD_SEQUENCE' }, rules)
+        );
+      });
+      if (!onlyKnightsOnBoard) {
+        results.push(buildBlocked('Avatar Zone เราต้องมีเพียง "อัศวินตลิ่งชัน", "เซอร์นัท" หรือ "ไอ้นัท" เท่านั้น'));
+        continue;
+      }
+      if (sourceCard.attachedInstances.length < 2) {
+        results.push(buildBlocked('ต้องมีการ์ดที่สวมใส่อยู่อย่างน้อย 2 ใบเพื่อเนรเทศเป็น Cost'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'exile_attached',
+          minCount: 2,
+          maxCount: 2,
+          candidateIds: sourceCard.attachedInstances.map(c => c.instanceId),
+          promptTh: 'เลือกเนรเทศการ์ดที่สวมใส่อยู่ 2 ใบเพื่อยกเลิกความสามารถของฝ่ายตรงข้าม'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt11_064_evolve_sir_nat') {
+      if (player.hand.length < 1) {
+        results.push(buildBlocked('ต้องมีการ์ดบนมืออย่างน้อย 1 ใบเพื่อทิ้งเป็น Cost'));
+        continue;
+      }
+      const sirNatInDeck = player.deck.some(card =>
+        card.card.type === 'Avatar' &&
+        matchesCardName(card.card.name, { kind: 'quoted-word', value: 'เซอร์นัท', matching: 'DELIMITED_WORD_SEQUENCE' }, parseCardNameRules(card.card))
+      );
+      if (!sirNatInDeck) {
+        results.push(buildBlocked('ไม่มี Avatar "เซอร์นัท" ใน Deck'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกทิ้งการ์ดบนมือ 1 ใบ (พร้อมเซ่นไหว้ Avatar ใบนี้เพื่ออัญเชิญ จุติ "เซอร์นัท" จาก Deck)'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'equip_self_from_hell') {
+      const hosts = player.avatarZone.filter(avatar => {
+        const name = avatar.nameOverride ?? avatar.card.name;
+        const rules = parseCardNameRules(avatar.card);
+        return primaryEffect.targetNames.some(targetName =>
+          matchesCardName(name, { kind: 'quoted-word', value: targetName, matching: 'DELIMITED_WORD_SEQUENCE' }, rules)
+        );
+      });
+      if (hosts.length === 0) {
+        results.push(buildBlocked(`ไม่มี ${primaryEffect.targetNames.map(n => `"${n}"`).join(' หรือ ')} บน Avatar Zone ฝ่ายเรา`));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: {
+          kind: 'field_card',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: hosts.map(c => c.instanceId),
+          promptTh: `เลือก ${primaryEffect.targetNames.map(n => `"${n}"`).join(' หรือ ')} บน Avatar Zone ฝ่ายเราเพื่อสวมใส่`
+        }
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'equip_from_hell_to_self') {
+      const hellMatches = player.hell.filter(card => {
+        if (primaryEffect.cardType && card.card.type !== primaryEffect.cardType) return false;
+        if (primaryEffect.excludeExactName && card.card.name.trim() === primaryEffect.excludeExactName.trim()) return false;
+        return matchesCardName(card.card.name, { kind: 'quoted-word', value: primaryEffect.nameIncludes, matching: 'DELIMITED_WORD_SEQUENCE' }, parseCardNameRules(card.card));
+      });
+      if (hellMatches.length === 0) {
+        results.push(buildBlocked(`ไม่มี "${primaryEffect.nameIncludes}" ที่ตรงเงื่อนไขในนรกฝ่ายเรา`));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: {
+          kind: 'field_card',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: hellMatches.map(c => c.instanceId),
+          promptTh: `เลือก "${primaryEffect.nameIncludes}" จากนรกฝ่ายเรา 1 ใบมาสวมใส่`
+        }
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt11_024_penguin_hut_end_turn') {
+      if (!player.isCritical) {
+        results.push(buildBlocked('ใช้ได้เฉพาะขณะอยู่ในสถานะสาหัสเท่านั้น'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
         targetSpec: null
       });
       continue;

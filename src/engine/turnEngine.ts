@@ -173,6 +173,13 @@ export function executeDrawPhase(inputState: GameState): GameState {
       ]
     };
 
+    // Rule Book 3.2 p.21–22: Draw + Awaken happen simultaneously in Draw Phase, then
+    // transition into Main Phase BEFORE resolving LIFE Card abilities flipped on the prior turn.
+    nextState = appendGameEvents(nextState, [
+      { type: 'PHASE_ENDED', phase: 'DRAW', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-ended:DRAW:${inputState.turnNumber}:${currentTurnPlayerId}` },
+      { type: 'PHASE_STARTED', phase: 'MAIN', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-started:MAIN:${inputState.turnNumber}:${currentTurnPlayerId}` }
+    ]);
+
     for (const lifeCardId of player.pendingLifeEffects ?? []) {
       const lifeCard = updatedPlayer.lifeDeck.find(card => card.instanceId === lifeCardId);
       if (!lifeCard?.isFaceUp) continue;
@@ -186,10 +193,7 @@ export function executeDrawPhase(inputState: GameState): GameState {
       };
     }
     return nextState;
-  }, [
-    { type: 'PHASE_ENDED', phase: 'DRAW', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-ended:DRAW:${inputState.turnNumber}:${currentTurnPlayerId}` },
-    { type: 'PHASE_STARTED', phase: 'MAIN', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-started:MAIN:${inputState.turnNumber}:${currentTurnPlayerId}` }
-  ]);
+  }, [], { allowPendingPlayerChoice: true });
 
   if (transaction.ok === false) throw new Error(`Draw Phase transaction failed: ${transaction.reason}`);
   return transaction.state;

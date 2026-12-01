@@ -139,6 +139,20 @@ export function validateAvatarZone(player: Pick<PlayerState, 'avatarZone'>): str
 }
 
 /**
+ * Remaining legal Avatar Zone slots for an incoming card (Rule Book 3.2 Board Area 1:
+ * max 4 non-token Avatars, max 6 total cards including Tokens).
+ */
+export function getRemainingAvatarSlots(
+  player: Pick<PlayerState, 'avatarZone'>,
+  isToken = false
+): number {
+  const totalRemaining = Math.max(0, 6 - player.avatarZone.length);
+  if (isToken) return totalRemaining;
+  const avatarCount = player.avatarZone.filter(card => card.card.type === 'Avatar').length;
+  return Math.min(totalRemaining, Math.max(0, 4 - avatarCount));
+}
+
+/**
  * Board slots of the Avatar Zone: 4 while only normal Avatars are in play,
  * 6 once Tokens are active (Rule Book 3.2 Board Area 1 — max 4 Avatars,
  * max 6 total including Tokens).
@@ -417,7 +431,7 @@ export function validateGameState(state: GameState): string | null {
     const pending = state.pendingDeckChoice;
     const owner = state.players[pending.deckOwnerId];
     if (!owner || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['SCOUT', 'SEARCH'].includes(pending.kind) || !['hand', 'hell', 'deck'].includes(pending.destination) ||
+      !['SCOUT', 'SEARCH'].includes(pending.kind) || !['hand', 'hell', 'deck', 'avatarZone'].includes(pending.destination) ||
       !Array.isArray(pending.candidateInstanceIds) || !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       !Number.isSafeInteger(pending.minSelect) || !Number.isSafeInteger(pending.maxSelect) ||
       pending.minSelect < 0 || pending.maxSelect < pending.minSelect || pending.maxSelect > pending.candidateInstanceIds.length ||
@@ -432,7 +446,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      pending.kind !== 'KD01_015' || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      (pending.kind !== 'KD01_015' && pending.kind !== 'CC02_011') || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -449,6 +463,7 @@ export function validateGameState(state: GameState): string | null {
     }
     if (!state.players[cont.actorId] ||
       (cont.kind === 'KD01_015_STEP2' && !state.players[cont.playerId]) ||
+      (cont.kind === 'BT11_057_POST_SUMMON' && !state.players[cont.playerId]) ||
       (cont.kind === 'MAGIC_CLEANUP_TO_HELL' && (typeof cont.sourceCardInstanceId !== 'string' || !cont.sourceCardInstanceId))) {
       return 'Invalid pending choice continuation';
     }

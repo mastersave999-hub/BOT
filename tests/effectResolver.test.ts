@@ -63,7 +63,8 @@ describe('typed effect resolver', () => {
     expect(result.ok).toBe(true);
     expect(result.state.players.p2.avatarZone).toHaveLength(0);
     expect(result.state.players.p2.hell[0].instanceId).toBe('p2-avatar');
-    expect(result.state.players.p2.hell[0].layerModifiers[0].powerMod).toBe(3);
+    // Rule Book 3.2: leaving the field clears all field layerModifiers.
+    expect(result.state.players.p2.hell[0].layerModifiers).toEqual([]);
     expect(initial.players.p2.avatarZone).toHaveLength(1);
     expect(initial.players.p2.hell).toHaveLength(0);
     expect(result.state.gameEvents?.map(item => item.event.type)).toEqual(['CARD_MOVED', 'CARD_LEFT_FIELD', 'AVATAR_DESTROYED', 'EFFECT_RESOLVED', 'EFFECT_RESOLVED']);

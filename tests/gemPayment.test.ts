@@ -73,14 +73,12 @@ describe('GEM payment rules (Rule Book 3.2 pp. 6, 17)', () => {
       // effective selection keeps both cards.
       effectiveSelectedIds: ['gem-three', 'gem-two']
     });
-    // GEM 4 + GEM 1 covers Cost 4 but is not a legal payment (p.6: GEM 4 with
-    // GEM 1 may not be discarded). The engine resolves it to the minimal legal
-    // payment {GEM 4} — GEM 1 stays in hand instead of dead-ending the player.
+    // Rule Book 3.2 p.6: GEM 4 + GEM 1 covers Cost 4 with an unnecessary extra card,
+    // so the payment is rejected outright (player may not discard GEM 1 after GEM 4 covers Cost 4).
     expect(validateGemPayment([avatar, gemOne, gemFour], avatar, ['gem-one', 'gem-four'], 4)).toEqual({
-      valid: true,
-      total: 4,
-      exactGemPaid: true,
-      effectiveSelectedIds: ['gem-four']
+      valid: false,
+      total: 5,
+      exactGemPaid: false
     });
     expect(validateGemPayment([avatar, gemFour], avatar, ['gem-four'], 4)).toEqual({
       valid: true,
