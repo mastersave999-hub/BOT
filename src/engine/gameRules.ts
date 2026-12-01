@@ -215,6 +215,7 @@ export function validateMagicPlay(state: GameState, playerId: string, subtype: N
   if (state.pendingExitPrevention) return 'Exit-prevention choice is pending';
   if (state.pendingDeckChoice || state.pendingDeckSearchVerification) return 'A Deck operation choice is pending';
   if (state.pendingHellChoice) return 'A Hell recovery choice is pending';
+  if (state.pendingModalChoice) return 'A Modal choice is pending';
   if (subtype === 'React') {
     if (convertedNormalToReact && (state.currentPhase !== 'BATTLE' || state.reactionWindow)) return 'Converted Normal Magic may only use React timing during your Battle Phase';
     if (!convertedNormalToReact && !state.reactionWindow) return 'React Magic requires a valid response window';
@@ -280,7 +281,7 @@ export function validateGameState(state: GameState): string | null {
     }
   }
   if (state.ruleMode !== undefined && !['HYBRID', 'AUTO_STRICT'].includes(state.ruleMode)) return 'Invalid room rule mode';
-  if ([state.pendingDeckChoice, state.pendingHellChoice, state.pendingDeckSearchVerification, state.pendingEndPhaseDiscardPlayerId, state.pendingExitPrevention, state.pendingManualOverride].filter(Boolean).length > 1) return 'Only one pending player choice is allowed';
+  if ([state.pendingDeckChoice, state.pendingHellChoice, state.pendingModalChoice, state.pendingDeckSearchVerification, state.pendingEndPhaseDiscardPlayerId, state.pendingExitPrevention, state.pendingManualOverride].filter(Boolean).length > 1) return 'Only one pending player choice is allowed';
   if (state.pendingManualOverride) {
     const pending = state.pendingManualOverride;
     const action = pending.action;
@@ -427,6 +428,30 @@ export function validateGameState(state: GameState): string | null {
       return 'Invalid pending Deck operation choice';
     }
   }
+  if (state.pendingModalChoice) {
+    const pending = state.pendingModalChoice;
+    if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
+      pending.kind !== 'KD01_015' || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
+      !Array.isArray(pending.options) || pending.options.length === 0 ||
+      pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
+      new Set(pending.options.map(opt => opt.index)).size !== pending.options.length ||
+      !pending.options.some(opt => opt.legal) ||
+      !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision) {
+      return 'Invalid pending modal choice';
+    }
+  }
+  if (state.pendingChoiceContinuation) {
+    const cont = state.pendingChoiceContinuation;
+    if (!state.pendingHellChoice && !state.pendingDeckChoice) {
+      return 'Orphaned pending choice continuation';
+    }
+    if (!state.players[cont.actorId] ||
+      (cont.kind === 'KD01_015_STEP2' && !state.players[cont.playerId]) ||
+      (cont.kind === 'MAGIC_CLEANUP_TO_HELL' && (typeof cont.sourceCardInstanceId !== 'string' || !cont.sourceCardInstanceId))) {
+      return 'Invalid pending choice continuation';
+    }
+  }
   if (state.pendingEndPhaseDiscardPlayerId) {
     const playerId = state.pendingEndPhaseDiscardPlayerId;
     const player = state.players[playerId];
@@ -473,7 +498,7 @@ const ZONES: readonly PlayerZone[] = ['deck', 'hand', 'lifeDeck', 'avatarZone', 
 export function changeAvatarControl(state: GameState, actorId: string, instanceId: string, controllerId: string): ZoneMoveResult {
   const invalid = validateGameState(state);
   if (invalid) return { ok: false, state, reason: invalid };
-  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
+  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
   if (!state.players[actorId] || !state.players[controllerId]) return { ok: false, state, reason: 'Actor or new controller does not exist' };
   const sourcePlayerId = state.playerOrder.find(playerId => state.players[playerId]?.avatarZone.some(item => item.instanceId === instanceId));
   const avatar = sourcePlayerId ? state.players[sourcePlayerId].avatarZone.find(item => item.instanceId === instanceId) : undefined;
@@ -505,7 +530,7 @@ export function changeAvatarControl(state: GameState, actorId: string, instanceI
 export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest): ZoneMoveResult {
   const invalid = validateGameState(state);
   if (invalid) return { ok: false, state, reason: invalid };
-  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
+  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
   if (state.pendingExitPrevention && !request.skipExitPrevention) return { ok: false, state, reason: 'Exit-prevention choice is pending' };
   let card: CardInstance | undefined;
   let sourcePlayerId: string | undefined;

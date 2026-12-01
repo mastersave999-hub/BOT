@@ -72,7 +72,8 @@ export const AI_EFFECT_KINDS = [
   'bounce_from_magic_zone',
   'suppress_ready_after_attack',
   'grant_destruction_shield',
-  'grant_control_change_immunity'
+  'grant_control_change_immunity',
+  'modal_choice'
 ] as const;
 
 const nameReferenceSchema = z.discriminatedUnion('kind', [
@@ -123,7 +124,14 @@ const conditionSchema = z.discriminatedUnion('kind', [
     value: z.number().int().min(0).max(99)
   }),
   z.object({ kind: z.literal('construct_name'), controller: z.enum(['self', 'opponent']), name: nameReferenceSchema }),
-  z.object({ kind: z.literal('critical'), controller: z.enum(['self', 'opponent']) })
+  z.object({ kind: z.literal('critical'), controller: z.enum(['self', 'opponent']) }),
+  z.object({
+    kind: z.literal('face_up_life'),
+    controller: z.enum(['self', 'opponent']),
+    comparison: z.enum(['at_least', 'at_most', 'equals']),
+    value: z.number().int().min(0).max(40),
+    moreThanOpponent: z.boolean().optional()
+  })
 ]);
 
 const costSchema = z.discriminatedUnion('kind', [
@@ -278,14 +286,16 @@ const leafEffectVariants = [
 
 const leafEffectSchema = z.discriminatedUnion('kind', leafEffectVariants);
 
-const effectSchema = z.discriminatedUnion('kind', [
+const ifConditionEffectSchema = z.object({
+  kind: z.literal('if_condition'),
+  conditions: z.array(conditionSchema).min(1).max(4),
+  thenEffects: z.array(leafEffectSchema).min(1).max(6),
+  elseEffects: z.array(leafEffectSchema).max(6).optional()
+});
+
+const nonModalEffectSchema = z.discriminatedUnion('kind', [
   ...leafEffectVariants,
-  z.object({
-    kind: z.literal('if_condition'),
-    conditions: z.array(conditionSchema).min(1).max(4),
-    thenEffects: z.array(leafEffectSchema).min(1).max(6),
-    elseEffects: z.array(leafEffectSchema).max(6).optional()
-  })
+  ifConditionEffectSchema
 ]);
 
 /** Mirrors `ContinuousPowerEffect` from types.ts — no new aura primitives. */
@@ -306,6 +316,28 @@ const continuousPowerEffectSchema = z.object({
   requiresAllyNamed: z.string().min(1).max(120).optional()
 });
 
+export const modalOptionClauseSchema = z.strictObject({
+  sourceText: z.string().min(1).max(2000),
+  timing: timingSchema.optional(),
+  cost: costSchema.nullable().optional(),
+  conditions: z.array(conditionSchema).max(6).default([]),
+  selector: selectorSchema.nullable().optional(),
+  effects: z.array(nonModalEffectSchema).max(8).default([]),
+  continuousEffects: z.array(continuousPowerEffectSchema).max(4).default([]),
+  unresolved: z.array(z.string().min(1).max(200)).max(8).default([])
+});
+
+const effectSchema = z.discriminatedUnion('kind', [
+  ...leafEffectVariants,
+  ifConditionEffectSchema,
+  z.object({
+    kind: z.literal('modal_choice'),
+    promptLabel: z.string().min(1).max(200),
+    options: z.array(z.array(modalOptionClauseSchema).min(1).max(4)).min(2).max(6),
+    executeAllIf: conditionSchema.optional()
+  })
+]);
+
 export const aiEffectClauseSchema = z.strictObject({
   sourceText: z.string().min(1).max(2000),
   timing: timingSchema.optional(),
@@ -324,6 +356,7 @@ export const aiEffectAstSchema = z.strictObject({
   unsupportedReasons: z.array(z.string().min(1).max(200)).max(12).default([])
 });
 
+export type ModalOptionClause = z.infer<typeof modalOptionClauseSchema>;
 export type AiEffectClause = z.infer<typeof aiEffectClauseSchema>;
 export type AiEffectAst = z.infer<typeof aiEffectAstSchema>;
 
@@ -368,6 +401,18 @@ export function validateCompiledAst(raw: unknown, cardText: string, printId: str
     if (clause.effects.length === 0 && clause.continuousEffects.length === 0 && clause.unresolved.length === 0) {
       return { ok: false, reason: 'EMPTY_CLAUSE' };
     }
+    for (const effect of clause.effects) {
+      if (effect.kind === 'modal_choice') {
+        for (const branch of effect.options) {
+          for (const optClause of branch) {
+            if (!source.includes(normalizeCardText(optClause.sourceText))) return { ok: false, reason: 'UNGROUNDED_CLAUSE' };
+            if (optClause.effects.length === 0 && optClause.continuousEffects.length === 0 && optClause.unresolved.length === 0) {
+              return { ok: false, reason: 'EMPTY_CLAUSE' };
+            }
+          }
+        }
+      }
+    }
     // Rule Book 3.2 pp.15-16: layer 1 is a direct effect on the source Avatar
     // itself; everything else is an indirect layer-2 aura. Never silently fixed.
     for (const effect of clause.continuousEffects) {
@@ -377,7 +422,13 @@ export function validateCompiledAst(raw: unknown, cardText: string, printId: str
     }
   }
   const unsupportedReasons = [...ast.unsupportedReasons];
-  const hasUnresolved = ast.clauses.some(clause => clause.unresolved.length > 0);
+  const hasUnresolved = ast.clauses.some(clause =>
+    clause.unresolved.length > 0 ||
+    clause.effects.some(effect =>
+      effect.kind === 'modal_choice' &&
+      effect.options.some(branch => branch.some(optClause => optClause.unresolved.length > 0))
+    )
+  );
   const fullySupported = !hasUnresolved && unsupportedReasons.length === 0;
   return {
     ok: true,

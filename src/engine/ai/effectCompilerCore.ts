@@ -24,7 +24,7 @@ import { requestGeminiText } from './geminiClient';
  */
 
 /** Bumped whenever COMPILE_SYSTEM_PROMPT or COMPILE_RESPONSE_SCHEMA changes. */
-export const EFFECT_COMPILER_PROMPT_VERSION = '3';
+export const EFFECT_COMPILER_PROMPT_VERSION = '4';
 
 const nameRefSchema = {
   type: 'OBJECT',
@@ -55,7 +55,7 @@ const selectorSchema = {
 const conditionSchema = {
   type: 'OBJECT',
   properties: {
-    kind: { type: 'STRING', enum: ['avatar_name', 'avatar_symbol', 'avatar_color', 'hell_count', 'zone_count', 'construct_name', 'critical'] },
+    kind: { type: 'STRING', enum: ['avatar_name', 'avatar_symbol', 'avatar_color', 'hell_count', 'zone_count', 'construct_name', 'critical', 'face_up_life'] },
     controller: { type: 'STRING', enum: ['self', 'opponent'] },
     name: nameRefSchema,
     symbol: { type: 'STRING' },
@@ -66,7 +66,8 @@ const conditionSchema = {
     matching: { type: 'STRING', enum: ['DELIMITED_WORD_SEQUENCE', 'EXACT_CARD_NAME'] },
     zone: { type: 'STRING', enum: ['avatarZone', 'constructZone', 'magicZone', 'hand', 'lifeDeck', 'hell'] },
     comparison: { type: 'STRING', enum: ['at_least', 'at_most', 'equals'] },
-    value: { type: 'INTEGER' }
+    value: { type: 'INTEGER' },
+    moreThanOpponent: { type: 'BOOLEAN' }
   },
   required: ['kind']
 } as const
@@ -97,7 +98,7 @@ const timingSchema = {
 } as const
 
 const leafEffectProperties = {
-  kind: { type: 'STRING', enum: AI_EFFECT_KINDS.filter(k => k !== 'if_condition') },
+  kind: { type: 'STRING', enum: AI_EFFECT_KINDS.filter(k => k !== 'if_condition' && k !== 'modal_choice') },
   count: { type: 'INTEGER' },
   amount: { type: 'INTEGER' },
   value: { type: 'INTEGER' },
@@ -140,11 +141,11 @@ const leafEffectSchema = {
   required: ['kind']
 } as const
 
-const effectSchema = {
+const nonModalEffectSchema = {
   type: 'OBJECT',
   properties: {
     ...leafEffectProperties,
-    kind: { type: 'STRING', enum: [...AI_EFFECT_KINDS] },
+    kind: { type: 'STRING', enum: AI_EFFECT_KINDS.filter(k => k !== 'modal_choice') },
     conditions: { type: 'ARRAY', items: conditionSchema },
     thenEffects: { type: 'ARRAY', items: leafEffectSchema },
     elseEffects: { type: 'ARRAY', items: leafEffectSchema }
@@ -171,6 +172,36 @@ const continuousEffectSchema = {
     requiresAllyNamed: { type: 'STRING' }
   },
   required: ['layer', 'powerMod']
+} as const
+
+const modalOptionClauseSchema = {
+  type: 'OBJECT',
+  properties: {
+    sourceText: { type: 'STRING' },
+    timing: timingSchema,
+    cost: costSchema,
+    conditions: { type: 'ARRAY', items: conditionSchema },
+    selector: selectorSchema,
+    effects: { type: 'ARRAY', items: nonModalEffectSchema },
+    continuousEffects: { type: 'ARRAY', items: continuousEffectSchema },
+    unresolved: { type: 'ARRAY', items: { type: 'STRING' } }
+  },
+  required: ['sourceText']
+} as const
+
+const effectSchema = {
+  type: 'OBJECT',
+  properties: {
+    ...leafEffectProperties,
+    kind: { type: 'STRING', enum: [...AI_EFFECT_KINDS] },
+    conditions: { type: 'ARRAY', items: conditionSchema },
+    thenEffects: { type: 'ARRAY', items: leafEffectSchema },
+    elseEffects: { type: 'ARRAY', items: leafEffectSchema },
+    promptLabel: { type: 'STRING' },
+    options: { type: 'ARRAY', items: { type: 'ARRAY', items: modalOptionClauseSchema } },
+    executeAllIf: conditionSchema
+  },
+  required: ['kind']
 } as const
 
 const clauseSchema = {
@@ -218,7 +249,8 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
   * สร้าง Token บน Avatar Zone: kind="create_token" (name, power, color, symbol, count, rested)
   * เปลี่ยน Symbol: kind="change_symbol" (symbol, target="selected_avatar"|"source_avatar", duration)
   * มอบความสามารถ/Keyword ("ลูกฮึด", "สามัคคี", "เตะไข่", "ทะลวง", "อมตะ", "โล่มนุษย์", "แทงหลัง"): kind="grant_keyword" (keyword, target="selected_avatar"|"source_avatar"|"all_own_avatars")
-  * เงื่อนไข "ถ้า..."/"หาก..." ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น เช็ก avatar_symbol / avatar_color / zone_count (avatarZone, constructZone, magicZone, hand, lifeDeck, hell) / hell_count
+  * เงื่อนไข "ถ้า..."/"หาก..." ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น เช็ก avatar_symbol / avatar_color / zone_count (avatarZone, constructZone, magicZone, hand, lifeDeck, hell) / hell_count / face_up_life (จำนวน LIFE Card ที่หงายอยู่, รองรับ moreThanOpponent=true)
+  * การ์ดที่มี "เลือกปฏิบัติ :" ที่มีตัวเลือก 1), 2), ...: ให้แปลงเป็น clause เดียวที่ใช้ kind="modal_choice" โดยใส่ promptLabel, options (อาเรย์ของตัวเลือกแต่ละข้อ แต่ละข้อเป็นอาเรย์ของ clause ที่ sourceText คัดลอกตรงตัวอักษร) และถ้ามีเงื่อนไข "ทำความสามารถ 1) และ 2)" / "ทำทั้งสองข้อ" ให้ใส่ใน executeAllIf
 - ใช้เฉพาะ effect kind, condition, cost และ selector ที่ schema อนุญาต ห้ามสร้าง kind ใหม่ ห้ามส่ง instanceId, GameState หรือโค้ด
 - หากส่วนใดแปลไม่ได้หรือไม่มั่นใจ ให้ระบุใน unresolved ของ clause นั้น หรือ unsupportedReasons ห้ามเดาและห้ามแปลบางส่วนแล้วอ้างว่าสำเร็จ
 - ตอบ JSON ตาม schema เท่านั้น`

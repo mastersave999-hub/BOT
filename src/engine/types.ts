@@ -215,6 +215,7 @@ export type DeferredReactionAction =
       abilityIndex?: number;
       costInstanceIds?: string[];
       targetInstanceIds?: string[];
+      selectedModalOptionIndex?: number;
     };
 
 export interface PendingReactionCard {
@@ -433,6 +434,44 @@ export interface PendingHellChoice {
   commandId?: string;
 }
 
+export interface ModalChoiceOption {
+  index: number;
+  label: string;
+  legal: boolean;
+  unavailableReason?: string;
+}
+
+export interface PendingModalChoice {
+  kind: 'KD01_015';
+  playerId: string;
+  actorId: string;
+  authorizedViewerId: string;
+  sourceCardInstanceId?: string;
+  sourceCardName: string;
+  promptLabel: string;
+  options: ModalChoiceOption[];
+  expectedRevision: number;
+  commandId?: string;
+  cleanupMagicToHell?: boolean;
+  hellTargetId?: string;
+  deckTargetId?: string;
+}
+
+export type PendingChoiceContinuation =
+  | {
+      kind: 'KD01_015_STEP2';
+      actorId: string;
+      playerId: string;
+      deckTargetId?: string;
+      sourceCardInstanceId?: string;
+      cleanupMagicToHell?: boolean;
+    }
+  | {
+      kind: 'MAGIC_CLEANUP_TO_HELL';
+      actorId: string;
+      sourceCardInstanceId: string;
+    };
+
 export interface GameState {
   id: string;
   mode: 'DUEL' | 'AD_MUA';
@@ -453,6 +492,10 @@ export interface GameState {
   pendingDeckChoice?: PendingDeckChoice;
   /** Private Hell recovery choice; card identities are projected only to authorized viewers. */
   pendingHellChoice?: PendingHellChoice;
+  /** Modal choice ("เลือกปฏิบัติ"): active player chooses one of the legal printed options. */
+  pendingModalChoice?: PendingModalChoice;
+  /** Chained follow-up after an intermediate Hell/Deck selection resolves (e.g. "ทำทั้ง 1) และ 2)" or Limbo cleanup). */
+  pendingChoiceContinuation?: PendingChoiceContinuation;
   /** Public confirmation required by Rule Book 3.2 p.3 when a Deck Search finds no target. */
   pendingDeckSearchVerification?: PendingDeckSearchVerification;
   /** Phase 5 Hybrid mode: staged manual resolution awaiting opponent Confirm/Reject approval. */

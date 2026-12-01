@@ -374,7 +374,7 @@ export function openReactionWindow(
   // Rule Book 3.2 p.18 defines Duel priority; the AD_MUA house rules extend the
   // same window clockwise across every surviving player (eliminated seats are
   // already absent from playerOrder).
-  if (state.reactionWindow || state.pendingDeckChoice || state.pendingHellChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || !state.playerOrder.includes(trigger.actorId)) return state;
+  if (state.reactionWindow || state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || !state.playerOrder.includes(trigger.actorId)) return state;
   const turnOwnerId = state.playerOrder[state.currentTurnPlayerIndex];
   if (!turnOwnerId || turnOwnerId !== trigger.actorId) return state;
 

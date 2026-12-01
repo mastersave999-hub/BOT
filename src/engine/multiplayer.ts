@@ -105,6 +105,12 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
     pendingHellChoice: state.pendingHellChoice && state.pendingHellChoice.authorizedViewerId !== viewerId
       ? { ...state.pendingHellChoice, candidateInstanceIds: [], minSelect: 0, maxSelect: 0 }
       : state.pendingHellChoice,
+    pendingModalChoice: state.pendingModalChoice && state.pendingModalChoice.authorizedViewerId !== viewerId
+      ? { ...state.pendingModalChoice, hellTargetId: undefined, deckTargetId: undefined }
+      : state.pendingModalChoice,
+    pendingChoiceContinuation: state.pendingChoiceContinuation && state.pendingChoiceContinuation.actorId !== viewerId
+      ? undefined
+      : state.pendingChoiceContinuation,
     ...(gameEvents ? { gameEvents } : {})
   };
 }
@@ -283,9 +289,9 @@ function sameLifeDeckState(a: readonly CardInstance[], b: readonly CardInstance[
 function isLegalMulliganSync(previous: GameState, incoming: GameState, senderPlayerId: string): boolean {
   if (!previous.pendingMulliganPlayerId || previous.pendingMulliganPlayerId !== senderPlayerId) return false;
   if (
-    previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice ||
+    previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingModalChoice ||
     previous.pendingDeckSearchVerification || previous.pendingExitPrevention || previous.reactionWindow ||
-    incoming.pendingEndPhaseDiscardPlayerId || incoming.pendingDeckChoice || incoming.pendingHellChoice ||
+    incoming.pendingEndPhaseDiscardPlayerId || incoming.pendingDeckChoice || incoming.pendingHellChoice || incoming.pendingModalChoice ||
     incoming.pendingDeckSearchVerification || incoming.pendingExitPrevention || incoming.reactionWindow ||
     incoming.pendingManualOverride
   ) {
@@ -375,7 +381,7 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     return false;
   }
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];
-  if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention) return false;
+  if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingModalChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention) return false;
   const outgoingPlayer = previous.players[activePlayerId];
   const incomingOutgoingPlayer = incoming.players[activePlayerId];
   const completedDrawPhase = previous.currentPhase === 'DRAW' && incoming.currentPhase === 'MAIN' &&
@@ -416,8 +422,10 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
   // and a choice over another player's zone must be backed by a Magic card played in this same sync.
   const deckChoicePending = incoming.pendingDeckChoice;
   const hellChoicePending = incoming.pendingHellChoice;
+  const modalChoicePending = incoming.pendingModalChoice;
   if (deckChoicePending && (deckChoicePending.actorId !== senderPlayerId || deckChoicePending.authorizedViewerId !== senderPlayerId)) return false;
   if (hellChoicePending && (hellChoicePending.actorId !== senderPlayerId || hellChoicePending.authorizedViewerId !== senderPlayerId)) return false;
+  if (modalChoicePending && (modalChoicePending.actorId !== senderPlayerId || modalChoicePending.authorizedViewerId !== senderPlayerId || modalChoicePending.playerId !== senderPlayerId || !modalChoicePending.options.some(opt => opt.legal))) return false;
   const needsPlayedSource = (deckChoicePending && deckChoicePending.deckOwnerId !== senderPlayerId) ||
     (hellChoicePending && hellChoicePending.playerId !== senderPlayerId);
   if (needsPlayedSource) {
@@ -503,6 +511,13 @@ export interface HellChoiceCommand {
   commandId: string;
   expectedRevision: number;
   selectedInstanceIds: string[];
+}
+
+export interface ModalChoiceCommand {
+  playerId: string;
+  commandId: string;
+  expectedRevision: number;
+  selectedOptionIndex: number;
 }
 
 export interface ManualOverrideCommand {
@@ -618,6 +633,21 @@ export function isHellChoiceCommandCurrent(
     validSelection(command.selectedInstanceIds, pending.candidateInstanceIds, pending.minSelect, pending.maxSelect);
 }
 
+/** Authenticates a Modal choice ("เลือกปฏิบัติ") command against the pending choice revision. */
+export function isModalChoiceCommandCurrent(
+  state: GameState,
+  command: ModalChoiceCommand,
+  authenticatedPlayerId: string
+): boolean {
+  const pending = state.pendingModalChoice;
+  return !!pending &&
+    validCommandMetadata(command, authenticatedPlayerId, state) &&
+    command.expectedRevision === pending.expectedRevision &&
+    command.playerId === pending.authorizedViewerId &&
+    Number.isSafeInteger(command.selectedOptionIndex) &&
+    pending.options.some(opt => opt.index === command.selectedOptionIndex && opt.legal);
+}
+
 /** Authenticates a Hybrid manual override submit/approve/reject command. */
 export function isManualOverrideCommandCurrent(
   state: GameState,
@@ -632,7 +662,7 @@ export function isManualOverrideCommandCurrent(
     const payloadValid = (!!command.action && typeof command.action === 'object') ||
       (Array.isArray(command.actions) && command.actions.length >= 1 && command.actions.length <= 8 &&
         command.actions.every(step => !!step && typeof step === 'object'));
-    return !state.pendingManualOverride && !state.pendingDeckChoice && !state.pendingHellChoice &&
+    return !state.pendingManualOverride && !state.pendingDeckChoice && !state.pendingHellChoice && !state.pendingModalChoice &&
       !state.pendingDeckSearchVerification && !state.pendingEndPhaseDiscardPlayerId && !state.pendingExitPrevention &&
       !state.reactionWindow &&
       command.expectedRevision === state.stateRevision &&
@@ -662,6 +692,7 @@ export type NetMessage =
   | { type: 'EXIT_PREVENTION_COMMAND'; command: ExitPreventionCommand }
   | { type: 'DECK_CHOICE_COMMAND'; command: DeckChoiceCommand }
   | { type: 'HELL_CHOICE_COMMAND'; command: HellChoiceCommand }
+  | { type: 'MODAL_CHOICE_COMMAND'; command: ModalChoiceCommand }
   | { type: 'MANUAL_OVERRIDE_COMMAND'; command: ManualOverrideCommand }
   | { type: 'PING' }
   | { type: 'LEAVE' };
@@ -788,6 +819,14 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
         new Set(command.selectedInstanceIds).size !== command.selectedInstanceIds.length ||
         (command.topOrderIds !== undefined && (!Array.isArray(command.topOrderIds) || !command.topOrderIds.every(id => typeof id === 'string'))) ||
         (command.bottomOrderIds !== undefined && (!Array.isArray(command.bottomOrderIds) || !command.bottomOrderIds.every(id => typeof id === 'string')))) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'MODAL_CHOICE_COMMAND') {
+      if (!message.command || typeof message.command !== 'object' || Array.isArray(message.command)) return null;
+      const command = message.command as Record<string, unknown>;
+      if (typeof command.playerId !== 'string' || typeof command.commandId !== 'string' || command.commandId.length === 0 || command.commandId.length > 128 ||
+        !Number.isSafeInteger(command.expectedRevision) || (command.expectedRevision as number) < 0 ||
+        !Number.isSafeInteger(command.selectedOptionIndex) || (command.selectedOptionIndex as number) < 0) return null;
       return decoded as NetMessage;
     }
     if (message.type === 'MANUAL_OVERRIDE_COMMAND') {

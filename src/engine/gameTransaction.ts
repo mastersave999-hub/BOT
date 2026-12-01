@@ -14,7 +14,7 @@ export function runGameTransaction(
   events: GameEvent[] = [],
   options: { allowPendingPlayerChoice?: boolean } = {}
 ): TransactionResult {
-  if ((original.pendingDeckChoice || original.pendingHellChoice || original.pendingDeckSearchVerification) && !options.allowPendingPlayerChoice) {
+  if ((original.pendingDeckChoice || original.pendingHellChoice || original.pendingModalChoice || original.pendingDeckSearchVerification) && !options.allowPendingPlayerChoice) {
     return { ok: false, state: original, code: 'OPERATION_REJECTED', reason: 'A player choice is pending' };
   }
   const initialError = validateGameState(original);

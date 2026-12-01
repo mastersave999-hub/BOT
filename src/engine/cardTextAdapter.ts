@@ -1184,7 +1184,7 @@ export function toEffectPlan(
     });
     else conditions.push({ kind: 'player_is_critical', playerId });
   }
-  return { actorId, costs, ...(conditions.length ? { conditions } : {}), effects: toEffectDefinitions(clause.effects, actorId, targetInstanceIds, targetPlayerId, sourceInstanceId, state, costInstanceIds) };
+  return { actorId, ...(sourceInstanceId ? { sourceInstanceId } : {}), costs, ...(conditions.length ? { conditions } : {}), effects: toEffectDefinitions(clause.effects, actorId, targetInstanceIds, targetPlayerId, sourceInstanceId, state, costInstanceIds) };
 }
 
 export function activateRegisteredCardTextAbility(
@@ -1300,7 +1300,7 @@ export function toCardTextEffectPlan(
       sequence.push({ kind: 'effect', effect });
     }
   }
-  return effects.length ? { actorId, sourceCardType: result.attributes.type, costs, ...(conditions.length ? { conditions } : {}), effects, sequence } : null;
+  return effects.length ? { actorId, sourceCardType: result.attributes.type, ...(sourceInstanceId ? { sourceInstanceId } : {}), costs, ...(conditions.length ? { conditions } : {}), effects, sequence } : null;
 }
 
 const TRIGGER_EVENT_TYPES: Record<string, TriggerAbility['eventType']> = {

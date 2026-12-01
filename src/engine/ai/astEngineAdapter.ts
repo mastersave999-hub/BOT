@@ -63,7 +63,8 @@ export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'return_to_hand',
   'send_to_dark_dimension',
   'create_token',
-  'if_condition'
+  'if_condition',
+  'modal_choice'
 ] as const;
 
 export type SupportedOneShotAstKind = (typeof SUPPORTED_ONE_SHOT_AST_KINDS)[number];
@@ -121,6 +122,11 @@ export interface AstAdapterContext {
    * order. NEVER taken from the AI output.
    */
   costInstanceIds?: string[];
+  /**
+   * Player-chosen 0-based option index for `modal_choice` ("เลือกปฏิบัติ") when
+   * `executeAllIf` is not active. NEVER taken from the AI output.
+   */
+  selectedModalOptionIndex?: number;
 }
 
 export type AstAdapterResult =
@@ -252,6 +258,31 @@ function validateOneShotEffectSupported(effect: AstEffect): AstAdapterFailure | 
       if (subFail) return subFail;
     }
   }
+  if (effect.kind === 'modal_choice') {
+    if (!Array.isArray(effect.options) || effect.options.length < 2) {
+      return fail('UNSUPPORTED_EFFECT_KIND', 'Modal choice requires at least 2 options');
+    }
+    for (const branch of effect.options) {
+      for (const optClause of branch) {
+        if (optClause.unresolved.length > 0) {
+          return fail('AST_HAS_UNRESOLVED_CLAUSES', `Modal option "${optClause.sourceText}" has unresolved fragments`);
+        }
+        if (optClause.continuousEffects.length > 0 || optClause.timing?.mode === 'CONTINUOUS') {
+          return fail('CONTINUOUS_EFFECTS_ARE_PHASE_9_3', `Modal option "${optClause.sourceText}" is continuous; one-shot only`);
+        }
+        if (optClause.effects.length === 0) {
+          return fail('EMPTY_PLAN', `Modal option "${optClause.sourceText}" has no one-shot effect`);
+        }
+        if (optClause.cost && !SUPPORTED_COST_KINDS.has(optClause.cost.kind)) {
+          return fail('UNSUPPORTED_COST_KIND', `Modal option cost kind "${optClause.cost.kind}" is unsupported`);
+        }
+        for (const sub of optClause.effects) {
+          const subFail = validateOneShotEffectSupported(sub as AstEffect);
+          if (subFail) return subFail;
+        }
+      }
+    }
+  }
   return null;
 }
 
@@ -327,6 +358,14 @@ function compileConditionList(
       conditions.push({ kind: 'player_zone_count', playerId, zone: condition.zone, comparison: condition.comparison, value: condition.value });
     } else if (condition.kind === 'construct_name') {
       conditions.push({ kind: 'player_has_construct', playerId, nameIncludes: condition.name.value, matching: condition.name.matching });
+    } else if (condition.kind === 'face_up_life') {
+      conditions.push({
+        kind: 'face_up_life',
+        playerId,
+        comparison: condition.comparison,
+        value: condition.value,
+        ...(condition.moreThanOpponent ? { moreThanOpponent: true } : {})
+      });
     } else {
       conditions.push({ kind: 'player_is_critical', playerId });
     }
@@ -925,6 +964,128 @@ function bindSelectedOrSourceTarget(
   return { ok: true, targetId: ids.ids[0] };
 }
 
+type ModalEffectAst = Extract<AstEffect, { kind: 'modal_choice' }>;
+
+function evaluateExecuteAllFlag(
+  state: GameState,
+  effect: ModalEffectAst,
+  sourceText: string,
+  actorId: string
+): { ok: true; executeAll: boolean } | AstAdapterFailure {
+  if (!effect.executeAllIf) return { ok: true, executeAll: false };
+  const compiled = compileConditionList(state, [effect.executeAllIf], sourceText, actorId);
+  if (compiled.ok === false) return compiled;
+  return {
+    ok: true,
+    executeAll: compiled.conditions.every(c => evaluateEffectConditionAgainstState(state, c))
+  };
+}
+
+function compileClauseBodyIntoPlan(
+  state: GameState,
+  clause: AiEffectClause,
+  actorId: string,
+  context: AstAdapterContext,
+  targetQueue: string[],
+  costQueue: string[],
+  conditions: EffectCondition[],
+  costs: EffectCost[],
+  effects: EffectDefinition[],
+  sequence: NonNullable<EffectPlan['sequence']>,
+  stateFlags: { pendingChoiceRequired: boolean }
+): AstAdapterFailure | null {
+  const compiledConditions = compileConditions(state, clause, actorId);
+  if (compiledConditions.ok === false) return compiledConditions;
+  conditions.push(...compiledConditions.conditions);
+
+  const selector = clause.selector ?? null;
+  const candidates = selector ? resolveSelectorCandidates(state, selector, actorId) : null;
+
+  if (clause.cost) {
+    if (stateFlags.pendingChoiceRequired) {
+      return fail('PENDING_CHOICE_MUST_BE_FINAL_STEP', `Clause "${clause.sourceText}" cannot pay a cost after a pending player choice`);
+    }
+    const compiledCosts = compileCostStep(state, clause, actorId, costQueue, context.sourceInstanceId);
+    if (compiledCosts.ok === false) return compiledCosts;
+    for (const cost of compiledCosts.costs) {
+      costs.push(cost);
+      sequence.push({ kind: 'cost', cost });
+    }
+  }
+
+  for (const effect of clause.effects) {
+    if (effect.kind === 'modal_choice') {
+      const execFlag = evaluateExecuteAllFlag(state, effect, clause.sourceText, actorId);
+      if (execFlag.ok === false) return execFlag;
+      const dummyAst: AiEffectAst = {
+        status: 'COMPILE_CANDIDATE',
+        printId: 'MODAL_EVAL',
+        clauses: [clause],
+        unsupportedReasons: []
+      };
+      const branchStatuses = effect.options.map((branch, idx) =>
+        evaluateModalBranchLegality(state, dummyAst, 0, branch as AiEffectClause[], context, idx)
+      );
+      const unsupportedBranch = branchStatuses.find(b => b.unsupported);
+      if (unsupportedBranch?.unsupported) {
+        return fail(unsupportedBranch.unsupported.code, unsupportedBranch.unsupported.reason);
+      }
+      const legalIndices = branchStatuses.filter(b => b.legal).map(b => b.index);
+      if (legalIndices.length === 0) {
+        return fail('NO_LEGAL_TARGET', `Clause "${clause.sourceText}": ไม่มีตัวเลือกใน "เลือกปฏิบัติ" ที่สามารถทำงานได้ (All-or-Nothing)`);
+      }
+
+      let activeIndices: number[];
+      if (execFlag.executeAll) {
+        activeIndices = legalIndices;
+      } else {
+        const selected = context.selectedModalOptionIndex;
+        if (selected === undefined) {
+          return fail('MISSING_TARGET_BINDING', effect.promptLabel);
+        }
+        const chosenStatus = branchStatuses[selected];
+        if (!chosenStatus || !chosenStatus.legal) {
+          return fail('ILLEGAL_TARGET', chosenStatus?.unavailableReason ?? 'ตัวเลือกที่เลือกไม่สามารถทำงานได้');
+        }
+        activeIndices = [selected];
+      }
+
+      for (const idx of activeIndices) {
+        for (const optClause of effect.options[idx]) {
+          const branchFail = compileClauseBodyIntoPlan(
+            state,
+            optClause as AiEffectClause,
+            actorId,
+            context,
+            targetQueue,
+            costQueue,
+            conditions,
+            costs,
+            effects,
+            sequence,
+            stateFlags
+          );
+          if (branchFail) return branchFail;
+        }
+      }
+      continue;
+    }
+
+    if (stateFlags.pendingChoiceRequired) {
+      return fail('PENDING_CHOICE_MUST_BE_FINAL_STEP', `Clause "${clause.sourceText}" opens a player choice and must be the final step`);
+    }
+    const compiled = compileEffectStep(state, clause, effect, actorId, context, targetQueue, candidates);
+    if (compiled.ok === false) return compiled;
+    if (compiled.pendingChoice) {
+      stateFlags.pendingChoiceRequired = true;
+    }
+    effects.push(compiled.effect);
+    sequence.push({ kind: 'effect', effect: compiled.effect });
+  }
+
+  return null;
+}
+
 /**
  * Deterministically compiles a validated AST into an `EffectPlan`.
  * Preflight runs across ALL clauses before any Cost step is emitted, so a
@@ -947,40 +1108,23 @@ export function compileAstToEffectPlan(
   const costs: EffectCost[] = [];
   const effects: EffectDefinition[] = [];
   const sequence: NonNullable<EffectPlan['sequence']> = [];
-  let pendingChoiceRequired = false;
+  const stateFlags = { pendingChoiceRequired: false };
 
-  for (const [clauseIndex, clause] of ast.clauses.entries()) {
-    const compiledConditions = compileConditions(state, clause, actorId);
-    if (compiledConditions.ok === false) return compiledConditions;
-    conditions.push(...compiledConditions.conditions);
-
-    const selector = clause.selector ?? null;
-    const candidates = selector ? resolveSelectorCandidates(state, selector, actorId) : null;
-
-    // Pre-colon Cost steps come before the clause's post-colon Effect steps.
-    if (clause.cost) {
-      const compiledCosts = compileCostStep(state, clause, actorId, costQueue);
-      if (compiledCosts.ok === false) return compiledCosts;
-      for (const cost of compiledCosts.costs) {
-        costs.push(cost);
-        sequence.push({ kind: 'cost', cost });
-      }
-    }
-
-    for (const effect of clause.effects) {
-      const compiled = compileEffectStep(state, clause, effect, actorId, context, targetQueue, candidates);
-      if (compiled.ok === false) return compiled;
-      if (compiled.pendingChoice) {
-        // A pending player choice must be the plan's final step; anything after
-        // it would run before the choice resolves and break All-or-Nothing.
-        if (clauseIndex !== ast.clauses.length - 1 || clause.effects.length !== 1) {
-          return fail('PENDING_CHOICE_MUST_BE_FINAL_STEP', `Clause "${clause.sourceText}" opens a player choice and must be the final single-effect clause`);
-        }
-        pendingChoiceRequired = true;
-      }
-      effects.push(compiled.effect);
-      sequence.push({ kind: 'effect', effect: compiled.effect });
-    }
+  for (const clause of ast.clauses) {
+    const clauseFail = compileClauseBodyIntoPlan(
+      state,
+      clause,
+      actorId,
+      context,
+      targetQueue,
+      costQueue,
+      conditions,
+      costs,
+      effects,
+      sequence,
+      stateFlags
+    );
+    if (clauseFail) return clauseFail;
   }
 
   if (effects.length === 0) {
@@ -988,10 +1132,11 @@ export function compileAstToEffectPlan(
   }
   return {
     ok: true,
-    pendingChoiceRequired,
+    pendingChoiceRequired: stateFlags.pendingChoiceRequired,
     plan: {
       actorId,
       ...(context.sourceCardType ? { sourceCardType: context.sourceCardType } : {}),
+      ...(context.sourceInstanceId ? { sourceInstanceId: context.sourceInstanceId } : {}),
       ...(conditions.length ? { conditions } : {}),
       ...(costs.length ? { costs } : {}),
       effects,
@@ -1036,6 +1181,18 @@ export interface AstTargetPrompt {
   label: string;
 }
 
+export interface AstModalPromptOption {
+  index: number;
+  label: string;
+  legal: boolean;
+  unavailableReason?: string;
+}
+
+export interface AstModalPrompt {
+  promptLabel: string;
+  options: AstModalPromptOption[];
+}
+
 export interface AstClauseRequirements {
   clauseIndex: number;
   sourceText: string;
@@ -1047,6 +1204,7 @@ export interface AstClauseRequirements {
   code?: AstAdapterFailureCode;
   costPrompt?: AstCostPrompt;
   targetPrompt?: AstTargetPrompt;
+  modalPrompt?: AstModalPrompt;
 }
 
 export type ActiveFieldZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone';
@@ -1120,6 +1278,23 @@ function evaluateEffectConditionAgainstState(state: GameState, condition: Effect
       return !!player?.isCritical;
     case 'target_exists':
       return !!findFieldAvatar(state, condition.targetId);
+    case 'face_up_life': {
+      if (!player) return false;
+      const ownFaceUp = player.lifeDeck.filter(card => card.isFaceUp).length;
+      const baseMatch = condition.comparison === 'at_least'
+        ? ownFaceUp >= condition.value
+        : condition.comparison === 'at_most'
+          ? ownFaceUp <= condition.value
+          : ownFaceUp === condition.value;
+      if (!baseMatch) return false;
+      if (!condition.moreThanOpponent) return true;
+      const opponents = survivingOpponentIds(state, condition.playerId)
+        .map(id => state.players[id])
+        .filter(Boolean);
+      if (opponents.length === 0) return false;
+      const maxOppFaceUp = Math.max(...opponents.map(opp => opp.lifeDeck.filter(c => c.isFaceUp).length));
+      return ownFaceUp > maxOppFaceUp;
+    }
   }
 }
 
@@ -1179,6 +1354,31 @@ function staticEffectSupportFailure(effect: AstEffect): { code: AstAdapterFailur
     for (const sub of effect.elseEffects ?? []) {
       const subFail = staticEffectSupportFailure(sub as AstEffect);
       if (subFail) return subFail;
+    }
+  }
+  if (effect.kind === 'modal_choice') {
+    if (!Array.isArray(effect.options) || effect.options.length < 2) {
+      return { code: 'UNSUPPORTED_EFFECT_KIND', reason: 'เลือกปฏิบัติต้องมีอย่างน้อย 2 ตัวเลือก' };
+    }
+    for (const branch of effect.options) {
+      for (const optClause of branch) {
+        if (optClause.unresolved.length > 0) {
+          return { code: 'AST_HAS_UNRESOLVED_CLAUSES', reason: optClause.unresolved.join('; ') };
+        }
+        if (optClause.continuousEffects.length > 0 || optClause.timing?.mode === 'CONTINUOUS') {
+          return { code: 'CONTINUOUS_EFFECTS_ARE_PHASE_9_3', reason: 'ตัวเลือกในเลือกปฏิบัติต้องเป็นผลชั่วขณะ' };
+        }
+        if (optClause.effects.length === 0) {
+          return { code: 'EMPTY_PLAN', reason: 'ตัวเลือกในเลือกปฏิบัติไม่มีขั้นตอนการทำงาน' };
+        }
+        if (optClause.cost && !SUPPORTED_COST_KINDS.has(optClause.cost.kind)) {
+          return { code: 'UNSUPPORTED_COST_KIND', reason: `ยังไม่รองรับการจ่าย Cost แบบ "${optClause.cost.kind}"` };
+        }
+        for (const sub of optClause.effects) {
+          const subFail = staticEffectSupportFailure(sub as AstEffect);
+          if (subFail) return subFail;
+        }
+      }
     }
   }
   return null;
@@ -1346,6 +1546,71 @@ export function analyzeAstClauseRequirements(
     }
   }
 
+  const branchResult = inspectSingleClauseBody(state, ast, clause, clauseIndex, context, {
+    isActivated,
+    isOncePerTurn,
+    usedThisTurn
+  });
+  return branchResult;
+}
+
+function evaluateModalBranchLegality(
+  state: GameState,
+  ast: AiEffectAst,
+  clauseIndex: number,
+  branch: AiEffectClause[],
+  context: AstAdapterContext,
+  optionIndex: number
+): {
+  index: number;
+  label: string;
+  legal: boolean;
+  unavailableReason?: string;
+  unsupported?: { code: AstAdapterFailureCode; reason: string };
+} {
+  const label = branch.map(c => c.sourceText).join(' ');
+  const checkCtx: AstAdapterContext = {
+    actorId: context.actorId,
+    sourceInstanceId: context.sourceInstanceId,
+    sourceCardType: context.sourceCardType,
+    eventSubjectInstanceId: context.eventSubjectInstanceId
+  };
+  for (const optClause of branch) {
+    const res = inspectSingleClauseBody(state, ast, optClause, clauseIndex, checkCtx, {
+      isActivated: false,
+      isOncePerTurn: false,
+      usedThisTurn: false
+    });
+    if (res.status === 'UNSUPPORTED') {
+      return {
+        index: optionIndex,
+        label,
+        legal: false,
+        unsupported: { code: res.code ?? 'UNSUPPORTED_EFFECT_KIND', reason: res.reason ?? 'ตัวเลือกไม่รองรับ' }
+      };
+    }
+    if (res.status === 'UNAVAILABLE') {
+      return {
+        index: optionIndex,
+        label,
+        legal: false,
+        unavailableReason: res.reason ?? 'ตัวเลือกนี้ไม่สามารถทำงานได้ในขณะนี้'
+      };
+    }
+  }
+  return { index: optionIndex, label, legal: true };
+}
+
+function inspectSingleClauseBody(
+  state: GameState,
+  ast: AiEffectAst,
+  clause: AiEffectClause,
+  clauseIndex: number,
+  context: AstAdapterContext,
+  meta: { isActivated: boolean; isOncePerTurn: boolean; usedThisTurn: boolean }
+): AstClauseRequirements {
+  const { isActivated, isOncePerTurn, usedThisTurn } = meta;
+  const actorId = context.actorId;
   const compiledConditions = compileConditions(state, clause, actorId);
   if (compiledConditions.ok === false) {
     return {
@@ -1470,8 +1735,96 @@ export function analyzeAstClauseRequirements(
   let requiredTargetCount = 0;
   let targetKind: 'AVATAR' | 'CONSTRUCT' | 'CARD' = 'AVATAR';
   let targetCandidatePool: string[] | null = null;
+  let modalPrompt: AstModalPrompt | undefined;
 
   const inspectEffectRequirements = (effect: AstEffect): AstClauseRequirements | null => {
+    if (effect.kind === 'modal_choice') {
+      const execFlag = evaluateExecuteAllFlag(state, effect, clause.sourceText, actorId);
+      if (execFlag.ok === false) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: execFlag.code,
+          reason: execFlag.reason
+        };
+      }
+      const branchStatuses = effect.options.map((branch, idx) =>
+        evaluateModalBranchLegality(state, ast, clauseIndex, branch as AiEffectClause[], context, idx)
+      );
+      const unsupportedBranch = branchStatuses.find(b => b.unsupported);
+      if (unsupportedBranch?.unsupported) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNSUPPORTED',
+          code: unsupportedBranch.unsupported.code,
+          reason: unsupportedBranch.unsupported.reason
+        };
+      }
+      const optionSummaries: AstModalPromptOption[] = branchStatuses.map(b => ({
+        index: b.index,
+        label: b.label,
+        legal: b.legal,
+        ...(b.unavailableReason ? { unavailableReason: b.unavailableReason } : {})
+      }));
+      const legalBranches = branchStatuses.filter(b => b.legal);
+      if (legalBranches.length === 0) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มีตัวเลือกใน "เลือกปฏิบัติ" ที่สามารถทำงานได้ (All-or-Nothing)'
+        };
+      }
+      const branchesToInspect = execFlag.executeAll
+        ? legalBranches.map(b => effect.options[b.index])
+        : (() => {
+            const chosenIndex = context.selectedModalOptionIndex;
+            if (chosenIndex === undefined || !branchStatuses[chosenIndex]?.legal) {
+              modalPrompt = {
+                promptLabel: effect.promptLabel,
+                options: optionSummaries
+              };
+              return null;
+            }
+            return [effect.options[chosenIndex]];
+          })();
+      if (branchesToInspect) {
+        for (const branch of branchesToInspect) {
+          for (const optClause of branch) {
+            const optReq = inspectSingleClauseBody(state, ast, optClause as AiEffectClause, clauseIndex, context, {
+              isActivated: false,
+              isOncePerTurn: false,
+              usedThisTurn: false
+            });
+            if (optReq.status === 'UNSUPPORTED') return optReq;
+            if (optReq.status === 'UNAVAILABLE' && !execFlag.executeAll) return optReq;
+            if (optReq.status === 'NEEDS_INPUT') {
+              if (!costPrompt && optReq.costPrompt) costPrompt = optReq.costPrompt;
+              if (optReq.targetPrompt) {
+                requiredTargetCount += optReq.targetPrompt.requiredCount;
+                targetKind = optReq.targetPrompt.targetKind;
+                targetCandidatePool = targetCandidatePool
+                  ? targetCandidatePool.filter(id => optReq.targetPrompt!.candidateIds.includes(id))
+                  : optReq.targetPrompt.candidateIds;
+              }
+            }
+          }
+        }
+      }
+      return null;
+    }
     if (effect.kind === 'if_condition') {
       const compiledIfConds = compileConditionList(state, effect.conditions, clause.sourceText, actorId);
       if (compiledIfConds.ok === false) {
@@ -1807,9 +2160,10 @@ export function analyzeAstClauseRequirements(
     isActivated,
     isOncePerTurn,
     usedThisTurn,
-    status: costPrompt || targetPrompt ? 'NEEDS_INPUT' : 'READY',
+    status: costPrompt || targetPrompt || modalPrompt ? 'NEEDS_INPUT' : 'READY',
     ...(costPrompt ? { costPrompt } : {}),
-    ...(targetPrompt ? { targetPrompt } : {})
+    ...(targetPrompt ? { targetPrompt } : {}),
+    ...(modalPrompt ? { modalPrompt } : {})
   };
 }
 
@@ -1828,6 +2182,9 @@ export function compileAstClauseToEffectPlan(
     return fail(req.code ?? 'ENGINE_REJECTED', req.reason ?? 'ความสามารถไม่สามารถทำงานได้');
   }
   if (req.status === 'NEEDS_INPUT') {
+    if (req.modalPrompt) {
+      return fail('MISSING_TARGET_BINDING', req.modalPrompt.promptLabel);
+    }
     if (req.costPrompt) {
       return fail('MISSING_COST_BINDING', req.costPrompt.label);
     }
@@ -1842,46 +2199,33 @@ export function compileAstClauseToEffectPlan(
   const costs: EffectCost[] = [];
   const effects: EffectDefinition[] = [];
   const sequence: NonNullable<EffectPlan['sequence']> = [];
-  let pendingChoiceRequired = false;
+  const stateFlags = { pendingChoiceRequired: false };
 
-  const compiledConditions = compileConditions(state, clause, actorId);
-  if (compiledConditions.ok === false) return compiledConditions;
-  conditions.push(...compiledConditions.conditions);
-
-  const selector = clause.selector ?? null;
-  const candidates = selector ? resolveSelectorCandidates(state, selector, actorId) : null;
-
-  if (clause.cost) {
-    const compiledCosts = compileCostStep(state, clause, actorId, costQueue, context.sourceInstanceId);
-    if (compiledCosts.ok === false) return compiledCosts;
-    for (const cost of compiledCosts.costs) {
-      costs.push(cost);
-      sequence.push({ kind: 'cost', cost });
-    }
-  }
-
-  for (const effect of clause.effects) {
-    const compiled = compileEffectStep(state, clause, effect, actorId, context, targetQueue, candidates);
-    if (compiled.ok === false) return compiled;
-    if (compiled.pendingChoice) {
-      if (clause.effects.length !== 1) {
-        return fail('PENDING_CHOICE_MUST_BE_FINAL_STEP', `Clause "${clause.sourceText}" opens a player choice and must be a single-effect clause`);
-      }
-      pendingChoiceRequired = true;
-    }
-    effects.push(compiled.effect);
-    sequence.push({ kind: 'effect', effect: compiled.effect });
-  }
+  const clauseFail = compileClauseBodyIntoPlan(
+    state,
+    clause,
+    actorId,
+    context,
+    targetQueue,
+    costQueue,
+    conditions,
+    costs,
+    effects,
+    sequence,
+    stateFlags
+  );
+  if (clauseFail) return clauseFail;
 
   if (effects.length === 0) {
     return fail('EMPTY_PLAN', 'The clause compiles to no engine effect steps');
   }
   return {
     ok: true,
-    pendingChoiceRequired,
+    pendingChoiceRequired: stateFlags.pendingChoiceRequired,
     plan: {
       actorId,
       ...(context.sourceCardType ? { sourceCardType: context.sourceCardType } : {}),
+      ...(context.sourceInstanceId ? { sourceInstanceId: context.sourceInstanceId } : {}),
       ...(conditions.length ? { conditions } : {}),
       ...(costs.length ? { costs } : {}),
       effects,

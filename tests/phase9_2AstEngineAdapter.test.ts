@@ -634,7 +634,8 @@ describe('Phase 9.2 regression guard', () => {
       'search_deck_or_hell_to_hand', 'recover_from_hell', 'summon_from_hell',
       'grant_keyword', 'change_control',
       'banish_from_hell', 'search_deck', 'return_to_hand',
-      'send_to_dark_dimension', 'create_token', 'if_condition'
+      'send_to_dark_dimension', 'create_token', 'if_condition',
+      'modal_choice'
     ]);
   });
 });

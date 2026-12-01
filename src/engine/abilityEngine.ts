@@ -456,10 +456,19 @@ export function executeCardAbility(
       const textResolved = resolveEffectPlan(state, textPlan);
       if (textResolved.ok) {
         const recomputed = recomputeContinuousAuras(textResolved.state);
-        const lastEvent = recomputed.gameEvents?.at(-1)?.event;
+        const addedNewEvent = (recomputed.gameEvents?.length ?? 0) > (state.gameEvents?.length ?? 0);
+        const lastEvent = addedNewEvent ? recomputed.gameEvents?.at(-1)?.event : undefined;
         const resolvedState = lastEvent ? dispatchTriggersForEvent(recomputed, lastEvent) : recomputed;
+        if (resolvedState.pendingModalChoice || resolvedState.pendingHellChoice || resolvedState.pendingDeckChoice) {
+          return {
+            state: resolvedState,
+            logs: [`${sourceCard.card.name}: เปิดหน้าต่างให้ผู้เล่นเลือกความสามารถ (เลือกปฏิบัติ)`]
+          };
+        }
         return { state: resolvedState, logs: textPlan.effects.map(effect => describeCardTextEffect(sourceCard.card, effect)) };
       }
+      logs.push(`${sourceCard.card.name}: ${textResolved.reason ?? 'ไม่สามารถแก้ผลของการ์ดได้'} จึงไม่ทำผลใด ๆ`);
+      return { state, logs };
     }
   }
   if (unsupportedReason) {

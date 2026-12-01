@@ -18,6 +18,11 @@ import { recomputeContinuousEffects } from './continuousEffects';
 import { resolveDeckChoice, scoutCards } from './deckOperations';
 import { beginHellChoice, resolveHellChoice } from './hellChoice';
 import { calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower } from './layers';
+import {
+  applyKd01015DeckStep,
+  cleanupResolvingMagicToHell,
+  isKd01015EligibleAvatar
+} from './modalContinuation';
 
 export type EffectCondition =
   | { kind: 'player_has_avatar'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
@@ -27,7 +32,8 @@ export type EffectCondition =
   | { kind: 'player_zone_count'; playerId: string; zone: 'avatarZone' | 'constructZone' | 'magicZone' | 'hand' | 'lifeDeck' | 'hell'; comparison: 'at_least' | 'at_most' | 'equals'; value: number }
   | { kind: 'player_has_construct'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_is_critical'; playerId: string }
-  | { kind: 'target_exists'; targetId: string };
+  | { kind: 'target_exists'; targetId: string }
+  | { kind: 'face_up_life'; playerId: string; comparison: 'at_least' | 'at_most' | 'equals'; value: number; moreThanOpponent?: boolean };
 
 export type EffectCost =
   | { kind: 'discard_from_hand'; playerId: string; instanceIds: string[] }
@@ -145,6 +151,8 @@ export interface EffectPlan {
   effects: EffectDefinition[];
   /** Card type of the ability's source, matched against printed DESTRUCTION shield conditions. */
   sourceCardType?: string;
+  /** Source card instanceId for Limbo/Magic-Zone cleanup when resolving modal/choice effects. */
+  sourceInstanceId?: string;
   /** When present, resolves clause costs and effects in source order within one atomic transaction. */
   sequence?: EffectPlanStep[];
 }
@@ -278,6 +286,24 @@ export function evaluateEffectCondition(state: GameState, condition: EffectCondi
       return !!player?.isCritical;
     case 'target_exists':
       return !!findAvatar(state, condition.targetId);
+    case 'face_up_life': {
+      if (!player) return false;
+      const ownFaceUp = player.lifeDeck.filter(card => card.isFaceUp).length;
+      const baseMatch = condition.comparison === 'at_least'
+        ? ownFaceUp >= condition.value
+        : condition.comparison === 'at_most'
+          ? ownFaceUp <= condition.value
+          : ownFaceUp === condition.value;
+      if (!baseMatch) return false;
+      if (!condition.moreThanOpponent) return true;
+      const survivingOpponents = state.playerOrder
+        .filter(id => id !== condition.playerId && !(state.eliminatedPlayerIds ?? []).includes(id))
+        .map(id => state.players[id])
+        .filter(Boolean);
+      if (survivingOpponents.length === 0) return false;
+      const maxOppFaceUp = Math.max(...survivingOpponents.map(opp => opp.lifeDeck.filter(c => c.isFaceUp).length));
+      return ownFaceUp > maxOppFaceUp;
+    }
   }
 }
 
@@ -1330,42 +1356,29 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const player = state.players[effect.playerId];
     if (!player) return null;
     const ownFaceUp = player.lifeDeck.filter(card => card.isFaceUp).length;
-    const otherPlayers = state.playerOrder.filter(id => id !== effect.playerId).map(id => state.players[id]).filter(Boolean);
-    const maxOppFaceUp = otherPlayers.length > 0 ? Math.max(...otherPlayers.map(p => p.lifeDeck.filter(c => c.isFaceUp).length)) : 0;
-    const doBoth = ownFaceUp >= 4 && ownFaceUp > maxOppFaceUp;
-    const isEligibleAvatar = (card: CardInstance) =>
-      card.card.type === 'Avatar' && !card.card.isOnlyOne && (card.card.cost ?? 0) <= 5;
-    const hellMatches = player.hell.filter(isEligibleAvatar);
-    const deckMatches = player.deck.filter(isEligibleAvatar);
+    const survivingOpponents = state.playerOrder
+      .filter(id => id !== effect.playerId && !(state.eliminatedPlayerIds ?? []).includes(id))
+      .map(id => state.players[id])
+      .filter(Boolean);
+    const maxOppFaceUp = survivingOpponents.length > 0
+      ? Math.max(...survivingOpponents.map(p => p.lifeDeck.filter(c => c.isFaceUp).length))
+      : 0;
+    const doBoth = survivingOpponents.length > 0 && ownFaceUp >= 4 && ownFaceUp > maxOppFaceUp;
+    const hellMatches = player.hell.filter(isKd01015EligibleAvatar);
+    const deckMatches = player.deck.filter(isKd01015EligibleAvatar);
+    const sourceCard = plan.sourceInstanceId
+      ? state.players[plan.actorId]?.magicZone.find(card => card.instanceId === plan.sourceInstanceId)
+      : undefined;
+    const cleanupMagicToHell = Boolean(sourceCard);
 
-    const resolveMode1 = (current: GameState): GameState | null => {
+    const resolveMode1Immediate = (current: GameState): GameState | null => {
       const curPlayer = current.players[effect.playerId];
-      const matches = curPlayer.hell.filter(isEligibleAvatar);
+      const matches = curPlayer?.hell.filter(isKd01015EligibleAvatar) ?? [];
       if (matches.length === 0) return null;
-      if (effect.hellTargetId) {
-        const chosen = matches.find(c => c.instanceId === effect.hellTargetId);
-        if (!chosen) return null;
-        const moved = moveCardBetweenZones(current, {
-          instanceId: chosen.instanceId, actorId: plan.actorId,
-          destination: 'hand', destinationPlayerId: getOriginalOwnerId(chosen), effectMove: true
-        });
-        return moved.ok ? moved.state : null;
-      }
-      if (!doBoth && matches.length > 1) {
-        const choice = beginHellChoice(current, {
-          effectKind: 'recover_from_hell',
-          playerId: effect.playerId,
-          actorId: plan.actorId,
-          authorizedViewerId: plan.actorId,
-          count: 1,
-          cardType: 'Avatar',
-          costAtMost: 5,
-          excludeOnlyOne: true,
-          destination: 'hand'
-        });
-        return choice.ok ? choice.state : null;
-      }
-      const chosen = matches[0];
+      const chosen = effect.hellTargetId
+        ? matches.find(c => c.instanceId === effect.hellTargetId)
+        : matches[0];
+      if (!chosen) return null;
       const moved = moveCardBetweenZones(current, {
         instanceId: chosen.instanceId, actorId: plan.actorId,
         destination: 'hand', destinationPlayerId: getOriginalOwnerId(chosen), effectMove: true
@@ -1373,62 +1386,141 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       return moved.ok ? moved.state : null;
     };
 
-    const resolveMode2 = (current: GameState): GameState | null => {
-      const curPlayer = current.players[effect.playerId];
-      const matches = curPlayer.deck.filter(isEligibleAvatar);
-      if (matches.length === 0) return null;
-      const chosen = effect.deckTargetId
-        ? matches.find(c => c.instanceId === effect.deckTargetId)
-        : matches[0];
-      if (!chosen) return null;
-      const moved = moveCardBetweenZones(current, {
-        instanceId: chosen.instanceId, actorId: plan.actorId,
-        destination: 'hand', destinationPlayerId: getOriginalOwnerId(chosen), effectMove: true
-      });
-      if (!moved.ok) return null;
-      const owner = moved.state.players[getOriginalOwnerId(chosen)];
-      if (!owner) return null;
-      const deck = [...owner.deck];
-      const random = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:kd01-015:${chosen.instanceId}`);
-      for (let index = deck.length - 1; index > 0; index -= 1) {
-        const swapIndex = Math.floor(random() * (index + 1));
-        [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
-      }
-      const shuffled = { ...moved.state, players: { ...moved.state.players, [owner.id]: { ...owner, deck } } };
-      return appendGameEvents(shuffled, [
-        {
-          type: 'DECK_SEARCHED', deckOwnerId: owner.id, actorId: plan.actorId, destination: 'hand', found: true,
-          eventId: `${state.id}:${state.gameEvents?.length ?? 0}:kd01-015-search:${chosen.instanceId}`
-        },
-        {
-          type: 'DECK_SHUFFLED', playerId: owner.id, cardCount: deck.length,
-          eventId: `${state.id}:${state.gameEvents?.length ?? 0}:kd01-015-shuffle:${chosen.instanceId}`
-        }
-      ]);
-    };
+    const option1Legal = effect.hellTargetId ? hellMatches.some(c => c.instanceId === effect.hellTargetId) : hellMatches.length > 0;
+    const option2Legal = effect.deckTargetId ? deckMatches.some(c => c.instanceId === effect.deckTargetId) : deckMatches.length > 0;
 
     if (doBoth) {
+      if (!option1Legal && !option2Legal) return null;
       let next = state;
-      let didSomething = false;
-      if (effect.hellTargetId || hellMatches.length > 0) {
-        const after1 = resolveMode1(next);
+      if (option1Legal) {
+        if (!effect.hellTargetId && hellMatches.length > 1) {
+          const expectedRevision = (state.stateRevision ?? 0) + 1;
+          return {
+            ...state,
+            stateRevision: expectedRevision,
+            pendingHellChoice: {
+              effectKind: 'recover_from_hell',
+              playerId: effect.playerId,
+              actorId: plan.actorId,
+              authorizedViewerId: plan.actorId,
+              candidateInstanceIds: hellMatches.map(c => c.instanceId),
+              minSelect: 1,
+              maxSelect: 1,
+              cardType: 'Avatar',
+              costAtMost: 5,
+              excludeOnlyOne: true,
+              destination: 'hand',
+              expectedRevision
+            },
+            pendingChoiceContinuation: {
+              kind: 'KD01_015_STEP2',
+              actorId: plan.actorId,
+              playerId: effect.playerId,
+              ...(effect.deckTargetId ? { deckTargetId: effect.deckTargetId } : {}),
+              ...(plan.sourceInstanceId ? { sourceCardInstanceId: plan.sourceInstanceId } : {}),
+              ...(cleanupMagicToHell ? { cleanupMagicToHell: true } : {})
+            }
+          };
+        }
+        const after1 = resolveMode1Immediate(next);
         if (!after1) return null;
         next = after1;
-        didSomething = true;
       }
-      if (effect.deckTargetId || deckMatches.length > 0) {
-        const after2 = resolveMode2(next);
-        if (!after2) return null;
-        next = after2;
-        didSomething = true;
+      if (option2Legal) {
+        const step2 = applyKd01015DeckStep(next, plan.actorId, effect.playerId, {
+          deckTargetId: effect.deckTargetId,
+          sourceCardInstanceId: plan.sourceInstanceId,
+          cleanupMagicToHell
+        });
+        if (!step2.ok || !step2.matched) return null;
+        next = step2.state;
+      } else if (cleanupMagicToHell && plan.sourceInstanceId) {
+        next = cleanupResolvingMagicToHell(next, plan.actorId, plan.sourceInstanceId);
       }
-      return didSomething ? next : null;
+      return next;
     }
 
-    const chosenMode = effect.mode ?? (hellMatches.length > 0 ? 1 : deckMatches.length > 0 ? 2 : undefined);
-    if (chosenMode === 1) return resolveMode1(state);
-    if (chosenMode === 2) return resolveMode2(state);
-    return null;
+    if (effect.mode === 1) {
+      if (!option1Legal) return null;
+      if (!effect.hellTargetId && hellMatches.length > 1) {
+        const expectedRevision = (state.stateRevision ?? 0) + 1;
+        return {
+          ...state,
+          stateRevision: expectedRevision,
+          pendingHellChoice: {
+            effectKind: 'recover_from_hell',
+            playerId: effect.playerId,
+            actorId: plan.actorId,
+            authorizedViewerId: plan.actorId,
+            candidateInstanceIds: hellMatches.map(c => c.instanceId),
+            minSelect: 1,
+            maxSelect: 1,
+            cardType: 'Avatar',
+            costAtMost: 5,
+            excludeOnlyOne: true,
+            destination: 'hand',
+            expectedRevision
+          },
+          ...(cleanupMagicToHell && plan.sourceInstanceId
+            ? {
+                pendingChoiceContinuation: {
+                  kind: 'MAGIC_CLEANUP_TO_HELL',
+                  actorId: plan.actorId,
+                  sourceCardInstanceId: plan.sourceInstanceId
+                }
+              }
+            : {})
+        };
+      }
+      const after1 = resolveMode1Immediate(state);
+      if (!after1) return null;
+      return cleanupMagicToHell && plan.sourceInstanceId
+        ? cleanupResolvingMagicToHell(after1, plan.actorId, plan.sourceInstanceId)
+        : after1;
+    }
+    if (effect.mode === 2) {
+      if (!option2Legal) return null;
+      const step2 = applyKd01015DeckStep(state, plan.actorId, effect.playerId, {
+        deckTargetId: effect.deckTargetId,
+        sourceCardInstanceId: plan.sourceInstanceId,
+        cleanupMagicToHell
+      });
+      return step2.ok && step2.matched ? step2.state : null;
+    }
+
+    if (!option1Legal && !option2Legal) return null;
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'KD01_015',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        ...(plan.sourceInstanceId ? { sourceCardInstanceId: plan.sourceInstanceId } : {}),
+        sourceCardName: sourceCard?.card.name ?? 'เลือกมันสำหรับพวก จน !!!',
+        promptLabel: 'เลือกปฏิบัติ : เลือกความสามารถ 1 ข้อ',
+        options: [
+          {
+            index: 1,
+            label: '1) นำ Avatar Cost 5 หรือต่ำกว่า จาก นรก ฝ่ายเรา ขึ้นมือ 1 ใบ ยกเว้นการ์ด {only}',
+            legal: option1Legal,
+            ...(!option1Legal ? { unavailableReason: 'ไม่มี Avatar ที่ Cost ≤ 5 (ที่ไม่ใช่ {only}) ในนรก' } : {})
+          },
+          {
+            index: 2,
+            label: '2) นำ Avatar ที่มี Cost 5 หรือต่ำกว่า จาก Deck ฝ่ายเรา ขึ้นมือ 1 ใบ ยกเว้นการ์ด {only} แล้วสับ Deck',
+            legal: option2Legal,
+            ...(!option2Legal ? { unavailableReason: 'ไม่มี Avatar ที่ Cost ≤ 5 (ที่ไม่ใช่ {only}) ใน Deck' } : {})
+          }
+        ],
+        expectedRevision,
+        ...(cleanupMagicToHell ? { cleanupMagicToHell: true } : {}),
+        ...(effect.hellTargetId ? { hellTargetId: effect.hellTargetId } : {}),
+        ...(effect.deckTargetId ? { deckTargetId: effect.deckTargetId } : {})
+      }
+    };
   },
   kd04_020_battle_mod_recover: ({ state, plan, effect }) => {
     if (effect.kind !== 'kd04_020_battle_mod_recover') return null;
@@ -1872,12 +1964,16 @@ export function resolveEffectPlan(
 ): EffectResolution {
   let failure: EffectResolution | null = null;
   const plannedEffects = plan.sequence ? plan.sequence.flatMap(step => step.kind === 'effect' ? [step.effect] : []) : plan.effects;
+  const pendingModalOrChoiceCheck = plannedEffects.some(effect =>
+    effect.kind === 'kd01_015_choice' && !effect.mode
+  );
   const events = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
       (effect.kind === 'hospital_recover_from_hell' && effect.instanceIds.length === 0) ||
       (effect.kind === 'banish_from_hell' && effect.instanceIds.length === 0) ||
       (effect.kind === 'search_deck' && effect.instanceIds.length === 0) ||
-      (effect.kind === 'summon_from_hell' && !effect.instanceId);
+      (effect.kind === 'summon_from_hell' && !effect.instanceId) ||
+      (effect.kind === 'kd01_015_choice' && !effect.mode);
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -1886,6 +1982,23 @@ export function resolveEffectPlan(
     if (!result.ok) {
       failure = result;
       return null;
+    }
+    if (
+      pendingModalOrChoiceCheck &&
+      !result.state.pendingModalChoice &&
+      !result.state.pendingHellChoice &&
+      !result.state.pendingDeckChoice
+    ) {
+      plannedEffects.forEach((effect, index) => {
+        if (effect.kind === 'kd01_015_choice' && !effect.mode) {
+          events.push({
+            type: 'EFFECT_RESOLVED' as const,
+            actorId: plan.actorId,
+            effectKind: effect.kind,
+            eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}`
+          });
+        }
+      });
     }
     return result.state;
   }, events);

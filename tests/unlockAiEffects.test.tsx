@@ -152,14 +152,16 @@ describe('Unlock Full AI Effect Execution across BOT primitives, triggers, AUTO_
     expect(modeAllowsAutoExecution('MANUAL')).toBe(false);
   });
 
-  it('bumps compiler prompt version to v3 and teaches all new Thai-to-AST primitives', () => {
-    expect(EFFECT_COMPILER_PROMPT_VERSION).toBe('3');
+  it('bumps compiler prompt version to v4 and teaches all new Thai-to-AST primitives including modal_choice', () => {
+    expect(EFFECT_COMPILER_PROMPT_VERSION).toBe('4');
     expect(COMPILE_SYSTEM_PROMPT).toContain('banish_from_hell');
     expect(COMPILE_SYSTEM_PROMPT).toContain('search_deck');
     expect(COMPILE_SYSTEM_PROMPT).toContain('return_to_hand');
     expect(COMPILE_SYSTEM_PROMPT).toContain('send_to_dark_dimension');
     expect(COMPILE_SYSTEM_PROMPT).toContain('create_token');
     expect(COMPILE_SYSTEM_PROMPT).toContain('if_condition');
+    expect(COMPILE_SYSTEM_PROMPT).toContain('modal_choice');
+    expect(COMPILE_SYSTEM_PROMPT).toContain('face_up_life');
   });
 
   it('executes banish_from_hell, search_deck (with mandatory shuffle), return_to_hand, send_to_dark_dimension, create_token, and if_condition', () => {

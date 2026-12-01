@@ -37,6 +37,8 @@ import { recomputeContinuousEffects } from '../continuousEffects';
 import { resolveAvatarCombat } from '../combatEngine';
 import { confirmNoSearchTarget, resolveDeckChoice } from '../deckOperations';
 import { resolveHellChoice } from '../hellChoice';
+import { resolveModalChoice } from '../modalChoice';
+import { isKd01015EligibleAvatar } from '../modalContinuation';
 import { autoApproveManualOverride, classifyCard } from '../hybridMode';
 import { eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, nextPhaseAfterMain, transitionGamePhase } from '../turnEngine';
 import { applyMulligan } from '../mulligan';
@@ -392,6 +394,45 @@ function resolveHellChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
     : 'ไม่เลือกการ์ด';
   const logs = [`${state.players[aiPlayerId]?.name ?? aiPlayerId} เลือกการ์ดจาก Hell: ${chosenNames}`];
   return { kind: 'APPLIED', state: appendEventLog(result.state, logs, 'HELL_CHOICE', aiPlayerId), logs };
+}
+
+function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOutcome {
+  const pending = state.pendingModalChoice;
+  if (!pending || pending.authorizedViewerId !== aiPlayerId) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Modal choice is not authorized for the AI' };
+  }
+  const legalOptions = pending.options.filter(opt => opt.legal);
+  if (legalOptions.length === 0) {
+    return { kind: 'WAITING', state, logs: [], reason: 'No legal modal choice option available' };
+  }
+  let chosen = legalOptions[0];
+  if (pending.kind === 'KD01_015' && legalOptions.length > 1) {
+    const owner = state.players[pending.playerId];
+    const bestHellScore = (owner?.hell ?? [])
+      .filter(isKd01015EligibleAvatar)
+      .reduce((best, card) => Math.max(best, hellChoiceCandidateScore(card, 'Avatar')), -Infinity);
+    const bestDeckScore = (owner?.deck ?? [])
+      .filter(isKd01015EligibleAvatar)
+      .reduce((best, card) => Math.max(best, deckChoiceCandidateScore(card)), -Infinity);
+    const opt1 = legalOptions.find(opt => opt.index === 1);
+    const opt2 = legalOptions.find(opt => opt.index === 2);
+    if (opt1 && opt2) {
+      chosen = bestHellScore >= bestDeckScore ? opt1 : opt2;
+    }
+  }
+  const result = resolveModalChoice(
+    state,
+    aiPlayerId,
+    chosen.index,
+    pending.expectedRevision,
+    pending.commandId ?? `ai-modal-choice:${pending.expectedRevision}:${aiPlayerId}`
+  );
+  if (!result.ok) {
+    const reason = 'reason' in result ? result.reason : 'Modal choice failed';
+    return { kind: 'WAITING', state, logs: [], reason };
+  }
+  const logs = [`${state.players[aiPlayerId]?.name ?? aiPlayerId} เลือกปฏิบัติ "${pending.sourceCardName}": ${chosen.label}`];
+  return { kind: 'APPLIED', state: appendEventLog(result.state, logs, 'ABILITY', aiPlayerId), logs };
 }
 
 /** Rule Book 3.2 p.3: a Deck Search with no target needs public verification. */
@@ -1004,7 +1045,14 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
         'MAGIC',
         aiPlayerId
       );
-      nextState = sendResolvedMagicToHell(nextState, aiPlayerId, action.sourceCard);
+      if (
+        !nextState.pendingModalChoice &&
+        !nextState.pendingHellChoice &&
+        !nextState.pendingDeckChoice &&
+        !nextState.pendingDeckSearchVerification
+      ) {
+        nextState = sendResolvedMagicToHell(nextState, aiPlayerId, action.sourceCard);
+      }
       logs.push(...result.logs);
       break;
     }
@@ -1426,7 +1474,14 @@ export function applyHandAction(
       'MAGIC',
       aiPlayerId
     );
-    nextState = sendResolvedMagicToHell(nextState, aiPlayerId, handCard);
+    if (
+      !nextState.pendingModalChoice &&
+      !nextState.pendingHellChoice &&
+      !nextState.pendingDeckChoice &&
+      !nextState.pendingDeckSearchVerification
+    ) {
+      nextState = sendResolvedMagicToHell(nextState, aiPlayerId, handCard);
+    }
     return { state: nextState, logs: [`ร่าย Magic "${handCard.card.name}"`, ...result.logs] };
   }
 
@@ -1631,6 +1686,7 @@ export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
   if (state.pendingEndPhaseDiscardPlayerId === aiPlayerId) return true;
   if (state.pendingDeckChoice?.authorizedViewerId === aiPlayerId) return true;
   if (state.pendingHellChoice?.authorizedViewerId === aiPlayerId) return true;
+  if (state.pendingModalChoice?.authorizedViewerId === aiPlayerId) return true;
   if (state.pendingManualOverride && state.pendingManualOverride.actorId !== aiPlayerId) {
     // Multi-approver Ad-Mua: a seat that already responded must not block the scheduler.
     const pending = state.pendingManualOverride;
@@ -1668,6 +1724,9 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
   }
   if (state.pendingHellChoice?.authorizedViewerId === aiPlayerId) {
     return resolveHellChoiceForAi(state, aiPlayerId);
+  }
+  if (state.pendingModalChoice?.authorizedViewerId === aiPlayerId) {
+    return resolveModalChoiceForAi(state, aiPlayerId);
   }
   if (state.pendingManualOverride && state.pendingManualOverride.actorId !== aiPlayerId) {
     return resolveManualOverrideForAi(state, aiPlayerId);

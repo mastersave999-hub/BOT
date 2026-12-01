@@ -10,6 +10,7 @@ import type {
   PendingDeckChoice,
   PendingHellChoice,
   PendingManualOverride,
+  PendingModalChoice,
 } from '../../engine/types';
 import { describeManualOverrideAction } from '../../engine/hybridMode';
 import { parseCardText } from '../../engine/cardTextAdapter';
@@ -232,6 +233,90 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
           className="w-full py-2.5 rounded-xl bg-red-500 hover:bg-red-400 disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-2"
         >
           {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องยืนยัน…</> : <><Check className="w-4 h-4" /> ยืนยันการเลือก</>}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+interface ModalChoiceModalProps {
+  pending: PendingModalChoice;
+  submitted: boolean;
+  onConfirm: (selectedOptionIndex: number) => void;
+}
+
+/** Interactive "เลือกปฏิบัติ" modal choice for the authorized viewer. */
+export const ModalChoiceModal: React.FC<ModalChoiceModalProps> = ({ pending, submitted, onConfirm }) => {
+  const firstLegalIndex = pending.options.find(opt => opt.legal)?.index ?? null;
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(firstLegalIndex);
+
+  useEffect(() => {
+    setSelectedIndex(pending.options.find(opt => opt.legal)?.index ?? null);
+  }, [pending.expectedRevision, pending.options]);
+
+  const selectedOption = pending.options.find(opt => opt.index === selectedIndex && opt.legal);
+  const canConfirm = !submitted && !!selectedOption;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modal-choice-title"
+        className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85vh] overflow-y-auto shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
+          <h3 id="modal-choice-title" className="font-bold text-sm text-amber-300">
+            เลือกปฏิบัติ — {pending.sourceCardName}
+          </h3>
+        </div>
+        <p className="text-[11px] text-slate-300">{pending.promptLabel}</p>
+        <div className="space-y-2">
+          {pending.options.map(option => {
+            const isSelected = selectedIndex === option.index && option.legal;
+            return (
+              <button
+                key={option.index}
+                type="button"
+                disabled={submitted || !option.legal}
+                aria-pressed={isSelected}
+                onClick={() => setSelectedIndex(option.index)}
+                className={`w-full text-left px-3 py-2.5 rounded-xl border transition space-y-1 ${
+                  !option.legal
+                    ? 'border-slate-800 bg-slate-950/60 text-slate-500 opacity-60 cursor-not-allowed'
+                    : isSelected
+                      ? 'border-amber-400 bg-amber-950/50 text-amber-100 ring-1 ring-amber-400/50'
+                      : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black ${
+                    isSelected
+                      ? 'bg-amber-400 text-slate-950'
+                      : option.legal
+                        ? 'bg-slate-800 text-amber-300'
+                        : 'bg-slate-900 text-slate-500'
+                  }`}>
+                    {option.index})
+                  </span>
+                  <span className="text-xs font-semibold leading-relaxed">{option.label}</span>
+                </div>
+                {!option.legal && option.unavailableReason && (
+                  <p className="text-[10px] text-red-300/90 pl-7">
+                    ใช้ไม่ได้: {option.unavailableReason}
+                  </p>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          disabled={!canConfirm}
+          onClick={() => selectedOption && onConfirm(selectedOption.index)}
+          className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+        >
+          {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องยืนยัน…</> : <><Check className="w-4 h-4" /> ยืนยันการเลือกปฏิบัติ</>}
         </button>
       </div>
     </div>

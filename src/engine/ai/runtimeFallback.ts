@@ -87,6 +87,8 @@ export interface RuntimeFallbackOptions {
   selectedTargetIds?: string[];
   /** Player-chosen cost cards, consumed in clause order. Never taken from the AI. */
   costInstanceIds?: string[];
+  /** Player-chosen option index (0-based) for AI AST modal_choice ("เลือกปฏิบัติ"). */
+  selectedModalOptionIndex?: number;
   eventSubjectInstanceId?: string;
   /** Avatar trigger timing when invoking runtimeFallback on summon, attack, or destroy. */
   triggerEvent?: AiAvatarTriggerEvent;
@@ -398,6 +400,7 @@ export async function attemptActivatedClauseExecution(
     sourceCardType: source.card.type,
     ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
     ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
+    ...(options.selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex: options.selectedModalOptionIndex } : {}),
     ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
   };
 
@@ -490,6 +493,7 @@ export async function attemptInteractivePlacementResolution(
     sourceCardType: card.type,
     ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
     ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
+    ...(options.selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex: options.selectedModalOptionIndex } : {}),
     ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
   };
 
@@ -815,6 +819,7 @@ function executeCompiledAst(
     sourceCardType: source.card.type,
     ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
     ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
+    ...(options.selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex: options.selectedModalOptionIndex } : {}),
     ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
   };
 

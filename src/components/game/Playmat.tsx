@@ -8,6 +8,7 @@ import {
   isExitPreventionCommandCurrent,
   isDeckChoiceCommandCurrent,
   isHellChoiceCommandCurrent,
+  isModalChoiceCommandCurrent,
   isManualOverrideCommandCurrent,
   isGameStateValidForSync,
   isLegalGameStateSync,
@@ -51,6 +52,7 @@ import {
 } from '../../engine/gemPayment';
 import { resolveDeckChoice, type DeckOperationResult } from '../../engine/deckOperations';
 import { resolveHellChoice } from '../../engine/hellChoice';
+import { resolveModalChoice, type ModalChoiceResolution } from '../../engine/modalChoice';
 import {
   approveManualOverride,
   autoApproveManualOverride,
@@ -90,6 +92,7 @@ import {
 import {
   DeckChoiceModal,
   HellChoiceModal,
+  ModalChoiceModal,
   ManualOverrideBanner,
   ManualOverrideControls
 } from './Phase5Modals';
@@ -966,6 +969,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         finishDeckChoice(resolved, senderPlayerId);
         return;
       }
+      if (msg.type === 'MODAL_CHOICE_COMMAND') {
+        if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId ||
+          !isModalChoiceCommandCurrent(gameState, msg.command, senderPlayerId)) return;
+        const resolved = resolveModalChoice(gameState, senderPlayerId, msg.command.selectedOptionIndex, msg.command.expectedRevision, msg.command.commandId);
+        if (!resolved.ok) return;
+        finishModalChoice(resolved, senderPlayerId);
+        return;
+      }
       if (msg.type === 'MANUAL_OVERRIDE_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId ||
           !isManualOverrideCommandCurrent(gameState, msg.command, senderPlayerId)) return;
@@ -1045,7 +1056,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return;
       }
       if (!isHost && !msg.state.reactionWindow && !gameState.reactionWindow &&
-        !msg.state.pendingDeckChoice && !msg.state.pendingHellChoice &&
+        !msg.state.pendingDeckChoice && !msg.state.pendingHellChoice && !msg.state.pendingModalChoice &&
         !msg.state.pendingEndPhaseDiscardPlayerId && !msg.state.pendingExitPrevention && !msg.state.pendingManualOverride &&
         msg.state.turnNumber === gameState.turnNumber &&
         msg.state.currentTurnPlayerIndex === gameState.currentTurnPlayerIndex &&
@@ -1552,7 +1563,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           ...(aiOptions?.triggerEvent ? { triggerEvent: aiOptions.triggerEvent } : {}),
           ...(aiOptions?.includeJuti !== undefined ? { includeJuti: aiOptions.includeJuti } : {})
         });
-        showNotification(`กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`);
+        showNotification(
+          outcome.requirements.modalPrompt
+            ? `กรุณาเลือกปฏิบัติสำหรับ "${source.card.name}"`
+            : `กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`
+        );
         return;
       }
       if (outcome.outcome === 'UNAVAILABLE') {
@@ -1588,14 +1603,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     source: CardInstance,
     ast: AiEffectAst,
     clauseIndex: number,
-    selection?: { costInstanceIds: string[]; selectedTargetIds: string[] }
+    selection?: { costInstanceIds: string[]; selectedTargetIds: string[]; selectedModalOptionIndex?: number }
   ) => {
     const logType = source.card.type === 'Construct' ? 'CONSTRUCT' : source.card.type === 'Magic' ? 'MAGIC_LAND' : 'ABILITY';
     void attemptActivatedClauseExecution(gameState, source, clauseIndex, {
       actorId: meId,
       ast,
       ...(selection?.costInstanceIds.length ? { costInstanceIds: selection.costInstanceIds } : {}),
-      ...(selection?.selectedTargetIds.length ? { selectedTargetIds: selection.selectedTargetIds } : {})
+      ...(selection?.selectedTargetIds.length ? { selectedTargetIds: selection.selectedTargetIds } : {}),
+      ...(selection?.selectedModalOptionIndex !== undefined
+        ? { selectedModalOptionIndex: selection.selectedModalOptionIndex }
+        : {})
     }).then(outcome => {
       if (outcome.outcome === 'NEEDS_INPUT') {
         setInspectedCard(null);
@@ -1605,9 +1623,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           requirements: outcome.requirements,
           mode: 'ACTIVATE',
           logType,
-          baseState: outcome.state
+          baseState: outcome.state,
+          ...(selection?.selectedModalOptionIndex !== undefined
+            ? { selectedModalOptionIndex: selection.selectedModalOptionIndex }
+            : {})
         });
-        showNotification(`กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`);
+        showNotification(
+          outcome.requirements.modalPrompt
+            ? `กรุณาเลือกปฏิบัติสำหรับ "${source.card.name}"`
+            : `กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`
+        );
         return;
       }
       if (outcome.outcome === 'UNAVAILABLE') {
@@ -1635,7 +1660,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             abilityTrigger: 'AI_ACTIVATE',
             abilityIndex: clauseIndex,
             ...(selection?.costInstanceIds.length ? { costInstanceIds: selection.costInstanceIds } : {}),
-            ...(selection?.selectedTargetIds.length ? { targetInstanceIds: selection.selectedTargetIds } : {})
+            ...(selection?.selectedTargetIds.length ? { targetInstanceIds: selection.selectedTargetIds } : {}),
+            ...(selection?.selectedModalOptionIndex !== undefined
+              ? { selectedModalOptionIndex: selection.selectedModalOptionIndex }
+              : {})
           }
         );
         if (abilityWindow !== gameState) {
@@ -1655,12 +1683,20 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     executeAiActivatedAction(liveInspectedCard, inspectedAiAst.ast, clauseIndex);
   };
 
-  const handleConfirmAiInteractivePrompt = (selection: { costInstanceIds: string[]; selectedTargetIds: string[] }) => {
+  const handleConfirmAiInteractivePrompt = (selection: {
+    costInstanceIds: string[];
+    selectedTargetIds: string[];
+    selectedModalOptionIndex?: number;
+  }) => {
     if (!pendingAiPrompt) return;
     const prompt = pendingAiPrompt;
     setPendingAiPrompt(null);
+    const chosenModalIndex = selection.selectedModalOptionIndex ?? prompt.selectedModalOptionIndex;
     if (prompt.mode === 'ACTIVATE') {
-      executeAiActivatedAction(prompt.sourceCard, prompt.ast, prompt.requirements.clauseIndex, selection);
+      executeAiActivatedAction(prompt.sourceCard, prompt.ast, prompt.requirements.clauseIndex, {
+        ...selection,
+        ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {})
+      });
       return;
     }
     void attemptInteractivePlacementResolution(prompt.baseState, prompt.sourceCard, {
@@ -1668,6 +1704,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       ast: prompt.ast,
       costInstanceIds: selection.costInstanceIds,
       selectedTargetIds: selection.selectedTargetIds,
+      ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {}),
       ...(prompt.triggerEvent ? { triggerEvent: prompt.triggerEvent } : {}),
       ...(prompt.includeJuti !== undefined ? { includeJuti: prompt.includeJuti } : {})
     }).then(outcome => {
@@ -1681,7 +1718,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           ...prompt,
           requirements: outcome.requirements,
           baseState: outcome.state,
-          preLogs: [...(prompt.preLogs ?? []), ...(outcome.logs ?? [])]
+          preLogs: [...(prompt.preLogs ?? []), ...(outcome.logs ?? [])],
+          ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {})
         });
         return;
       }
@@ -1711,7 +1749,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // turn or with a reaction window open — because the engine still requires every
   // other player's Confirm/Reject before a staged override applies.
   const canUseManualEscapeHatch = activeRuleMode === 'HYBRID' && !winnerName &&
-    !gameState.pendingDeckChoice && !gameState.pendingHellChoice &&
+    !gameState.pendingDeckChoice && !gameState.pendingHellChoice && !gameState.pendingModalChoice &&
     !gameState.pendingManualOverride && !gameState.pendingEndPhaseDiscardPlayerId &&
     !gameState.pendingExitPrevention && !gameState.pendingDeckSearchVerification;
 
@@ -1995,8 +2033,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       }
       const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, 'MAGIC_CAST', action.targetAvatarId);
       nextState = appendLogs(ability.state, ability.logs, 'MAGIC', action.actorId);
-      // Same Rulebook cleanup as the direct cast path: resolved Magic goes to Hell.
-      nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
+      // Same Rulebook cleanup as the direct cast path: resolved Magic goes to Hell
+      // unless held in Limbo while a modal/Hell/Deck choice resolves.
+      if (
+        !nextState.pendingModalChoice &&
+        !nextState.pendingHellChoice &&
+        !nextState.pendingDeckChoice &&
+        !nextState.pendingDeckSearchVerification
+      ) {
+        nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
+      }
       noteManualResolutionFromLogs(action.sourceCard, ability.logs, nextState);
     } else if (action?.type === 'RESOLVE_ABILITY') {
       if (action.abilityTrigger === 'AI_ACTIVATE') {
@@ -2007,7 +2053,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             sourceInstanceId: action.sourceCard.instanceId,
             sourceCardType: action.sourceCard.card.type,
             ...(action.costInstanceIds?.length ? { costInstanceIds: action.costInstanceIds } : {}),
-            ...(action.targetInstanceIds?.length ? { selectedTargetIds: action.targetInstanceIds } : {})
+            ...(action.targetInstanceIds?.length ? { selectedTargetIds: action.targetInstanceIds } : {}),
+            ...(action.selectedModalOptionIndex !== undefined
+              ? { selectedModalOptionIndex: action.selectedModalOptionIndex }
+              : {})
           });
           if (exec.ok) {
             nextState = appendLogs(exec.state, [`AI สั่งใช้ความสามารถของ "${action.sourceCard.card.name}" สำเร็จตาม Rule Book 3.2`], 'ABILITY', action.actorId);
@@ -2019,7 +2068,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           void attemptActivatedClauseExecution(nextState, action.sourceCard, action.abilityIndex ?? 0, {
             actorId: action.actorId,
             costInstanceIds: action.costInstanceIds,
-            selectedTargetIds: action.targetInstanceIds
+            selectedTargetIds: action.targetInstanceIds,
+            ...(action.selectedModalOptionIndex !== undefined
+              ? { selectedModalOptionIndex: action.selectedModalOptionIndex }
+              : {})
           }).then(outcome => {
             if (outcome.outcome === 'EXECUTED') {
               setGameState(current => appendLogs(outcome.state, outcome.logs, 'ABILITY', action.actorId));
@@ -2396,6 +2448,33 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
     const resolved = resolveHellChoice(gameState, meId, selectedInstanceIds, pending.expectedRevision, commandId);
     finishDeckChoice(resolved, meId);
+  };
+
+  const finishModalChoice = (resolved: ModalChoiceResolution, actorId: string) => {
+    if (!resolved.ok) {
+      showNotification(('reason' in resolved ? resolved.reason : undefined) ?? 'การเลือกปฏิบัติไม่สำเร็จ');
+      return;
+    }
+    const nextState = appendLogs(resolved.state, [`${gameState.players[actorId]?.name ?? actorId} เลือกปฏิบัติเสร็จสิ้น`], 'ABILITY', actorId);
+    setGameState(nextState);
+    setSubmittedChoiceRevision(null);
+  };
+
+  const submitModalChoice = (selectedOptionIndex: number) => {
+    const pending = gameState.pendingModalChoice;
+    if (!pending || pending.authorizedViewerId !== meId) return;
+    if (submittedChoiceRevision === pending.expectedRevision) return;
+    const commandId = globalThis.crypto.randomUUID();
+    if (link && !isHost) {
+      setSubmittedChoiceRevision(pending.expectedRevision);
+      link.send({
+        type: 'MODAL_CHOICE_COMMAND',
+        command: { playerId: meId, commandId, expectedRevision: pending.expectedRevision, selectedOptionIndex }
+      });
+      return;
+    }
+    const resolved = resolveModalChoice(gameState, meId, selectedOptionIndex, pending.expectedRevision, commandId);
+    finishModalChoice(resolved, meId);
   };
 
   // Phase 5/8: Hybrid manual fallback with anti-cheat opponent approval.
@@ -2958,9 +3037,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         const res = executeCardAbility(nextState, meId, handCard, 'MAGIC_CAST');
         nextState = appendLogs(res.state, [`✨ ร่าย Magic "${handCard.card.name}"`, ...res.logs], 'MAGIC');
         // Rulebook "Normal Magic": once the effect resolves, the card leaves the
-        // Magic Zone for Hell (the reaction pipeline already does this; the
-        // direct cast path must too, or resolved Magic lingers on the board).
-        nextState = sendResolvedMagicToHell(nextState, meId, handCard);
+        // Magic Zone for Hell unless held in Limbo while a choice modal resolves.
+        if (
+          !nextState.pendingModalChoice &&
+          !nextState.pendingHellChoice &&
+          !nextState.pendingDeckChoice &&
+          !nextState.pendingDeckSearchVerification
+        ) {
+          nextState = sendResolvedMagicToHell(nextState, meId, handCard);
+        }
         noteManualResolutionFromLogs(handCard, res.logs, nextState);
         setGameState(nextState);
         showNotification(res.logs[0] || `ร่าย "${handCard.card.name}" สำเร็จ!`);
@@ -3200,7 +3285,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         avatar.instanceId
       );
       let nextState = appendLogs(res.state, res.logs, 'ABILITY');
-      if (pendingAbility.triggerType === 'MAGIC_CAST') {
+      if (
+        pendingAbility.triggerType === 'MAGIC_CAST' &&
+        !nextState.pendingModalChoice &&
+        !nextState.pendingHellChoice &&
+        !nextState.pendingDeckChoice &&
+        !nextState.pendingDeckSearchVerification
+      ) {
         // Rulebook "Normal Magic": resolved Magic leaves the Magic Zone for Hell.
         nextState = sendResolvedMagicToHell(nextState, meId, pendingAbility.sourceCard);
       }
@@ -3962,7 +4053,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </p>
             )}
           </div>
-          {isMyTurn && !gameState.reactionWindow && !gameState.pendingDeckChoice && !gameState.pendingHellChoice && (
+          {isMyTurn && !gameState.reactionWindow && !gameState.pendingDeckChoice && !gameState.pendingHellChoice && !gameState.pendingModalChoice && (
             <button type="button" onClick={() => setManualControlsOpen(true)} className="rounded bg-amber-400 px-3 py-1.5 font-bold text-slate-950">
               เปิดช่องทางจัดการด้วยมือ
             </button>
@@ -3978,6 +4069,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       {gameState.pendingHellChoice && gameState.pendingHellChoice.authorizedViewerId !== meId && (
         <div role="status" className="z-30 border-b border-red-400/40 bg-red-950/95 px-3 py-2 text-xs text-red-100">
           กำลังรอ {gameState.players[gameState.pendingHellChoice.authorizedViewerId]?.name ?? 'ผู้เล่น'} เลือกการ์ดจากนรก…
+        </div>
+      )}
+      {gameState.pendingModalChoice && gameState.pendingModalChoice.authorizedViewerId !== meId && (
+        <div role="status" className="z-30 border-b border-amber-400/40 bg-amber-950/95 px-3 py-2 text-xs text-amber-100">
+          กำลังรอ {gameState.players[gameState.pendingModalChoice.authorizedViewerId]?.name ?? 'ผู้เล่น'} เลือกปฏิบัติ ({gameState.pendingModalChoice.sourceCardName})…
         </div>
       )}
 
@@ -5441,6 +5537,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           state={gameState}
           submitted={submittedChoiceRevision === gameState.pendingHellChoice.expectedRevision}
           onConfirm={submitHellChoice}
+        />
+      )}
+
+      {/* Modal choice ("เลือกปฏิบัติ") for the authorized viewer */}
+      {gameState.pendingModalChoice && gameState.pendingModalChoice.authorizedViewerId === meId && (
+        <ModalChoiceModal
+          pending={gameState.pendingModalChoice}
+          submitted={submittedChoiceRevision === gameState.pendingModalChoice.expectedRevision}
+          onConfirm={submitModalChoice}
         />
       )}
 

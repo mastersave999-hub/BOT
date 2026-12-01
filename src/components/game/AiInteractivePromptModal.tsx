@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Check, Coins, Crosshair, Flame, Layers, ShieldAlert, Wrench, X } from 'lucide-react';
+import { Check, Coins, Crosshair, Flame, Layers, ListChecks, ShieldAlert, Wrench, X } from 'lucide-react';
 import type { CardInstance, GameState } from '../../engine/types';
 import type { AiEffectAst } from '../../engine/ai/effectAst';
 import {
@@ -22,12 +22,17 @@ export interface PendingAiInteractivePrompt {
   preLogs?: string[];
   triggerEvent?: 'AVATAR_SUMMONED' | 'ATTACK_DECLARED' | 'AVATAR_DESTROYED';
   includeJuti?: boolean;
+  selectedModalOptionIndex?: number;
 }
 
 interface AiInteractivePromptModalProps {
   prompt: PendingAiInteractivePrompt;
   actorId: string;
-  onConfirm: (selection: { costInstanceIds: string[]; selectedTargetIds: string[] }) => void;
+  onConfirm: (selection: {
+    costInstanceIds: string[];
+    selectedTargetIds: string[];
+    selectedModalOptionIndex?: number;
+  }) => void;
   onCancel: () => void;
   onFallbackManual?: () => void;
 }
@@ -77,9 +82,14 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
   onCancel,
   onFallbackManual
 }) => {
-  const { costPrompt, targetPrompt, sourceText } = prompt.requirements;
+  const { costPrompt, targetPrompt, modalPrompt, sourceText } = prompt.requirements;
   const [selectedCosts, setSelectedCosts] = useState<string[]>([]);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const defaultModalIndex = useMemo(
+    () => prompt.selectedModalOptionIndex ?? modalPrompt?.options.find(opt => opt.legal)?.index,
+    [modalPrompt, prompt.selectedModalOptionIndex]
+  );
+  const [selectedModalOptionIndex, setSelectedModalOptionIndex] = useState<number | undefined>(defaultModalIndex);
 
   const actorHand = prompt.baseState.players[actorId]?.hand ?? [];
 
@@ -105,8 +115,12 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
     };
   }, [actorHand, costPrompt, selectedCosts]);
 
+  const modalReady = !modalPrompt || (
+    selectedModalOptionIndex !== undefined &&
+    modalPrompt.options.some(opt => opt.index === selectedModalOptionIndex && opt.legal)
+  );
   const targetsReady = !targetPrompt || selectedTargets.length === targetPrompt.requiredCount;
-  const canConfirm = costValidation.ready && targetsReady;
+  const canConfirm = costValidation.ready && modalReady && targetsReady;
 
   const toggleCost = (id: string) => {
     if (!costPrompt) return;
@@ -238,6 +252,64 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
           </div>
         )}
 
+        {/* Step 1.5: Modal Choice ("เลือกปฏิบัติ") */}
+        {modalPrompt && (
+          <div className="rounded-xl border border-amber-500/40 bg-slate-950/70 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                <ListChecks className="w-3.5 h-3.5 text-amber-400" />
+                {modalPrompt.promptLabel}
+              </p>
+              <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                modalReady
+                  ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-200'
+                  : 'border-amber-500/40 bg-amber-950/50 text-amber-200'
+              }`}>
+                เลือกปฏิบัติ
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {modalPrompt.options.map(option => {
+                const isSelected = selectedModalOptionIndex === option.index && option.legal;
+                return (
+                  <button
+                    key={option.index}
+                    type="button"
+                    disabled={!option.legal}
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedModalOptionIndex(option.index)}
+                    className={`w-full rounded-lg border px-2.5 py-2 text-left transition space-y-0.5 ${
+                      !option.legal
+                        ? 'border-slate-800 bg-slate-900/50 text-slate-500 opacity-60 cursor-not-allowed'
+                        : isSelected
+                          ? 'border-amber-400 bg-amber-950/60 text-amber-100'
+                          : 'border-slate-700 bg-slate-900/90 text-slate-200 hover:border-amber-500/60'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black ${
+                        isSelected
+                          ? 'bg-amber-400 text-slate-950'
+                          : option.legal
+                            ? 'bg-slate-800 text-amber-300'
+                            : 'bg-slate-900 text-slate-500'
+                      }`}>
+                        {option.index + 1})
+                      </span>
+                      <span className="text-[11px] font-semibold leading-snug">{option.label}</span>
+                    </div>
+                    {!option.legal && option.unavailableReason && (
+                      <p className="text-[10px] text-red-300/90 pl-7">
+                        ใช้ไม่ได้: {option.unavailableReason}
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Step 2: Target Selection */}
         {targetPrompt && (
           <div className="rounded-xl border border-sky-500/40 bg-slate-950/70 p-3 space-y-2">
@@ -308,7 +380,8 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
             disabled={!canConfirm}
             onClick={() => onConfirm({
               costInstanceIds: costValidation.effectiveIds,
-              selectedTargetIds: selectedTargets
+              selectedTargetIds: selectedTargets,
+              ...(selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex } : {})
             })}
             className="flex-1 min-w-[140px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 px-3 py-2 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
           >

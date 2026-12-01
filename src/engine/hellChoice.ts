@@ -2,6 +2,7 @@ import type { GameEvent } from './gameEvents';
 import { appendGameEvents } from './gameEvents';
 import { getOriginalOwnerId, moveCardBetweenZones, normalizeCardNameText } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
+import { applyKd01015DeckStep, cleanupResolvingMagicToHell } from './modalContinuation';
 import type { GameState, PendingHellChoice } from './types';
 
 export type HellChoiceRequest = Omit<PendingHellChoice, 'candidateInstanceIds' | 'expectedRevision' | 'commandId' | 'minSelect' | 'maxSelect'> & {
@@ -30,7 +31,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
   if (!Number.isSafeInteger(request.count) || request.count < 1) {
     return { ok: false, state, reason: 'Hell choice count must be a positive integer' };
   }
-  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingDeckSearchVerification ||
+  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification ||
     state.pendingEndPhaseDiscardPlayerId || state.pendingExitPrevention) {
     return { ok: false, state, reason: 'Another game action is pending' };
   }
@@ -105,7 +106,13 @@ export function resolveHellChoice(
     eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${pending.actorId}:hell-choice:${selectedInstanceIds.join(',')}`
   }];
   const transaction = runGameTransaction(state, draft => {
-    let next: GameState = { ...draft, pendingHellChoice: undefined, stateRevision: expectedRevision + 1 };
+    const continuation = draft.pendingChoiceContinuation;
+    let next: GameState = {
+      ...draft,
+      pendingHellChoice: undefined,
+      pendingChoiceContinuation: undefined,
+      stateRevision: expectedRevision + 1
+    };
     const moveOrder = pending.destination === 'deck_top' ? [...selectedInstanceIds].reverse() : selectedInstanceIds;
     for (const instanceId of moveOrder) {
       const card = next.players[pending.playerId].hell.find(item => item.instanceId === instanceId);
@@ -180,6 +187,25 @@ export function resolveHellChoice(
           };
         }
       }
+    }
+    if (continuation?.kind === 'KD01_015_STEP2') {
+      const step2 = applyKd01015DeckStep(next, continuation.actorId, continuation.playerId, {
+        deckTargetId: continuation.deckTargetId,
+        sourceCardInstanceId: continuation.sourceCardInstanceId,
+        cleanupMagicToHell: continuation.cleanupMagicToHell,
+        eventsOut: events
+      });
+      if (!step2.ok) return null;
+      next = step2.state;
+      if (!step2.matched && continuation.cleanupMagicToHell && continuation.sourceCardInstanceId) {
+        next = cleanupResolvingMagicToHell(next, continuation.actorId, continuation.sourceCardInstanceId);
+      }
+    } else if (continuation?.kind === 'MAGIC_CLEANUP_TO_HELL') {
+      next = cleanupResolvingMagicToHell(
+        next,
+        continuation.actorId,
+        continuation.sourceCardInstanceId
+      );
     }
     if (commandId) next = { ...next, processedCommandIds: [...(next.processedCommandIds ?? []), commandId].slice(-128) };
     return next;
