@@ -67,7 +67,9 @@ for c in cards:
     else:
         norm_cost = c.get('cost', 0) if c.get('cost') is not None else 0
         norm_gem = c.get('gem', 0) if c.get('gem') is not None else 0
-        norm_gem_color = raw_gem_color or (card_color if c.get('color') else None)
+        # Official raw data sets `gemColor` only when printed GEMs are colored; otherwise they are
+        # white/colorless (e.g. SD01-006 is a red card with 4 white GEMs). Never infer from card color.
+        norm_gem_color = raw_gem_color if raw_gem_color else ('ไร้สี' if norm_gem > 0 else None)
 
     errata = OFFICIAL_PRINTED_GEM_ERRATA.get(print_id)
     if errata and 'gemColor' in errata:

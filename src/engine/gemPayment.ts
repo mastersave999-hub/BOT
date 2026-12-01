@@ -37,15 +37,8 @@ export function resolveEffectiveGemColor(
   if (rawGemColor) {
     return isColorlessGemColor(rawGemColor) ? 'ไร้สี' : rawGemColor;
   }
-  // Magic GEM color is strictly independent of card color (e.g. SD09-013..020 carry
-  // card.color='เขียว' with printed white/colorless GEMs). Only explicit gemColor is colored.
-  if (paymentCard.card.type === 'Magic') {
-    return 'ไร้สี';
-  }
-  const rawCardColor = paymentCard.card.color?.trim();
-  if (rawCardColor) {
-    return isColorlessGemColor(rawCardColor) ? 'ไร้สี' : rawCardColor;
-  }
+  // GEM color is strictly independent of card color: only an explicit printed gemColor is colored;
+  // otherwise the printed GEM is white/colorless (e.g. SD01-006 is a red Avatar with 4 white GEMs).
   return 'ไร้สี';
 }
 

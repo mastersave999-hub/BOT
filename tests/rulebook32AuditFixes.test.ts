@@ -352,7 +352,17 @@ describe('Rulebook 3.2 & Gameplay Workflow Audit Fixes', () => {
     expect(analytics.costBuckets[2].count).toBe(1);
     expect(analytics.avgCost).toBe(2); // Average over cost-bearing cards only
     const colorlessRow = analytics.colorBreakdown.find(c => c.color === 'ไร้สี');
-    expect(colorlessRow?.gemProviders).toBe(2);
+    // BT11-019 is a blue Avatar but prints white (colorless) GEMs -> all 3 are colorless providers.
+    expect(colorlessRow?.gemProviders).toBe(3);
+  });
+
+  it('7b. Avatar GEM color is independent of card color: SD01-006 (red) has 4 colorless GEMs', () => {
+    const sd01006 = realCard('SD01-006');
+    expect(sd01006.color).toBe('แดง');
+    expect(sd01006.gem).toBe(4);
+    expect(sd01006.gemColor).toBe('ไร้สี');
+    const blueTarget = inst('t-blue7b', 'p1', { ...realCard('BT11-019'), cost: 1, color: 'ฟ้า' });
+    expect(isCardEligibleForGemPayment(inst('m-7b', 'p1', sd01006), blueTarget)).toBe(true);
   });
 
   it('8. Official printed GEM errata: BT10-066 is Purple GEM 2, BT12-073 is dual-color Red/Blue GEM 1', () => {
