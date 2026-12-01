@@ -100,7 +100,15 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
       ])
     ),
     pendingDeckChoice: state.pendingDeckChoice && state.pendingDeckChoice.authorizedViewerId !== viewerId
-      ? { ...state.pendingDeckChoice, candidateInstanceIds: [], minSelect: 0, maxSelect: 0 }
+      ? {
+          ...state.pendingDeckChoice,
+          candidateInstanceIds: [],
+          selectableInstanceIds: undefined,
+          topOrderAllowed: undefined,
+          bottomOrderAllowed: undefined,
+          minSelect: 0,
+          maxSelect: 0
+        }
       : state.pendingDeckChoice,
     pendingHellChoice: state.pendingHellChoice && state.pendingHellChoice.authorizedViewerId !== viewerId
       ? { ...state.pendingHellChoice, candidateInstanceIds: [], minSelect: 0, maxSelect: 0 }
@@ -412,11 +420,15 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     const effectiveType = treatedAsReact ? 'React' : printedType;
     if (previous.players[activePlayerId].usedMagicTypesThisTurn.has(effectiveType) ||
       !incomingOutgoingPlayer.usedMagicTypesThisTurn.has(effectiveType)) return false;
-    if (printedType === 'Land' && !enteredLandZone) return false;
-    if (printedType === 'Modification' && !becameAttached) return false;
+    const stagedForResolveMagic =
+      enteredMagicZone &&
+      incoming.reactionWindow?.pendingAction?.type === 'RESOLVE_MAGIC' &&
+      incoming.reactionWindow.pendingAction.sourceCard.instanceId === card.instanceId;
+    if (printedType === 'Land' && !enteredLandZone && !stagedForResolveMagic) return false;
+    if (printedType === 'Modification' && !becameAttached && !stagedForResolveMagic) return false;
     if (printedType !== 'Land' && printedType !== 'Modification' && !enteredMagicZone) return false;
     if (enteredLandZone && card.card.subtype !== 'Land') return false;
-    if (!activeInstances.some(item => item.instanceId === card.instanceId)) return false;
+    if (!enteredLandZone && !activeInstances.some(item => item.instanceId === card.instanceId)) return false;
   }
   // Hidden-information guard: a guest may only introduce a private Deck/Hell choice it authored,
   // and a choice over another player's zone must be backed by a Magic card played in this same sync.
@@ -435,7 +447,12 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
         : effect.kind === 'recover_from_hell' || effect.kind === 'summon_from_hell'
     )));
     const hasFieldHellSource = !!hellChoicePending &&
-      [...incomingOutgoingPlayer.constructZone, ...incomingOutgoingPlayer.avatarZone, ...incomingOutgoingPlayer.magicZone]
+      [
+        ...incomingOutgoingPlayer.constructZone,
+        ...incomingOutgoingPlayer.avatarZone,
+        ...incomingOutgoingPlayer.magicZone,
+        ...(incoming.landMagicZone && incoming.landMagicZone.controllerId === senderPlayerId ? [incoming.landMagicZone] : [])
+      ]
         .some(card => parseCardText(card.card).clauses.some(clause =>
           clause.timing.mode === 'ACTIVATED' &&
           clause.effects.some(effect => effect.kind === 'recover_from_hell' && effect.fromOpponentHell)));
@@ -683,7 +700,7 @@ export type NetMessage =
   | { type: 'ROOM'; mode: RoomMode; capacity: number; names: string[]; ruleMode?: RoomRuleMode }
   | { type: 'REJECT'; reason: string }
   | { type: 'START'; state: GameState; myPlayerId: string }
-  | { type: 'SYNC'; state: GameState; winner: string | null }
+  | { type: 'SYNC'; state: GameState; winner: string | null; forceResync?: boolean }
   | { type: 'EMOTE'; senderId: string; senderName: string; emoteId: string; text: string; sentAt: number }
   | { type: 'REMATCH_REQUEST'; playerId: string; playerName: string }
   | { type: 'REMATCH_START'; state: GameState }
@@ -697,8 +714,12 @@ export type NetMessage =
   | { type: 'PING' }
   | { type: 'LEAVE' };
 
+export interface RoomLinkSendOptions {
+  excludePlayerId?: string;
+}
+
 export interface RoomLink {
-  send: (msg: NetMessage) => void;
+  send: (msg: NetMessage, options?: RoomLinkSendOptions) => void;
   /** Messages received before the first subscriber attaches are buffered and replayed. */
   onMessage: (cb: (msg: NetMessage, senderPlayerId?: string) => void) => () => void;
   /** Fires once nobody is connected any more (for a guest: the host is gone). */
@@ -1059,7 +1080,8 @@ function createHostLink(guests: GuestEntry[]): RoomLink {
   });
 
   return {
-    send: msg => guests.forEach(guest => {
+    send: (msg, options) => guests.forEach(guest => {
+      if (options?.excludePlayerId && guest.playerId === options.excludePlayerId) return;
       const viewerMessage = msg.type === 'SYNC' || msg.type === 'REMATCH_START'
         ? { ...msg, state: redactLifeCardsForViewer(msg.state, guest.playerId) }
         : msg;

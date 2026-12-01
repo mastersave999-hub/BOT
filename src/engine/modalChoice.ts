@@ -134,6 +134,7 @@ export function resolveModalChoice(
             deckTargetId: pending.deckTargetId,
             sourceCardInstanceId: pending.sourceCardInstanceId,
             cleanupMagicToHell: pending.cleanupMagicToHell,
+            preserveRevision: true,
             eventsOut: events
           });
           if (!deckResult.ok || !deckResult.matched) return null;

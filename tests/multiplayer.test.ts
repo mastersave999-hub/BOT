@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   decodeNetMessage,
@@ -14,6 +15,11 @@ import {
 } from '../src/engine/multiplayer.js';
 import type { Card, CardInstance, GameState, PlayerState } from '../src/engine/types.js';
 import { passReactionPriority } from '../src/engine/reactionEngine.js';
+import { parseCardAbility } from '../src/engine/abilityEngine.js';
+import { applyKd01015DeckStep } from '../src/engine/modalContinuation.js';
+import { finishEndPhaseTurn } from '../src/engine/turnEngine.js';
+
+const CARDS_DATA = JSON.parse(readFileSync(new URL('../cards_clean.json', import.meta.url), 'utf8')) as Card[];
 
 function makeCard(name: string, printId: string): Card {
   return {
@@ -320,4 +326,148 @@ describe('multiplayer LIFE card privacy', () => {
       lifeDeck.map(card => card.printId)
     );
   });
+
+  it('redacts selectableInstanceIds on pendingDeckChoice for non-viewers while staying sync-valid', () => {
+    const state = makeState();
+    state.stateRevision = 3;
+    const deckCardA = {
+      ...makeLifeInstance('player-1', 10),
+      instanceId: 'p1-deck-a',
+      card: { ...makeCard('Avatar A', 'A-1'), type: 'Avatar' as const, cost: 2, power: 2 }
+    };
+    const deckCardB = {
+      ...makeLifeInstance('player-1', 11),
+      instanceId: 'p1-deck-b',
+      card: { ...makeCard('Magic B', 'M-1'), type: 'Magic' as const, subtype: 'Normal' as const }
+    };
+    state.players['player-1'].deck = [deckCardA, deckCardB];
+    state.pendingDeckChoice = {
+      kind: 'SCOUT',
+      deckOwnerId: 'player-1',
+      actorId: 'player-1',
+      authorizedViewerId: 'player-1',
+      candidateInstanceIds: ['p1-deck-a', 'p1-deck-b'],
+      selectableInstanceIds: ['p1-deck-a'],
+      minSelect: 0,
+      maxSelect: 1,
+      destination: 'hand',
+      unselectedDeckPosition: 'bottom',
+      bottomOrderAllowed: true,
+      expectedRevision: 3
+    };
+
+    expect(isGameStateValidForSync(state)).toBe(true);
+    const opponentView = redactLifeCardsForViewer(state, 'player-2');
+    expect(opponentView.pendingDeckChoice?.candidateInstanceIds).toEqual([]);
+    expect(opponentView.pendingDeckChoice?.selectableInstanceIds).toBeUndefined();
+    expect(opponentView.pendingDeckChoice?.bottomOrderAllowed).toBeUndefined();
+    expect(isGameStateValidForSync(opponentView)).toBe(true);
+    expect(JSON.stringify(opponentView.pendingDeckChoice)).not.toContain('p1-deck-a');
+  });
+
+  it('accepts Guest playing Land Magic, staging Land/Modification Magic for reaction window, and ending turn cleanly', () => {
+    const previous = makeState();
+    previous.currentTurnPlayerIndex = 1; // Guest's turn (player-2)
+    previous.currentPhase = 'MAIN';
+    previous.turnNumber = 2;
+    const landCard: CardInstance = {
+      ...makeLifeInstance('player-2', 20, true),
+      instanceId: 'p2-land-1',
+      card: { ...makeCard('โรงบาล', 'CC01-059'), type: 'Magic', subtype: 'Land' }
+    };
+    const modCard: CardInstance = {
+      ...makeLifeInstance('player-2', 21, true),
+      instanceId: 'p2-mod-1',
+      card: { ...makeCard('ถุงมือ', 'MOD-1'), type: 'Magic', subtype: 'Modification' }
+    };
+    previous.players['player-2'].hand = [landCard, modCard];
+
+    // 1. Direct Land Magic placement into shared landMagicZone
+    const afterLand = structuredClone(previous);
+    afterLand.players['player-2'].hand = [modCard];
+    afterLand.players['player-2'].usedMagicTypesThisTurn.add('Land');
+    afterLand.landMagicZone = { ...landCard, isFaceUp: true };
+    expect(isGameStateValidForSync(afterLand)).toBe(true);
+    expect(isLegalGameStateSync(previous, afterLand, 'player-2')).toBe(true);
+
+    // 2. Staged Land Magic in magicZone while RESOLVE_MAGIC reaction window is open
+    const stagedLand = structuredClone(previous);
+    stagedLand.players['player-2'].hand = [modCard];
+    stagedLand.players['player-2'].magicZone = [{ ...landCard, isFaceUp: true }];
+    stagedLand.players['player-2'].usedMagicTypesThisTurn.add('Land');
+    stagedLand.reactionSequence = 1;
+    stagedLand.reactionWindow = {
+      id: 'game:1:MAGIC_PLAYED',
+      trigger: { type: 'MAGIC_PLAYED', actorId: 'player-2', sourceCardName: landCard.card.name, sourceInstanceId: landCard.instanceId },
+      turnOwnerId: 'player-2',
+      priorityPlayerId: 'player-1',
+      passedPlayerIds: [],
+      priorityOrder: ['player-1', 'player-2'],
+      revision: 0,
+      chain: [],
+      pendingAction: { type: 'RESOLVE_MAGIC', actorId: 'player-2', sourceCard: { ...landCard, isFaceUp: true } }
+    };
+    expect(isGameStateValidForSync(stagedLand)).toBe(true);
+    expect(isLegalGameStateSync(previous, stagedLand, 'player-2')).toBe(true);
+
+    // 3. Staged Modification Magic in magicZone while RESOLVE_MAGIC reaction window is open
+    const stagedMod = structuredClone(afterLand);
+    stagedMod.players['player-2'].hand = [];
+    stagedMod.players['player-2'].magicZone = [{ ...modCard, isFaceUp: true }];
+    stagedMod.players['player-2'].usedMagicTypesThisTurn.add('Modification');
+    stagedMod.reactionSequence = 1;
+    stagedMod.reactionWindow = {
+      id: 'game:1:MAGIC_PLAYED',
+      trigger: { type: 'MAGIC_PLAYED', actorId: 'player-2', sourceCardName: modCard.card.name, sourceInstanceId: modCard.instanceId },
+      turnOwnerId: 'player-2',
+      priorityPlayerId: 'player-1',
+      passedPlayerIds: [],
+      priorityOrder: ['player-1', 'player-2'],
+      revision: 0,
+      chain: [],
+      pendingAction: { type: 'RESOLVE_MAGIC', actorId: 'player-2', sourceCard: { ...modCard, isFaceUp: true }, targetAvatarId: 'some-avatar' }
+    };
+    expect(isGameStateValidForSync(stagedMod)).toBe(true);
+    expect(isLegalGameStateSync(afterLand, stagedMod, 'player-2')).toBe(true);
+
+    // 4. Subsequent End Turn handoff from Guest (player-2) back to Host (player-1)
+    const endPhaseState = structuredClone(afterLand);
+    endPhaseState.currentPhase = 'END';
+    const handedOff = finishEndPhaseTurn(endPhaseState);
+    expect(handedOff.currentTurnPlayerIndex).toBe(0);
+    expect(handedOff.turnNumber).toBe(3);
+    expect(isGameStateValidForSync(handedOff)).toBe(true);
+    expect(isLegalGameStateSync(endPhaseState, handedOff, 'player-2')).toBe(true);
+  });
+
+  it('aligns stateRevision when applyKd01015DeckStep opens pendingDeckChoice from undefined stateRevision', () => {
+    const state = makeState();
+    delete state.stateRevision;
+    state.players['player-1'].deck = [
+      { ...makeLifeInstance('player-1', 30), instanceId: 'av-1', card: { ...makeCard('Av 1', 'AV-1'), type: 'Avatar', cost: 2, power: 2 } },
+      { ...makeLifeInstance('player-1', 31), instanceId: 'av-2', card: { ...makeCard('Av 2', 'AV-2'), type: 'Avatar', cost: 3, power: 3 } }
+    ];
+    const result = applyKd01015DeckStep(state, 'player-1', 'player-1');
+    expect(result.ok).toBe(true);
+    expect(result.state.pendingDeckChoice).toBeDefined();
+    expect(result.state.stateRevision).toBe(result.state.pendingDeckChoice?.expectedRevision);
+    expect(isGameStateValidForSync(result.state)).toBe(true);
+  });
+
+  it('does not falsely require a field Avatar target on modal, scout, or Hell-choice cards', () => {
+    for (const printId of ['KD01-015', 'CC02-042', 'KD02-022', 'KD02-023']) {
+      const card = CARDS_DATA.find(item => item.printId === printId);
+      expect(card, `card ${printId} should exist in catalog`).toBeDefined();
+      expect(parseCardAbility(card!).needsTargetAvatar, `${printId} should open choice modal instead of field target`).toBe(false);
+    }
+  });
+
+  it('preserves forceResync on SYNC messages across encode/decode', () => {
+    const state = makeState();
+    const decoded = decodeNetMessage(encodeNetMessage({ type: 'SYNC', state, winner: null, forceResync: true }));
+    expect(decoded?.type).toBe('SYNC');
+    if (decoded?.type !== 'SYNC') return;
+    expect(decoded.forceResync).toBe(true);
+  });
 });
+

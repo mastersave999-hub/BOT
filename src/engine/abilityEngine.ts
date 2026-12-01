@@ -171,13 +171,58 @@ export function parseCardAbility(card: Card): AbilityParseResult {
   let targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'NONE' = 'NONE';
   if (card.type === 'Magic' && card.subtype === 'Modification') {
     targetScope = 'OWN_AVATAR';
-  } else if (eff.includes('เลือก Avatar') || eff.includes('นำ Avatar 1 ใบ') || (destroysTarget && !eff.includes('ตัวนั้น'))) {
-    if (eff.includes('ฝ่ายตรงข้าม')) {
-      targetScope = 'OPPONENT_AVATAR';
-    } else if (eff.includes('ฝ่ายเรา')) {
-      targetScope = 'OWN_AVATAR';
+  } else {
+    const parsedCardText = parseCardText(card);
+    if (parsedCardText.status === 'PARSED_READY') {
+      const relevantClauses = parsedCardText.clauses.filter(clause =>
+        clause.timing.mode !== 'ACTIVATED' &&
+        clause.timing.mode !== 'CONTINUOUS' &&
+        (
+          card.type === 'Magic' ||
+          clause.keywords.includes('จุติ') ||
+          clause.timing.event === 'ON_SUMMON' ||
+          !clause.timing.event
+        )
+      );
+      const targetClause = relevantClauses.find(clause =>
+        clause.effects.some(effect =>
+          effect.kind !== 'bounce_from_magic_zone' &&
+          effect.kind !== 'summon_servant_from_magic_zone' &&
+          'target' in effect &&
+          effect.target === 'selected_avatar'
+        )
+      );
+      if (targetClause) {
+        if (targetClause.selector?.controller === 'opponent') {
+          targetScope = 'OPPONENT_AVATAR';
+        } else if (targetClause.selector?.controller === 'self') {
+          targetScope = 'OWN_AVATAR';
+        } else {
+          const selectorText = targetClause.effectText || targetClause.source;
+          if (selectorText.includes('ฝ่ายตรงข้าม') && !selectorText.includes('ฝ่ายเรา')) {
+            targetScope = 'OPPONENT_AVATAR';
+          } else if (selectorText.includes('ฝ่ายเรา') && !selectorText.includes('ฝ่ายตรงข้าม')) {
+            targetScope = 'OWN_AVATAR';
+          } else {
+            targetScope = 'ANY_AVATAR';
+          }
+        }
+      }
     } else {
-      targetScope = 'ANY_AVATAR';
+      const isZoneSelectionOrModal =
+        /เลือกปฏิบัติ|จาก\s*(?:ใน)?\s*นรก|จาก\s*Deck|จากที่\s*สอดแนม/i.test(eff);
+      if (
+        !isZoneSelectionOrModal &&
+        (eff.includes('เลือก Avatar') || eff.includes('นำ Avatar 1 ใบ') || (destroysTarget && !eff.includes('ตัวนั้น')))
+      ) {
+        if (eff.includes('ฝ่ายตรงข้าม')) {
+          targetScope = 'OPPONENT_AVATAR';
+        } else if (eff.includes('ฝ่ายเรา')) {
+          targetScope = 'OWN_AVATAR';
+        } else {
+          targetScope = 'ANY_AVATAR';
+        }
+      }
     }
   }
 

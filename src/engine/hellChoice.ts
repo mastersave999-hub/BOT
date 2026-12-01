@@ -193,6 +193,7 @@ export function resolveHellChoice(
         deckTargetId: continuation.deckTargetId,
         sourceCardInstanceId: continuation.sourceCardInstanceId,
         cleanupMagicToHell: continuation.cleanupMagicToHell,
+        preserveRevision: true,
         eventsOut: events
       });
       if (!step2.ok) return null;

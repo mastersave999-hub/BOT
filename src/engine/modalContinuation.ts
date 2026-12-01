@@ -53,6 +53,8 @@ export interface Kd01015DeckStepOptions {
   deckTargetId?: string;
   sourceCardInstanceId?: string;
   cleanupMagicToHell?: boolean;
+  /** True when the caller already bumped stateRevision for the same transaction. */
+  preserveRevision?: boolean;
   /** Used when called inside an outer runGameTransaction that appends events itself. */
   eventsOut?: GameEvent[];
 }
@@ -80,9 +82,12 @@ export function applyKd01015DeckStep(
   }
 
   if (!options.deckTargetId && matches.length > 1) {
-    const revision = state.stateRevision ?? 0;
+    const revision = options.preserveRevision
+      ? (state.stateRevision ?? 0)
+      : (state.stateRevision ?? 0) + 1;
     const nextState: GameState = {
       ...state,
+      stateRevision: revision,
       pendingDeckChoice: {
         kind: 'SEARCH',
         deckOwnerId: playerId,
