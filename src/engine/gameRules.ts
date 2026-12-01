@@ -4,6 +4,7 @@ import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuous
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
 import { calculateEffectiveSymbol } from './layers';
+import { abortCombatIfParticipantsMissing } from './combatEngine';
 
 /**
  * Registered continuous Land Magic auras the engine fully implements. A Land Magic
@@ -516,7 +517,7 @@ export function changeAvatarControl(state: GameState, actorId: string, instanceI
     [sourcePlayerId]: { ...state.players[sourcePlayerId], avatarZone: state.players[sourcePlayerId].avatarZone.filter(item => item.instanceId !== instanceId) },
     [controllerId]: { ...destination, avatarZone: [...destination.avatarZone, { ...avatar, originalOwnerId: getOriginalOwnerId(avatar), controllerId }] }
   };
-  const next = recomputeContinuousEffects({ ...state, players });
+  const next = abortCombatIfParticipantsMissing(recomputeContinuousEffects({ ...state, players }));
   const error = validateGameState(next);
   if (error) return { ok: false, state, reason: error };
   return { ok: true, state: appendGameEvents(next, [{
@@ -705,7 +706,8 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         : avatar) };
     }
   }
-  const next = recomputeContinuousEffects({ ...state, players, landMagicZone });
+  const recomputed = recomputeContinuousEffects({ ...state, players, landMagicZone });
+  const next = request.cause === 'COMBAT' ? recomputed : abortCombatIfParticipantsMissing(recomputed);
   const error = validateGameState(next);
   if (error) return { ok: false, state, reason: error };
   const privateSource = sourceZone === 'deck' || sourceZone === 'hand' || (sourceZone === 'lifeDeck' && !card.isFaceUp);
@@ -812,12 +814,16 @@ export function payGemAndPlayFromHand(
     if (summonRuleError) return { ok: false, state, reason: summonRuleError };
   }
   const cost = requiredCost ?? getEffectiveCost(state, actorId, target);
-  // The engine command must apply the same Gem-color rules the legality layer
-  // used to authorize the action — including continuous auras that turn hand
-  // Gems colorless (ไร้สี), which are valid for ANY colored Cost. A covering
-  // selection is resolved to its minimal legal payment (Rule Book 3.2 p.6):
-  // only the trimmed cards are discarded, the rest stay in hand.
-  const payment = validateGemPayment(player.hand, target, paymentInstanceIds, cost, paymentOptions);
+  // Merge active Land Magic colorless GEM auras (e.g. "สภาแบงค์") with caller options.
+  const auraColorless = getColorlessGemInstanceIds(state, actorId, player.hand);
+  const mergedColorless = new Set<string>([
+    ...auraColorless,
+    ...(paymentOptions.colorlessGemInstanceIds ?? [])
+  ]);
+  const effectiveOptions: GemPaymentOptions = mergedColorless.size > 0
+    ? { ...paymentOptions, colorlessGemInstanceIds: mergedColorless }
+    : paymentOptions;
+  const payment = validateGemPayment(player.hand, target, paymentInstanceIds, cost, effectiveOptions);
   if (!payment.valid) return { ok: false, state, reason: 'Invalid GEM payment' };
   const paidInstanceIds = payment.effectiveSelectedIds ?? paymentInstanceIds;
 

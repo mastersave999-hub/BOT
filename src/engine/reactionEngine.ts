@@ -1,5 +1,6 @@
 import { executeCardAbility, getUnsupportedEffectReason, hasCompleteCardTextExecution, parseCardAbility } from './abilityEngine';
 import { parseCardText } from './cardTextAdapter';
+import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { battlePower } from './combatKeywords';
 import { resolveEffectPlan } from './effectResolver';
 import { canUseMagicTypeThisTurn, isHospitalRestrictedThisTurn, resolveExitPreventionChainEntry } from './gameRules';
@@ -51,7 +52,9 @@ function getReactionTargetRequirement(card: Card): {
   targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'NONE';
   defaultSourceTarget?: boolean;
   autoPickOwnBattlePower8?: boolean;
+  autoPickOwnBattleAvatar?: boolean;
 } {
+  const effect = card.mainEffect ?? '';
   const textParsed = parseCardText(card);
   if (textParsed.status === 'PARSED_READY') {
     const effects = textParsed.clauses
@@ -69,8 +72,27 @@ function getReactionTargetRequirement(card: Card): {
     }
   }
   const parsed = parseCardAbility(card);
+  if (/เมื่อ\s*Avatar\s*ฝ่ายเราต่อสู้/.test(effect) && /Avatar\s*ใบนั้น/.test(effect) && parsed.powerMod !== 0) {
+    return { requiresAvatarTarget: true, targetScope: 'OWN_AVATAR', autoPickOwnBattleAvatar: true };
+  }
   const requiresAvatarTarget = parsed.needsTargetAvatar || parsed.destroysTarget || parsed.bouncesTarget || parsed.resetsPower || parsed.powerMod !== 0;
   return { requiresAvatarTarget, targetScope: parsed.targetScope };
+}
+
+/** True when a React card explicitly targets a chained Magic/Ability activation rather than a root combat/declaration timing. */
+function isExplicitChainResponseCard(card: Card, triggerType: ReactionTriggerType): boolean {
+  const effect = card.mainEffect ?? '';
+  const condition = effect.split(/[：:]/, 1)[0].trim().replace(/\s+/g, ' ');
+  if (triggerType === 'MAGIC_PLAYED') {
+    return /ใช้\s*Magic Card|ใช้การ์ด\s*Magic|ใช้\s*\{react\}/.test(condition) ||
+      /ยกเลิก(?:การใช้|ความสามารถ)\s*Magic Card/.test(effect) ||
+      /ยกเลิกผลของการ์ดใบนั้น/.test(effect) ||
+      !!magicCancellationType(effect);
+  }
+  if (triggerType === 'ABILITY_USED') {
+    return /ใช้ความสามารถ/.test(condition) || /ยกเลิก.*(?:ความสามารถ|Ability)/i.test(effect);
+  }
+  return false;
 }
 
 function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: string, state?: GameState): boolean {
@@ -81,11 +103,17 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
   if (/เมื่อเข้าสู่\s*Battle\s*Phase/i.test(normalized)) {
     return trigger.type === 'BEFORE_PHASE_CHANGE' && (trigger.nextPhase === undefined || trigger.nextPhase === 'BATTLE');
   }
+  // Rule Book 3.2 pp.23 & 25: Combat (ต่อสู้) exists ONLY for Avatar vs. Avatar;
+  // Construct and LIFE attacks are NOT combat and cannot trigger combat-timing Reacts.
   if (/กำลังต่อสู้อยู่/.test(normalized)) {
-    return !!state?.battleContext && state.battleContext.targetType !== 'PENDING';
+    if (!state?.battleContext || state.battleContext.targetType !== 'AVATAR' || !state.battleContext.targetInstanceId) return false;
+    return trigger.type === 'COMBAT_STARTED' || trigger.type === 'AVATAR_TARGETED' || trigger.type === 'MAGIC_PLAYED' || trigger.type === 'ABILITY_USED';
   }
   if (/เมื่อ\s*Avatar\s*ฝ่ายเราต่อสู้/.test(normalized)) {
     if (!state?.battleContext || state.battleContext.targetType !== 'AVATAR' || !state.battleContext.targetInstanceId) return false;
+    if (trigger.type !== 'COMBAT_STARTED' && trigger.type !== 'AVATAR_TARGETED' && trigger.type !== 'MAGIC_PLAYED' && trigger.type !== 'ABILITY_USED') {
+      return false;
+    }
     const { attacker, defender } = getBattleAvatars(state);
     return attacker?.controllerId === playerId || defender?.controllerId === playerId;
   }
@@ -331,6 +359,22 @@ export function getReactionEligibility(
     return { eligible: false, reason: 'This card effect is not implemented; the engine blocks unsupported effects rather than resolving them incorrectly.', treatedAsReact };
   }
 
+  // Rule Book 3.2 pp.18–19: if this player already passed on the window's root
+  // timing (e.g. Combat Step) and the other player then played a React Magic or
+  // ability, this player STILL gets priority to chain a response targeting that
+  // card (e.g. ชายจากอนาคต), while being locked out of retroactively playing a
+  // root/combat-timing React they already passed on.
+  const passedRootTiming = !!window.rootTimingPassedPlayerIds?.includes(playerId);
+  const isChainedResponseWindow = (window.chain?.length ?? 0) > 0 &&
+    (trigger.type === 'MAGIC_PLAYED' || trigger.type === 'ABILITY_USED');
+  if (passedRootTiming && isChainedResponseWindow && !isExplicitChainResponseCard(card, trigger.type)) {
+    return {
+      eligible: false,
+      reason: 'ได้ผ่านสิทธิ์ตอบโต้ในจังหวะหลักไปแล้ว สามารถตอบโต้เฉพาะการ์ดหรือความสามารถที่เพิ่งสั่งใช้เท่านั้น (Rulebook pp. 18–19)',
+      treatedAsReact
+    };
+  }
+
   if (treatedAsReact) {
     const effect = card.mainEffect ?? '';
     const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
@@ -369,11 +413,11 @@ function nextEligiblePriority(state: GameState, window: ReactionWindow): string 
 export function openReactionWindow(
   state: GameState,
   trigger: ReactionTrigger,
-  pendingAction?: ReactionWindow['pendingAction']
+  pendingAction?: ReactionWindow['pendingAction'],
+  options?: { forceOpen?: boolean }
 ): GameState {
-  // Rule Book 3.2 p.18 defines Duel priority; the AD_MUA house rules extend the
-  // same window clockwise across every surviving player (eliminated seats are
-  // already absent from playerOrder).
+  // Rule Book 3.2 p.18 defines Duel priority (Opponent FIRST, then Turn Player);
+  // the AD_MUA house rules extend the same window clockwise across every surviving player.
   if (state.reactionWindow || state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || !state.playerOrder.includes(trigger.actorId)) return state;
   const turnOwnerId = state.playerOrder[state.currentTurnPlayerIndex];
   if (!turnOwnerId || turnOwnerId !== trigger.actorId) return state;
@@ -390,6 +434,8 @@ export function openReactionWindow(
   const provisional: ReactionWindow = {
     id: `${state.id}:${nextSequence}:${trigger.type}`,
     trigger,
+    rootTrigger: trigger,
+    rootTimingPassedPlayerIds: [],
     turnOwnerId,
     priorityPlayerId,
     passedPlayerIds: [],
@@ -398,18 +444,20 @@ export function openReactionWindow(
     revision: 0,
     pendingAction
   };
-  const candidateExists = state.playerOrder.some(playerId => {
+  if (!options?.forceOpen) {
+    const candidateExists = state.playerOrder.some(playerId => {
       const candidateWindow = { ...provisional, priorityPlayerId: playerId };
       return state.players[playerId]?.hand.some(({ card }) =>
         getReactionEligibility({ ...state, reactionWindow: candidateWindow }, playerId, card).eligible
       );
     });
-  if (!candidateExists) return state;
+    if (!candidateExists) return state;
+  }
 
   return { ...state, reactionSequence: nextSequence, reactionWindow: provisional };
 }
 
-// Rule Book 3.2 pp.12,18: responses enter a LIFO chain and priority restarts with the turn player's opponent.
+// Rule Book 3.2 pp.12,18–19: responses enter a LIFO chain and priority restarts with the next player (Opponent first).
 export function queueReactionCard(
   state: GameState,
   playerId: string,
@@ -430,7 +478,7 @@ export function queueReactionCard(
   const req = getReactionTargetRequirement(sourceCard.card);
   let selectedTargetId = req.defaultSourceTarget
     ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
-    : req.autoPickOwnBattlePower8
+    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar)
       ? targetAvatarId
       : (targetAvatarId ?? window.trigger.targetInstanceId);
   if (req.autoPickOwnBattlePower8 && !selectedTargetId && state.battleContext) {
@@ -438,6 +486,14 @@ export function queueReactionCard(
     if (attacker?.controllerId === playerId && battlePower(state.battleContext.snapshotPower, attacker) >= 8) {
       selectedTargetId = attacker.instanceId;
     } else if (defender?.controllerId === playerId && calculateNetPower(defender) >= 8) {
+      selectedTargetId = defender.instanceId;
+    }
+  }
+  if (req.autoPickOwnBattleAvatar && !selectedTargetId && state.battleContext) {
+    const { attacker, defender } = getBattleAvatars(state);
+    if (attacker?.controllerId === playerId) {
+      selectedTargetId = attacker.instanceId;
+    } else if (defender?.controllerId === playerId) {
       selectedTargetId = defender.instanceId;
     }
   }
@@ -503,6 +559,8 @@ export function queueReactionCard(
         : state.triggerUsage,
       reactionWindow: {
         ...window,
+        rootTrigger: window.rootTrigger ?? window.trigger,
+        rootTimingPassedPlayerIds: window.rootTimingPassedPlayerIds ?? [],
         trigger: {
           type: 'MAGIC_PLAYED',
           actorId: playerId,
@@ -790,7 +848,7 @@ export function resolveReactionCard(
   const req = getReactionTargetRequirement(pendingReaction.sourceCard.card);
   let targetId = req.defaultSourceTarget
     ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
-    : req.autoPickOwnBattlePower8
+    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar)
       ? targetAvatarId
       : (targetAvatarId ?? window.trigger.targetInstanceId);
   if (req.autoPickOwnBattlePower8 && !targetId && state.battleContext) {
@@ -798,6 +856,14 @@ export function resolveReactionCard(
     if (attacker?.controllerId === pendingReaction.playerId && battlePower(state.battleContext.snapshotPower, attacker) >= 8) {
       targetId = attacker.instanceId;
     } else if (defender?.controllerId === pendingReaction.playerId && calculateNetPower(defender) >= 8) {
+      targetId = defender.instanceId;
+    }
+  }
+  if (req.autoPickOwnBattleAvatar && !targetId && state.battleContext) {
+    const { attacker, defender } = getBattleAvatars(state);
+    if (attacker?.controllerId === pendingReaction.playerId) {
+      targetId = attacker.instanceId;
+    } else if (defender?.controllerId === pendingReaction.playerId) {
       targetId = defender.instanceId;
     }
   }
@@ -833,12 +899,17 @@ export function resolveReactionCard(
     }]);
   }
   const resolvedState = finalizeResolvedMagic(staged, pendingReaction.playerId, pendingReaction.sourceCard);
-  const { reactionWindow: _reactionWindow, ...closedState } = resolvedState;
+  const hadBattle = !!state.battleContext;
+  const guardedState = abortCombatIfParticipantsMissing(resolvedState);
+  const combatAborted = hadBattle && !guardedState.battleContext;
+  const { reactionWindow: _reactionWindow, ...closedState } = guardedState;
+  const isStaleBattleAction = combatAborted &&
+    (window.pendingAction?.type === 'START_ATTACK' || window.pendingAction?.type === 'RESOLVE_COMBAT');
   return {
     ok: true,
     state: closedState,
     logs: result.logs,
-    pendingAction: cancelledOriginalMagic ? undefined : window.pendingAction
+    pendingAction: (cancelledOriginalMagic || isStaleBattleAction) ? undefined : window.pendingAction
   };
 }
 
@@ -853,13 +924,25 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
   }
 
   const passedPlayerIds = [...window.passedPlayerIds, playerId];
+  const isOnRootTiming = (window.chain?.length ?? 0) === 0;
+  const existingRootPassed = window.rootTimingPassedPlayerIds ?? [];
+  const rootTimingPassedPlayerIds = isOnRootTiming && !existingRootPassed.includes(playerId)
+    ? [...existingRootPassed, playerId]
+    : existingRootPassed;
   const nextPlayerId = nextEligiblePriority(state, { ...window, passedPlayerIds });
   if (nextPlayerId) {
     return {
       ok: true,
       state: {
         ...state,
-        reactionWindow: { ...window, priorityPlayerId: nextPlayerId, passedPlayerIds, revision: (window.revision ?? 0) + 1 }
+        reactionWindow: {
+          ...window,
+          rootTrigger: window.rootTrigger ?? window.trigger,
+          rootTimingPassedPlayerIds,
+          priorityPlayerId: nextPlayerId,
+          passedPlayerIds,
+          revision: (window.revision ?? 0) + 1
+        }
       }
     };
   }
@@ -871,9 +954,12 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
     return { ok: true, state: closedState, pendingAction: window.pendingAction };
   }
 
+  const hadBattle = !!state.battleContext;
   const resolutionState = { ...state, reactionWindow: { ...window, chain } };
   const resolved = resolveQueuedReaction(resolutionState, { ...window, chain }, top);
-  const returnedChain = resolved.state.reactionWindow?.chain ?? chain;
+  const guardedResolvedState = abortCombatIfParticipantsMissing(resolved.state);
+  const combatAborted = hadBattle && !guardedResolvedState.battleContext;
+  const returnedChain = guardedResolvedState.reactionWindow?.chain ?? chain;
   const baseChain = 'chain' in resolved ? resolved.chain : chain;
   const additions = returnedChain.filter(candidate => !chain.some(item =>
     item.entryType === candidate.entryType && (item.entryType === 'REACT_MAGIC'
@@ -881,9 +967,13 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
       : candidate.entryType !== 'REACT_MAGIC' && item.triggerId === candidate.triggerId)
   ));
   const remainingChain = [...baseChain, ...additions];
-  const pendingAction = 'pendingAction' in resolved ? resolved.pendingAction : window.pendingAction;
+  const rawPendingAction = 'pendingAction' in resolved ? resolved.pendingAction : window.pendingAction;
+  const pendingAction = combatAborted &&
+    (rawPendingAction?.type === 'START_ATTACK' || rawPendingAction?.type === 'RESOLVE_COMBAT')
+    ? undefined
+    : rawPendingAction;
   const logs = resolved.logs;
-  if (remainingChain.length > 0) {
+  if (remainingChain.length > 0 && !combatAborted) {
     const resolverId = top.entryType === 'REACT_MAGIC' ? top.playerId : top.controllerId;
     const priorityOrder = rotatePriorityOrder(state, resolverId);
     return {
@@ -891,9 +981,11 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
       ...(top.entryType === 'REACT_MAGIC' ? { resolvedCard: top.sourceCard.card.name } : {}),
       logs,
       state: {
-        ...resolved.state,
+        ...guardedResolvedState,
         reactionWindow: {
           ...window,
+          rootTrigger: window.rootTrigger ?? window.trigger,
+          rootTimingPassedPlayerIds,
           trigger: top.respondedTo,
           priorityOrder,
           priorityPlayerId: priorityOrder[0],
@@ -905,7 +997,7 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
     };
   }
 
-  const { reactionWindow: _reactionWindow, ...closedState } = resolved.state;
+  const { reactionWindow: _reactionWindow, ...closedState } = guardedResolvedState;
   return {
     ok: true,
     ...(top.entryType === 'REACT_MAGIC' ? { resolvedCard: top.sourceCard.card.name } : {}),

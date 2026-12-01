@@ -160,6 +160,7 @@ export type ReactionTriggerType =
   | 'ABILITY_USED'
   | 'ATTACK_DECLARED'
   | 'AVATAR_TARGETED'
+  | 'COMBAT_STARTED'
   | 'AVATAR_WOULD_BE_DESTROYED'
   | 'AVATAR_DESTROYED'
   | 'BEFORE_PHASE_CHANGE';
@@ -257,10 +258,14 @@ export type ReactionChainEntry =
 export interface ReactionWindow {
   id: string;
   trigger: ReactionTrigger;
+  /** The initial timing/trigger that opened this window (Rulebook v3.2 pp. 18–19). */
+  rootTrigger?: ReactionTrigger;
+  /** Players who already passed on the root timing; locked out of retroactively playing root-timing Reacts when another player chains a new card. */
+  rootTimingPassedPlayerIds?: string[];
   turnOwnerId: string;
   priorityPlayerId: string;
   passedPlayerIds: string[];
-  /** The rulebook's turn-player-first pass order, rotated after each response. */
+  /** The rulebook's opponent-first priority pass order, rotated after each response. */
   priorityOrder?: string[];
   /** Reactions are stored in play order and resolve from the end of this array. */
   chain?: ReactionChainEntry[];
@@ -518,6 +523,17 @@ export interface GameState {
     snapshotPower: number;
     unityHelpers: string[];
     isDirectEggKick: boolean; // เตะไข่
+    /** Step 2 completed: Layer 3 Snapshot taken and เมื่อโจมตี abilities triggered. */
+    onAttackTriggered?: boolean;
+    /** Step 3 completed: Opponent โล่มนุษย์ redirect opportunity resolved. */
+    humanShieldResolved?: boolean;
+    /** Step 3 completed: Attack target confirmed and เมื่อถูกโจมตี / เป็นเป้าหมายการโจมตี abilities triggered. */
+    targetConfirmed?: boolean;
+    /** Step 3 metadata: true when Opponent redirected the attack via โล่มนุษย์. */
+    redirectedByShield?: boolean;
+    /** Step 4 computed Net POWER (POWER สุทธิ). */
+    computedAttackerPower?: number;
+    computedDefenderPower?: number;
     /** "กระบองแสง คทาวุธ" (BT05-065): opponent cannot use React Magic until end of this battle. */
     blockOpponentReactMagic?: boolean;
     /** "ทะลุบ้านทะลุโกศ" (BT09-061): flips opponent top LIFE when watched Avatar destroys an enemy Avatar in combat. */

@@ -21,6 +21,7 @@ import { getRuntimeExecutionBlockers, hasCompleteCardTextExecution, parseCardAbi
 import { appendGameEvents, type GameEvent } from './gameEvents';
 import { millCards, scoutCards, searchDeck, shuffleDeck } from './deckOperations';
 import { beginHellChoice } from './hellChoice';
+import { abortCombatIfParticipantsMissing } from './combatEngine';
 
 export type CardVerificationStatus = 'VERIFIED_WORKING' | 'UNSUPPORTED' | 'AMBIGUOUS';
 
@@ -804,12 +805,12 @@ function applyStagedOverride(state: GameState, pending: PendingManualOverride): 
   for (const action of queue) {
     const step = applyOverrideStep(next, pending, action, events);
     if (!step.ok) return { ok: false, state, reason: step.reason };
-    next = step.state;
+    next = abortCombatIfParticipantsMissing(step.state);
   }
-  next = {
+  next = abortCombatIfParticipantsMissing({
     ...next,
     stateRevision: (state.stateRevision ?? 0) + 1
-  };
+  });
   // A Deck/Hell choice opened by this queue must stay resolvable: re-sync its
   // authorized expected revision with the final post-queue state revision.
   if (next.pendingDeckChoice) {
