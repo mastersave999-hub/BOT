@@ -12,7 +12,6 @@ import {
   Swords,
   Wand2,
   Zap,
-  Building2,
   HeartCrack,
   FastForward
 } from 'lucide-react';
@@ -29,7 +28,6 @@ export { describeChainEntry, describeReactionTrigger, type TriggerPresentation }
 function TriggerIcon({ tone, type }: { tone: TriggerPresentation['tone']; type: ReactionTrigger['type'] }) {
   const cls = 'w-4 h-4 shrink-0';
   if (type === 'LIFE_ATTACK') return <HeartCrack className={cls} aria-hidden="true" />;
-  if (type === 'CONSTRUCT_BUILT') return <Building2 className={cls} aria-hidden="true" />;
   if (type === 'BEFORE_PHASE_CHANGE') return <FastForward className={cls} aria-hidden="true" />;
   if (tone === 'attack') return <Swords className={cls} aria-hidden="true" />;
   if (tone === 'danger') return <ShieldAlert className={cls} aria-hidden="true" />;

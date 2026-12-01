@@ -74,13 +74,11 @@ describe('ReactionWindowBanner copy & ATTACK_DECLARED opponent priority', () => 
       'COMBAT_STARTED',
       'LIFE_ATTACK',
       'AVATAR_SUMMONED',
-      'CONSTRUCT_BUILT',
       'MAGIC_PLAYED',
       'ABILITY_USED',
       'AVATAR_WOULD_BE_DESTROYED',
       'AVATAR_DESTROYED',
-      'BEFORE_PHASE_CHANGE',
-      'TRIGGER_QUEUED'
+      'BEFORE_PHASE_CHANGE'
     ];
     for (const type of types) {
       const pres = describeReactionTrigger(

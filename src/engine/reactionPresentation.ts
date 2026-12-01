@@ -94,14 +94,6 @@ export function describeReactionTrigger(
           : `${actorName}อัญเชิญ Avatar ลงสนาม`,
         tone: 'summon'
       };
-    case 'CONSTRUCT_BUILT':
-      return {
-        badge: 'ก่อสร้าง Construct',
-        headline: targetName
-          ? `${actorName}ก่อสร้าง "${targetName}"`
-          : `${actorName}ก่อสร้าง Construct`,
-        tone: 'summon'
-      };
     case 'MAGIC_PLAYED':
       return {
         badge: 'ร่ายการ์ดเวทย์',
@@ -141,14 +133,6 @@ export function describeReactionTrigger(
           ? `กำลังจะเข้าสู่ ${PHASE_TH[trigger.nextPhase]}`
           : 'กำลังจะเปลี่ยน Phase',
         tone: 'neutral'
-      };
-    case 'TRIGGER_QUEUED':
-      return {
-        badge: 'ความสามารถอัตโนมัติ',
-        headline: sourceName
-          ? `ความสามารถของ "${sourceName}" กำลังทำงาน`
-          : 'ความสามารถอัตโนมัติกำลังทำงาน',
-        tone: 'magic'
       };
     default:
       return {
