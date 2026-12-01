@@ -41,6 +41,20 @@ export function registerEffectDestructionReactionOpener(opener: EffectDestructio
   effectDestructionReactionOpener = opener;
 }
 
+type MagicAbilityExecutor = (
+  state: GameState,
+  actorId: string,
+  sourceCard: CardInstance,
+  targetAvatarId?: string
+) => { state: GameState; logs: string[] };
+
+var magicAbilityExecutor: MagicAbilityExecutor | null = null;
+
+/** Registered by abilityEngine so effects like BT09-031 can copy and execute a banished Magic card. */
+export function registerMagicAbilityExecutor(executor: MagicAbilityExecutor): void {
+  magicAbilityExecutor = executor;
+}
+
 export type EffectCondition =
   | { kind: 'player_has_avatar'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_has_avatar_symbol'; playerId: string; symbol: string }
@@ -179,7 +193,16 @@ export type EffectDefinition =
   | { kind: 'kd02_005_doctor_juti'; playerId: string; discardInstanceId?: string; hellSummonId?: string }
   | { kind: 'kd02_006_attack_mill'; playerId: string; sourceAvatarId: string }
   | { kind: 'kd02_014_blood_pact'; playerId: string }
-  | { kind: 'kd02_020_hell_gate'; playerId: string; discardInstanceId: string; hellSummonId?: string };
+  | { kind: 'kd02_020_hell_gate'; playerId: string; discardInstanceId: string; hellSummonId?: string }
+  | { kind: 'virus_summon_from_dark_dimension'; playerId: string; sourceCardId: string; discardInstanceIds: string[] }
+  | { kind: 'bt11_020_blaster_last_words'; playerId: string; sourceCardId: string; darkSummonIds?: string[] }
+  | { kind: 'bt11_021_trojan_summon'; playerId: string; sourceCardId: string; debuffTargetId?: string; buffTargetId?: string }
+  | { kind: 'bt11_022_creeper_attack'; playerId: string; sourceCardId: string; targetAvatarId?: string }
+  | { kind: 'bt11_059_install_drive'; playerId: string; banishIds?: string[]; darkSummonId?: string }
+  | { kind: 'bt11_060_hijack_react'; playerId: string; targetId: string; banishId?: string }
+  | { kind: 'bt11_069_malware_zone'; playerId: string; banishId?: string }
+  | { kind: 'bt09_030_lapine_hell_activate'; playerId: string; sourceCardId: string; preferSummonLucene?: boolean }
+  | { kind: 'bt09_031_lucene_copy_magic'; playerId: string; discardInstanceId: string; banishMagicId: string; copiedTargetId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -3015,6 +3038,454 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       rested: false
     });
     return choice.ok ? choice.state : null;
+  },
+  virus_summon_from_dark_dimension: ({ state, plan, effect }) => {
+    if (effect.kind !== 'virus_summon_from_dark_dimension') return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+    const sourceCard = player.darkDimension.find(card => card.instanceId === effect.sourceCardId);
+    if (!sourceCard) return null;
+    const virusCountInDark = player.darkDimension.filter(
+      card => card.card.type === 'Avatar' && cardMatchesName(card, 'ไวรัส')
+    ).length;
+    if (virusCountInDark < 5) return null;
+    if (effect.discardInstanceIds.length !== 2 || new Set(effect.discardInstanceIds).size !== 2) return null;
+    for (const discardId of effect.discardInstanceIds) {
+      if (!player.hand.some(card => card.instanceId === discardId)) return null;
+    }
+    let next = state;
+    for (const discardId of effect.discardInstanceIds) {
+      const card = next.players[effect.playerId].hand.find(item => item.instanceId === discardId);
+      if (!card) return null;
+      const moved = moveCardBetweenZones(next, {
+        instanceId: discardId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(card),
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    const summoned = moveCardBetweenZones(next, {
+      instanceId: effect.sourceCardId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    return summoned.ok ? summoned.state : null;
+  },
+  bt11_020_blaster_last_words: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt11_020_blaster_last_words') return null;
+    const sourceCard = findAnyCardInState(state, effect.sourceCardId);
+    const sourceName = sourceCard?.card.name ?? 'ไวรัสแห่งการแพร่เชื้อ บลาสเตอร์';
+    let next = state;
+    const directMilled: CardInstance[] = [];
+    for (const pid of next.playerOrder) {
+      const milled = executeMillWithHooks(next, {
+        actorId: effect.playerId,
+        targetPlayerId: pid,
+        count: 2,
+        sourceCardName: sourceName,
+        directMilledOut: directMilled
+      });
+      if (!milled) return null;
+      next = milled;
+    }
+    const milledAvatars = directMilled.filter(c => c.card.type === 'Avatar').length;
+    if (milledAvatars < 3) return next;
+    const owner = next.players[effect.playerId];
+    if (!owner) return next;
+    const slots = Math.min(2, getRemainingAvatarSlots(owner));
+    if (slots <= 0) return next;
+    const eligibleDark = owner.darkDimension.filter(
+      c => c.card.type === 'Avatar' && cardMatchesName(c, 'ไวรัส') &&
+        validateAvatarSummonRules(next, effect.playerId, c, { fromZone: 'hell' }) === null
+    );
+    const chosen: CardInstance[] = [];
+    const seenNames = new Set<string>();
+    const pool = effect.darkSummonIds?.length
+      ? effect.darkSummonIds.map(id => eligibleDark.find(c => c.instanceId === id)).filter((c): c is CardInstance => Boolean(c))
+      : eligibleDark;
+    for (const card of pool) {
+      if (chosen.length >= slots) break;
+      const name = card.nameOverride ?? card.card.name;
+      if (seenNames.has(name)) continue;
+      seenNames.add(name);
+      chosen.push(card);
+    }
+    for (const card of chosen) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: card.instanceId,
+        actorId: plan.actorId,
+        destination: 'avatarZone',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    return next;
+  },
+  bt11_021_trojan_summon: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt11_021_trojan_summon') return null;
+    const sourceCard = findAnyCardInState(state, effect.sourceCardId);
+    const sourceName = sourceCard?.card.name ?? 'ไวรัสแห่งการช่วงชิง โทรจัน';
+    let next = state;
+    const directMilled: CardInstance[] = [];
+    for (const pid of next.playerOrder) {
+      const milled = executeMillWithHooks(next, {
+        actorId: effect.playerId,
+        targetPlayerId: pid,
+        count: 3,
+        sourceCardName: sourceName,
+        directMilledOut: directMilled
+      });
+      if (!milled) return null;
+      next = milled;
+    }
+    const milledAvatars = directMilled.filter(c => c.card.type === 'Avatar').length;
+    if (milledAvatars < 4) return next;
+    const oppId = next.playerOrder.find(id => id !== effect.playerId);
+    const oppAvatars = oppId ? (next.players[oppId]?.avatarZone ?? []) : [];
+    const debuffTarget = effect.debuffTargetId
+      ? oppAvatars.find(a => a.instanceId === effect.debuffTargetId)
+      : oppAvatars[0];
+    if (debuffTarget && oppId) {
+      const targeting = preventTargeting(next, plan.actorId, debuffTarget.instanceId);
+      if (targeting.prevented) {
+        next = targeting.state;
+      } else {
+        const modId = `${effect.sourceCardId || 'bt11-021'}:debuff:${next.gameEvents?.length ?? 0}`;
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [oppId]: {
+              ...next.players[oppId],
+              avatarZone: next.players[oppId].avatarZone.map(avatar =>
+                avatar.instanceId === debuffTarget.instanceId
+                  ? {
+                      ...avatar,
+                      layerModifiers: [
+                        ...avatar.layerModifiers,
+                        { layer: 1, powerMod: -2, sourceCardId: modId, expiresAt: 'END_OF_TURN' }
+                      ]
+                    }
+                  : avatar
+              )
+            }
+          }
+        };
+      }
+    }
+    const ownVirusAvatars = (next.players[effect.playerId]?.avatarZone ?? []).filter(a => cardMatchesName(a, 'ไวรัส'));
+    const buffTarget = effect.buffTargetId
+      ? ownVirusAvatars.find(a => a.instanceId === effect.buffTargetId)
+      : ownVirusAvatars[0];
+    if (buffTarget) {
+      const modId = `${effect.sourceCardId || 'bt11-021'}:buff:${next.gameEvents?.length ?? 0}`;
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [effect.playerId]: {
+            ...next.players[effect.playerId],
+            avatarZone: next.players[effect.playerId].avatarZone.map(avatar =>
+              avatar.instanceId === buffTarget.instanceId
+                ? {
+                    ...avatar,
+                    layerModifiers: [
+                      ...avatar.layerModifiers,
+                      { layer: 1, powerMod: 2, sourceCardId: modId, expiresAt: 'END_OF_TURN' }
+                    ]
+                  }
+                : avatar
+            )
+          }
+        }
+      };
+    }
+    return next;
+  },
+  bt11_022_creeper_attack: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt11_022_creeper_attack') return null;
+    const sourceCard = findAnyCardInState(state, effect.sourceCardId);
+    const sourceName = sourceCard?.card.name ?? 'ไวรัสแห่งความเป็นไปได้ ครีปเปอร์';
+    let next = state;
+    const directMilled: CardInstance[] = [];
+    for (const pid of next.playerOrder) {
+      const milled = executeMillWithHooks(next, {
+        actorId: effect.playerId,
+        targetPlayerId: pid,
+        count: 3,
+        sourceCardName: sourceName,
+        directMilledOut: directMilled
+      });
+      if (!milled) return null;
+      next = milled;
+    }
+    const milledAvatars = directMilled.filter(c => c.card.type === 'Avatar').length;
+    if (milledAvatars < 4) return next;
+    const oppId = next.playerOrder.find(id => id !== effect.playerId);
+    const oppAvatars = oppId ? (next.players[oppId]?.avatarZone ?? []) : [];
+    const target = effect.targetAvatarId
+      ? oppAvatars.find(a => a.instanceId === effect.targetAvatarId)
+      : oppAvatars[0];
+    if (!target || !oppId) return next;
+    const targeting = preventTargeting(next, plan.actorId, target.instanceId);
+    if (targeting.prevented) return targeting.state;
+    const modId = `${effect.sourceCardId || 'bt11-022'}:zero:${next.gameEvents?.length ?? 0}`;
+    return {
+      ...next,
+      players: {
+        ...next.players,
+        [oppId]: {
+          ...next.players[oppId],
+          avatarZone: next.players[oppId].avatarZone.map(avatar =>
+            avatar.instanceId === target.instanceId
+              ? {
+                  ...avatar,
+                  abilitiesBlankedUntilTurnNumber: next.turnNumber,
+                  layerModifiers: [
+                    ...avatar.layerModifiers,
+                    { layer: 1, powerMod: 0, powerSet: 0, sourceCardId: modId, expiresAt: 'END_OF_TURN' }
+                  ]
+                }
+              : avatar
+          )
+        }
+      }
+    };
+  },
+  bt11_059_install_drive: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt11_059_install_drive') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const eligibleHell = player.hell.filter(
+      c => c.card.type === 'Avatar' && cardMatchesName(c, 'ไวรัส') && !c.card.isOnlyOne
+    );
+    const toBanish = effect.banishIds?.length
+      ? effect.banishIds.map(id => eligibleHell.find(c => c.instanceId === id)).filter((c): c is CardInstance => Boolean(c))
+      : eligibleHell.slice(0, 2);
+    if (toBanish.length < 2) return null;
+    let next = state;
+    for (const card of toBanish.slice(0, 2)) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: card.instanceId,
+        actorId: plan.actorId,
+        destination: 'darkDimension',
+        destinationPlayerId: getOriginalOwnerId(card),
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    const updated = next.players[effect.playerId];
+    const virusInDark = updated.darkDimension.filter(
+      c => c.card.type === 'Avatar' && cardMatchesName(c, 'ไวรัส')
+    );
+    if (virusInDark.length < 5 || getRemainingAvatarSlots(updated) <= 0) return next;
+    const summonTarget = effect.darkSummonId
+      ? virusInDark.find(c => c.instanceId === effect.darkSummonId)
+      : virusInDark.find(c => validateAvatarSummonRules(next, effect.playerId, c, { fromZone: 'hell' }) === null);
+    if (!summonTarget) return next;
+    const summoned = moveCardBetweenZones(next, {
+      instanceId: summonTarget.instanceId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    return summoned.ok ? summoned.state : null;
+  },
+  bt11_060_hijack_react: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt11_060_hijack_react') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const eligibleHell = player.hell.filter(
+      c => c.card.type === 'Avatar' && cardMatchesName(c, 'ไวรัส') && !c.card.isOnlyOne
+    );
+    const banishCard = effect.banishId
+      ? eligibleHell.find(c => c.instanceId === effect.banishId)
+      : eligibleHell[0];
+    if (!banishCard) return null;
+    const banished = moveCardBetweenZones(state, {
+      instanceId: banishCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'darkDimension',
+      destinationPlayerId: getOriginalOwnerId(banishCard),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!banished.ok) return null;
+    const next = banished.state;
+    const targetId = effect.targetId || next.battleContext?.attackerInstanceId || next.reactionWindow?.trigger.sourceInstanceId || '';
+    if (!targetId) return null;
+    const found = findAvatar(next, targetId);
+    if (!found) return null;
+    const modId = `${plan.sourceInstanceId ?? 'bt11-060'}:hijack:${next.gameEvents?.length ?? 0}`;
+    return {
+      ...next,
+      players: {
+        ...next.players,
+        [found.playerId]: {
+          ...next.players[found.playerId],
+          avatarZone: next.players[found.playerId].avatarZone.map(avatar =>
+            avatar.instanceId === found.avatar.instanceId
+              ? {
+                  ...avatar,
+                  layerModifiers: [
+                    ...avatar.layerModifiers,
+                    { layer: 4, powerMod: 0, powerSet: 0, sourceCardId: modId, expiresAt: 'END_OF_BATTLE' }
+                  ]
+                }
+              : avatar
+          )
+        }
+      }
+    };
+  },
+  bt11_069_malware_zone: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt11_069_malware_zone') return null;
+    const player = state.players[effect.playerId];
+    const opponentId = state.playerOrder.find(id => id !== effect.playerId);
+    if (!player || !opponentId) return null;
+    const eligibleHell = player.hell.filter(
+      c => c.card.type === 'Avatar' && cardMatchesName(c, 'ไวรัส') && !c.card.isOnlyOne
+    );
+    const banishCard = effect.banishId
+      ? eligibleHell.find(c => c.instanceId === effect.banishId)
+      : eligibleHell[0];
+    if (!banishCard) return null;
+    const banished = moveCardBetweenZones(state, {
+      instanceId: banishCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'darkDimension',
+      destinationPlayerId: getOriginalOwnerId(banishCard),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!banished.ok) return null;
+    return executeMillWithHooks(banished.state, {
+      actorId: effect.playerId,
+      targetPlayerId: opponentId,
+      count: 1,
+      sourceCardName: 'มัลแวร์โซน'
+    });
+  },
+  bt09_030_lapine_hell_activate: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt09_030_lapine_hell_activate') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceCard = player.hell.find(c => c.instanceId === effect.sourceCardId);
+    if (!sourceCard) return null;
+    const banished = moveCardBetweenZones(state, {
+      instanceId: sourceCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'darkDimension',
+      destinationPlayerId: getOriginalOwnerId(sourceCard),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!banished.ok) return null;
+    const directMilled: CardInstance[] = [];
+    const milled = executeMillWithHooks(banished.state, {
+      actorId: effect.playerId,
+      targetPlayerId: effect.playerId,
+      count: 3,
+      sourceCardName: sourceCard.card.name,
+      directMilledOut: directMilled
+    });
+    if (!milled) return null;
+    let next = milled;
+    const topDeck = next.players[effect.playerId]?.deck[0];
+    if (topDeck) {
+      const drawn = moveCardBetweenZones(next, {
+        instanceId: topDeck.instanceId,
+        actorId: plan.actorId,
+        destination: 'hand',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!drawn.ok) return null;
+      next = drawn.state;
+    }
+    const milledPolygons = directMilled.filter(
+      c => (cardMatchesName(c, 'โพลีกอน') || cardMatchesName(c, 'โพลิกอน')) &&
+        next.players[effect.playerId].hell.some(h => h.instanceId === c.instanceId)
+    );
+    const chosenPolygon = milledPolygons.find(c => cardMatchesName(c, 'ลูเซเน่')) ?? milledPolygons[0];
+    if (chosenPolygon) {
+      const isLucene = cardMatchesName(chosenPolygon, 'ลูเซเน่') && chosenPolygon.card.type === 'Avatar';
+      const canSummonLucene = isLucene &&
+        (effect.preferSummonLucene ?? true) &&
+        getRemainingAvatarSlots(next.players[effect.playerId]) > 0 &&
+        validateAvatarSummonRules(next, effect.playerId, chosenPolygon, { fromZone: 'hell' }) === null;
+      const moved = moveCardBetweenZones(next, {
+        instanceId: chosenPolygon.instanceId,
+        actorId: plan.actorId,
+        destination: canSummonLucene ? 'avatarZone' : 'hand',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    return next;
+  },
+  bt09_031_lucene_copy_magic: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt09_031_lucene_copy_magic') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    if (player.usedMagicTypesThisTurn.has('Normal')) return null;
+    const discardCard = player.hand.find(c => c.instanceId === effect.discardInstanceId);
+    if (!discardCard) return null;
+    const magicCard = player.hell.find(
+      c => c.instanceId === effect.banishMagicId &&
+        c.card.type === 'Magic' &&
+        c.card.subtype === 'Normal' &&
+        !c.card.isOnlyOne
+    );
+    if (!magicCard) return null;
+    const discarded = moveCardBetweenZones(state, {
+      instanceId: discardCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(discardCard),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!discarded.ok) return null;
+    const banished = moveCardBetweenZones(discarded.state, {
+      instanceId: magicCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'darkDimension',
+      destinationPlayerId: getOriginalOwnerId(magicCard),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!banished.ok) return null;
+    const nextUsed = new Set(banished.state.players[effect.playerId].usedMagicTypesThisTurn);
+    nextUsed.add('Normal');
+    let next: GameState = {
+      ...banished.state,
+      players: {
+        ...banished.state.players,
+        [effect.playerId]: {
+          ...banished.state.players[effect.playerId],
+          usedMagicTypesThisTurn: nextUsed
+        }
+      }
+    };
+    if (magicAbilityExecutor) {
+      const executed = magicAbilityExecutor(next, effect.playerId, magicCard, effect.copiedTargetId);
+      next = executed.state;
+    }
+    return next;
   }
 };
 
@@ -3041,7 +3512,7 @@ function countDistinctHellSymbolAvatars(player: GameState['players'][string], sy
 
 function executeMillWithHooks(
   state: GameState,
-  options: { actorId: string; targetPlayerId: string; count: number; sourceCardName?: string; depth?: number; allMilledOut?: CardInstance[] }
+  options: { actorId: string; targetPlayerId: string; count: number; sourceCardName?: string; depth?: number; allMilledOut?: CardInstance[]; directMilledOut?: CardInstance[] }
 ): GameState | null {
   const targetPlayer = state.players[options.targetPlayerId];
   if (!targetPlayer || !Number.isSafeInteger(options.count) || options.count < 0) return null;
@@ -3074,6 +3545,7 @@ function executeMillWithHooks(
     next = moved.state;
     milledCards.push(card);
     allMilled.push(card);
+    if (options.directMilledOut && depth === 0) options.directMilledOut.push(card);
   }
   const milledIds = milledCards.map(c => c.instanceId);
   const emitted = [];
@@ -3094,10 +3566,41 @@ function executeMillWithHooks(
   }
   if (emitted.length) next = appendGameEvents(next, emitted);
 
-  // Process KD02-009 recursive mills across all milled cards first.
+  const milledByVirus = Boolean(options.sourceCardName?.includes('ไวรัส'));
+
+  // 1) Process mandatory automatic triggers on milled cards (Virus exile, BT06-030 summon, KD02-009 recursive mills).
   for (const milledCard of milledCards) {
     const ownerId = getOriginalOwnerId(milledCard);
     const mainEffect = milledCard.card.mainEffect ?? '';
+    // BT11-020/021/022 Virus: when milled by a "ไวรัส" card, banish self to darkDimension.
+    if (milledByVirus &&
+      /เมื่อ\s*Avatar\s*ใบนี้ถูก\s*ธรณีสูบ\s*โดยการ์ด\s*["“]ไวรัส["”]\s*:\s*เนรเทศ\s*การ์ดใบนี้/.test(mainEffect) &&
+      next.players[ownerId]?.hell.some(c => c.instanceId === milledCard.instanceId)) {
+      const exiled = moveCardBetweenZones(next, {
+        instanceId: milledCard.instanceId,
+        actorId: ownerId,
+        destination: 'darkDimension',
+        destinationPlayerId: ownerId,
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (exiled.ok) next = exiled.state;
+    }
+    // BT06-030 อาม่อน No.7: when milled, automatically summon self to Avatar Zone if a slot is open.
+    if (/เมื่อ\s*Avatar\s*ใบนี้ถูก\s*ธรณีสูบ\s*อัญเชิญ\s*Avatar\s*ใบนี้\s*ลงบน\s*Avatar Zone\s*ของฝ่ายเรา/.test(mainEffect)) {
+      const owner = next.players[ownerId];
+      if (owner && getRemainingAvatarSlots(owner) > 0 && owner.hell.some(c => c.instanceId === milledCard.instanceId)) {
+        const summoned = moveCardBetweenZones(next, {
+          instanceId: milledCard.instanceId,
+          actorId: ownerId,
+          destination: 'avatarZone',
+          destinationPlayerId: ownerId,
+          effectMove: true
+        });
+        if (summoned.ok) next = summoned.state;
+      }
+    }
+    // KD02-009 นายนิรยบาล "เต๋า": when milled, both players mill 2.
     if (/เมื่อการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ\s*ธรณีสูบ\s*:\s*ทั้งสองฝ่าย\s*ธรณีสูบ\s*2\s*ใบ/.test(mainEffect)) {
       for (const pid of next.playerOrder) {
         const res = executeMillWithHooks(next, {
@@ -3112,13 +3615,13 @@ function executeMillWithHooks(
       }
     }
   }
-  // Open optional milled-to-Hell modal triggers (KD02-007, KD02-014) only after all recursive mills complete.
+  // 2) Open optional milled-to-Hell modal triggers (KD02-007 / CC01-029, KD02-014) only after all recursive mills complete.
   if (depth === 0) {
     for (const milledCard of allMilled) {
       const ownerId = getOriginalOwnerId(milledCard);
       const mainEffect = milledCard.card.mainEffect ?? '';
-      // KD02-007 นายนิรยบาล แว่น: when milled by ธรณีสูบ, may summon self from Hell.
-      if (/ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ\s*ธรณีสูบ\s*:\s*สามารถอัญเชิญการ์ดใบนี้ลง\s*Avatar Zone\s*จากนรกได้/.test(mainEffect) &&
+      // KD02-007 / CC01-029 นายนิรยบาล แว่น: when milled by ธรณีสูบ, may summon self from Hell.
+      if (/ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ\s*ธรณีสูบ(?:\s*\(ส่งการ์ดใบบนสุดจาก Deck ตกนรก\))?\s*:\s*สามารถอัญเชิญการ์ดใบนี้ลง\s*Avatar Zone\s*จากนรกได้/.test(mainEffect) &&
         !next.pendingModalChoice && !next.pendingHellChoice && !next.pendingDeckChoice) {
         const owner = next.players[ownerId];
         if (owner && getRemainingAvatarSlots(owner) > 0 && owner.hell.some(c => c.instanceId === milledCard.instanceId)) {

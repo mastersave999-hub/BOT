@@ -14,13 +14,19 @@ export function calculateEffectiveSymbol(avatar: CardInstance): string | null {
     .filter(modifier => modifier.symbolMod !== undefined)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
   const overridden = modifiers.reduce((symbol, modifier) => modifier.symbolMod ?? symbol, baseSymbol);
-  // "ตั๊กแตนพันธ์ุ X" (BT03-032): "จะนับเป็น Avatar {symbol แมลง} ด้วย" adds an
-  // additional Symbol instead of replacing the printed one.
-  const additions = avatar.layerModifiers
-    .map(modifier => modifier.symbolAdd)
-    .filter((symbol): symbol is string => !!symbol?.trim());
+  // "ตั๊กแตนพันธ์ุ X" (BT03-032) & "ลาพิเน่ โพลีกอน" (BT09-030): additional Symbols
+  // granted by layer modifiers or printed # Rule Text.
+  const printedSymbolAdds = [
+    ...(avatar.card.mainEffect ?? '').matchAll(/#\s*(?:Avatar|การ์ด)\s*ใบนี้\s*นับ(?:ว่า)?เป็น\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*ด้วย/g)
+  ].map(match => match[1].trim()).filter(Boolean);
+  const additions = [
+    ...printedSymbolAdds,
+    ...avatar.layerModifiers
+      .map(modifier => modifier.symbolAdd)
+      .filter((symbol): symbol is string => !!symbol?.trim())
+  ];
   if (additions.length === 0) return overridden;
-  return [overridden, ...additions].filter(Boolean).join(' ');
+  return [...new Set([overridden, ...additions].filter(Boolean))].join(' ');
 }
 
 /** Effective Cost of a card instance, applying Cost/POWER swap modifiers ("กลับหลังหัน !!!"). */

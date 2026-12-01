@@ -437,6 +437,23 @@ export function recomputeContinuousEffects(state: GameState): GameState {
           });
         }
       }
+      // BT09-031 ลูเซเน่ โพลีกอน: +2 POWER if another "โพลีกอน"/"โพลิกอน" on own Avatar Zone, else +1 if another "จอมเวทย์".
+      if (/ถ้าบน\s*Avatar Zone\s*ฝ่ายเรามี\s*["“]จอมเวทย์["”]\s*ใบอื่น\s*อยู่\s*POWER\s*\+1\s*แต่ถ้าบน\s*Avatar Zone\s*ฝ่ายเรามี\s*["“]โพล[ิี]กอน["”]\s*ใบอื่น\s*POWER\s*\+2\s*แทน/.test(card.card.mainEffect ?? '')) {
+        const otherAllies = (legallyEquippedState.players[card.controllerId]?.avatarZone ?? [])
+          .filter(ally => ally.instanceId !== card.instanceId);
+        const hasOtherPolygon = otherAllies.some(ally => cardMatchesName(ally, 'โพลีกอน') || cardMatchesName(ally, 'โพลิกอน'));
+        const hasOtherMage = otherAllies.some(ally => cardMatchesName(ally, 'จอมเวทย์'));
+        const bonus = hasOtherPolygon ? 2 : hasOtherMage ? 1 : 0;
+        if (bonus > 0) {
+          continuousEffectsList.push({
+            layer: 2,
+            powerMod: bonus,
+            targetCardType: 'Avatar',
+            targetController: 'SOURCE_CONTROLLER',
+            targetSelf: true
+          });
+        }
+      }
     }
 
     const ownDerivedTriggers = parsed?.status === 'PARSED_READY' && !blanked

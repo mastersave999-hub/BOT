@@ -69,7 +69,8 @@ function getReactionTargetRequirement(card: Card): {
     }
     if (effects.some(effect => effect.kind === 'kd04_020_battle_mod_recover' ||
       effect.kind === 'prevent_avatar_destruction' ||
-      effect.kind === 'sd06_014_go_monty') ||
+      effect.kind === 'sd06_014_go_monty' ||
+      effect.kind === 'bt11_060_hijack_react') ||
       effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'ALL_FIELD')) {
       return { requiresAvatarTarget: false, targetScope: 'NONE' };
     }
@@ -122,7 +123,7 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
   }
 
   const specificType: ReactionTriggerType | null =
-    /ประกาศโจมตี|สั่งโจมตี/.test(normalized)
+    /ประกาศโจมตี|สั่งโจมตี|เมื่อ\s*Avatar\s*อีกฝ่ายโจมตี/.test(normalized)
       ? 'ATTACK_DECLARED'
       : /เป็นเป้าโจมตี|เป็นเป้าหมายการโจมตี/.test(normalized)
         ? 'AVATAR_TARGETED'
@@ -227,7 +228,7 @@ export function isReactionEffectExecutable(card: Card): boolean {
   return true;
 }
 
-const CANONICAL_REACT_PRINT_IDS = new Set(['SD05-020', 'CC02-061', 'APFD-002', 'SD06-014', 'PRMO-157']);
+const CANONICAL_REACT_PRINT_IDS = new Set(['SD05-020', 'CC02-061', 'APFD-002', 'SD06-014', 'PRMO-157', 'BT11-060']);
 
 export function isCanonicalReactMagic(card: Card): boolean {
   return card.type === 'Magic' && (

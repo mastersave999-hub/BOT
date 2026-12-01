@@ -82,7 +82,16 @@ export type CardTextEffect =
   | { kind: 'kd02_005_doctor_juti' }
   | { kind: 'kd02_006_attack_mill' }
   | { kind: 'kd02_014_blood_pact' }
-  | { kind: 'kd02_020_hell_gate' };
+  | { kind: 'kd02_020_hell_gate' }
+  | { kind: 'virus_summon_from_dark_dimension' }
+  | { kind: 'bt11_020_blaster_last_words' }
+  | { kind: 'bt11_021_trojan_summon' }
+  | { kind: 'bt11_022_creeper_attack' }
+  | { kind: 'bt11_059_install_drive' }
+  | { kind: 'bt11_060_hijack_react'; target: 'event_subject' }
+  | { kind: 'bt11_069_malware_zone' }
+  | { kind: 'bt09_030_lapine_hell_activate' }
+  | { kind: 'bt09_031_lucene_copy_magic' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -666,14 +675,31 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactKd02003 = /^จุติ\s*:\s*เลือก Avatar "นายนิรยบาล" ในนรกเรา 1 ใบ อัญเชิญลง Avatar Zone ฝ่ายเรา$/.test(source);
   const exactKd02005 = /^จุติ ทิ้งการ์ดจากบนมือ 1 ใบ\s*:\s*ธรณีสูบ 3 ใบ จากนั้น อัญเชิญ Avatar ที่มี \{Symbol นรก\} ค่า Cost ไม่เกิน 4 จากในนรกเรา 1 ใบ ลง Avatar Zone ฝ่ายเรา$/.test(source);
   const exactKd02006 = /^อัตโนมัติ เมื่อ Avatar ใบนี้เป็นเป้าหมายการโจมตีหรือโจมตี\s*:\s*ธรณีสูบ 1 ใบ POWER \+1 จนจบเทิร์น$/.test(source);
-  const exactKd02007 = /^อัตโนมัติ ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ ธรณีสูบ\s*:\s*สามารถอัญเชิญการ์ดใบนี้ลง Avatar Zone จากนรกได้$/.test(source);
+  const exactKd02007 = /^(?:อัตโนมัติ\s+)?ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ ธรณีสูบ(?:\s*\(ส่งการ์ดใบบนสุดจาก Deck ตกนรก\))?\s*:\s*สามารถอัญเชิญการ์ดใบนี้ลง Avatar Zone จากนรกได้$/.test(source);
   const exactKd02008 = /^ต่อเนื่อง เมื่อมีการ ธรณีสูบ จากความสามารถของการ์ดฝ่ายเรา ยกเว้น "นายนิรยบาล อ้วน" ธรณีสูบ เพิ่ม 2 ใบ$/.test(source);
   const exactKd02009 = /^เมื่อการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ ธรณีสูบ\s*:\s*ทั้งสองฝ่าย ธรณีสูบ 2ใบ$/.test(source);
   const exactKd02014 = /^ธรณีสูบ 3 ใบ หลังจากนั้น จั่วการ์ด 1 ใบ ถ้าในนรกของเรามี Avatar \{symbol นรก\} ที่ชื่อไม่ซ้ำกันตั้งแต่ 5 ใบขึ้นไป จั่วการ์ด 2 ใบ แทน ถ้าการ์ดใบนี้ถูก ธรณีสูบ\s*:\s*สามารถ เนรเทศ การ์ดใบนี้ อัญเชิญ "นายนิรยบาล" 1 ใบ จากนรก ลง Avatar Zone ฝ่ายเรา$/.test(source);
   const exactKd02020 = /^เทิร์นละครั้ง สั่งใช้ ทิ้ง Avatar \{Symbol นรก\} 1 ใบจากบนมือ\s*:\s*อัญเชิญ Avatar "นายนิรยบาล" ค่า Cost ไม่เกิน 4 จาก นรกฝ่ายเรา 1 ใบ ลงบน Avatar Zone ฝ่ายเรา$/.test(source);
-  const starterInherent = exactKd02001Scout || exactKd02007 || exactKd02008 || exactKd02009;
+  // ไวรัสสายสืบ deck clauses
+  const exactBt06030Mill = /^อัตโนมัติ เมื่อ Avatar ใบนี้ถูก ธรณีสูบ อัญเชิญ Avatar ใบนี้ ลงบน Avatar Zone ของฝ่ายเรา$/.test(source);
+  const exactBt06030Bottom = /^อัตโนมัติ เมื่อ Avatar ใบนี้ ถูกทำลายจาก Avatar Zone ลงนรก นำ Avatar ใบนี้กลับเข้าใต้สุดของ Deck เราแทนการลงนรก$/.test(source);
+  const exactVirusMilledExile = /^อัตโนมัติ เมื่อ Avatar ใบนี้ถูก ธรณีสูบ โดยการ์ด "ไวรัส"\s*:\s*เนรเทศ การ์ดใบนี้$/.test(source);
+  const exactVirusDarkSummon = /^สั่งใช้ จากมิติมืด ถ้าใน มิติมืด มี Avatar "ไวรัส" ตั้งแต่ 5\s*ใบขึ้นไป ทิ้งการ์ดบนมือ 2 ใบ\s*:\s*อัญเชิญ Avatar ใบนี้ลง Avatar Zone เรา$/.test(source);
+  const exactBt11020 = /^คำสั่งเสีย\s*:\s*ผู้เล่นทุกคน ธรณีสูบ 2 ใบ ถ้าการ์ดที่ถูก ธรณีสูบ ด้วยความสามารถนี้มี Avatar ตั้งแต่ 3 ใบขึ้นไป สามารถอัญเชิญ Avatar "ไวรัส" จาก มิติมืด สูงสุด 2 ใบ ที่ชื่อแตกต่างกันลง Avatar Zone เรา$/.test(source);
+  const exactBt11021 = /^อัตโนมัติ เมื่อการ์ดใบนี้ถูกอัญเชิญ\s*:\s*ผู้เล่นทุกคน ธรณีสูบ 3 ใบ ถ้าในการ์ดที่ถูก ธรณีสูบ ด้วยความสามารถนี้มี Avatar ตั้งแต่ 4 ใบขึ้นไป สามารถเลือก Avatar บน Avatar Zone อีกฝ่าย 1 ใบ POWER - 2 จากนั้นเลือก Avatar "ไวรัส" บน Avatar Zone เรา 1 ใบ POWER\+2 จนจบเทิร์นเรา$/.test(source);
+  const exactBt11022 = /^เทิร์นละครั้ง อัตโนมัติ เมื่อ Avatar ใบนี้โจมตี\s*:\s*ผู้เล่นทุกคน ธรณีสูบ 3 ใบ ถ้าในการ์ดที่ถูก ธรณีสูบ ด้วยความสามารถนี้มี Avatar ตั้งแต่ 4 ใบขึ้นไป สามารถทำให้ Avatar 1 ใบ ของฝ่ายตรงข้าม เสียความสามารถทั้งหมดและปรับพลังตั้งต้นเป็น 0 จนจบเทิร์น$/.test(source);
+  const exactBt11059 = /^เนรเทศ Avatar "ไวรัส" ที่ไม่ใช่ \{only\} ในนรกเรา 2 ใบ จากนั้น ถ้าใน มิติมืด มี Avatar "ไวรัส" ตั้งแต่ 5 ใบขึ้นไป สามารถอัญเชิญ Avatar "ไวรัส" จาก มิติมืด 1 ใบลง Avatar Zone เรา$/.test(source);
+  const exactBt11060 = /^เมื่อ Avatar อีกฝ่ายโจมตี เนรเทศ Avatar "ไวรัส" ที่ไม่ใช่ \{only\} ในนรกเรา 1 ใบ\s*:\s*ปรับ POWER ตั้งต้นของ Avatar ที่โจมตีให้กลายเป็น 0 จนจบการต่อสู้$/.test(source);
+  const exactBt11069 = /^เทิร์นละครั้ง สั่+งใช้\s+เนรเทศ Avatar "ไวรัส" ที่ไม่ใช่ \{only\} ในนรกเรา 1 ใบ\s*:\s*อีกฝ่าย ธรณีสูบ 1 ใบ$/.test(source);
+  const exactBt09030 = /^สั่งใช้ จากในนรก เมื่อมีการทิ้งการ์ดจากมือด้วยความสามารถการ์ดของฝ่ายเรา เนรเทศ Avatar ใบนี้ และ ธรณีสูบ 3 ใบ\s*:\s*จั่วการ์ด 1 ใบ ถ้าการ์ดที่ถูก ธรณีสูบ ด้วยความสามารถนี้มี "โพลิกอน" นํ้าการ์ด ที่มี "โพลิกอน" 1 ใบ จากที่ ธรณีสูบ ขึ้นมือ ถ้าการ์ดใบนั้นคือ ลูเซเน่ โพลิกอน สามารถ อัญเชิญ Avatar ใบนั้น ลง Avatar Zone แทนได้$/.test(source);
+  const exactBt09031Act = /^เทิรน์ละครั้ง สั่งใช้ ทิ้งการ์ดบนมือ 1 ใบ\s*:\s*เนรเทศ \{Magic\} ในนรก 1 ใบ ที่ไม่ใช่ \{only\} จากนั้นใช้ ความสามารถของการ์ดใบนั้น ความสามารถนี้ถือเป็นการใช้ \{Magic\}$/.test(source);
+  const exactBt09031Cont = /^ต่อเนื่อง ถ้าบน Avatar Zone ฝ่ายเรามี "จอมเวทย์" ใบอื่น อยู่ POWER \+1 แต่ถ้าบน Avatar Zone ฝ่ายเรามี "โพลิกอน" ใบอื่น POWER \+2 แทน$/.test(source);
+  const starterInherent = exactKd02001Scout || exactKd02007 || exactKd02008 || exactKd02009 ||
+    exactBt06030Mill || exactBt06030Bottom || exactVirusMilledExile || exactBt09031Cont;
   const starterEffectHandled = exactBt02012 || exactBt07028 || exactKd02001Hand || exactKd02001Wipe ||
-    exactKd02002 || exactKd02003 || exactKd02005 || exactKd02006 || exactKd02014 || exactKd02020;
+    exactKd02002 || exactKd02003 || exactKd02005 || exactKd02006 || exactKd02014 || exactKd02020 ||
+    exactVirusDarkSummon || exactBt11020 || exactBt11021 || exactBt11022 || exactBt11059 ||
+    exactBt11060 || exactBt11069 || exactBt09030 || exactBt09031Act;
   const natInherent = exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
@@ -711,23 +737,24 @@ function parseClause(source: string): ParsedCardTextClause {
   const timing: CardTextTiming = exactEndPhaseBuff ? {}
     : (exactBt04001 || exactBt06014Capture) ? { mode: 'AUTOMATIC' }
     : (exactBt05065NoReact || exactBt05065Wake || exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || natInherent || exactBt11057) ? {}
-    : (exactBt06014LastWords || exactBt09018) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
-    : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header || exactKd02003 || exactKd02005) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
+    : (exactBt06014LastWords || exactBt09018 || exactBt11020) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
+    : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header || exactKd02003 || exactKd02005 || exactBt11021) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
     : exactBt02012 ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true }
     : exactBt01040 ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
-    : exactSd06014 ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
+    : (exactSd06014 || exactBt11060) ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
     : (exactBt08010BattlePurple || exactBt11019BattlePurple) ? { mode: 'AUTOMATIC', event: 'COMBAT_STARTED', eventSubject: 'SOURCE' }
     : exactBt11018 ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
+    : exactBt11022 ? { frequency: 'ONCE_PER_TURN', mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
     : exactKd02006 ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE_OR_TARGET' }
     : (exactBt08010Cont || exactBt11003Cont || exactBt11033Name) ? { mode: 'CONTINUOUS' }
     : exactBt11003Negate ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', event: 'ABILITY_USED', actorRelation: 'OPPONENT' }
     : exactBt11024 ? { mode: 'ACTIVATED', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
-    : (exactBt11019HellEquip || exactKd02001Hand) ? { mode: 'ACTIVATED' }
+    : (exactBt11019HellEquip || exactKd02001Hand || exactVirusDarkSummon || exactBt09030) ? { mode: 'ACTIVATED' }
     : exactBt09062 ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
     : (exactBt09061 || exactKd03017 || exactKd04020) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
-    : exactKd02014 ? {}
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactKd02014 || exactBt11059) ? {}
     : (exactKd02022 || exactKd02023) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
   if (exactBt06066) {
@@ -780,7 +807,7 @@ function parseClause(source: string): ParsedCardTextClause {
     !supportedConstructContinuousCondition) {
     unresolved.push('continuous board condition is not represented by the supported continuous AST');
   }
-  if (/ผู้เล่นทุกคน|ผู้เล่นแต่ละคน/.test(effectText) && !exactKd02001Wipe) unresolved.push('multi-player target resolution is not represented by the supported plan');
+  if (/ผู้เล่นทุกคน|ผู้เล่นแต่ละคน/.test(effectText) && !exactKd02001Wipe && !exactBt11020 && !exactBt11021 && !exactBt11022) unresolved.push('multi-player target resolution is not represented by the supported plan');
   if (conditionalPrefix && conditions.length === 0 && !exactKd01015Exec && !natEffectHandled && !natInherent && !exactBt08010Cont && !exactBt11003Cont && !exactBt11033Name) unresolved.push('condition expression is not fully represented by the supported condition AST');
   const standaloneKeywordDefinition = keywords.some(keyword => ['สามัคคี', 'โล่มนุษย์', 'เตะไข่', 'ลูกฮึด', 'แทงหลัง', 'คู่หู'].includes(keyword)) &&
     !split.costText && !split.separator && /^\s*(?:สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง|คู่หู)(?:\s*\([^)]*\)|\s*[-–:]\s*[^\n]+)?\s*$/.test(effectText);
@@ -854,6 +881,15 @@ function parseClause(source: string): ParsedCardTextClause {
   if (exactKd02006) effects.push({ kind: 'kd02_006_attack_mill' });
   if (exactKd02014) effects.push({ kind: 'kd02_014_blood_pact' });
   if (exactKd02020) effects.push({ kind: 'kd02_020_hell_gate' });
+  if (exactVirusDarkSummon) effects.push({ kind: 'virus_summon_from_dark_dimension' });
+  if (exactBt11020) effects.push({ kind: 'bt11_020_blaster_last_words' });
+  if (exactBt11021) effects.push({ kind: 'bt11_021_trojan_summon' });
+  if (exactBt11022) effects.push({ kind: 'bt11_022_creeper_attack' });
+  if (exactBt11059) effects.push({ kind: 'bt11_059_install_drive' });
+  if (exactBt11060) effects.push({ kind: 'bt11_060_hijack_react', target: 'event_subject' });
+  if (exactBt11069) effects.push({ kind: 'bt11_069_malware_zone' });
+  if (exactBt09030) effects.push({ kind: 'bt09_030_lapine_hell_activate' });
+  if (exactBt09031Act) effects.push({ kind: 'bt09_031_lucene_copy_magic' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -1371,6 +1407,79 @@ export function toEffectDefinitions(
         ...(targetInstanceIds[targetIndex] ? { hellSummonId: targetInstanceIds[targetIndex++] } : {})
       };
     }
+    if (effect.kind === 'virus_summon_from_dark_dimension') {
+      return {
+        kind: 'virus_summon_from_dark_dimension',
+        playerId: actorId,
+        sourceCardId: sourceInstanceId ?? '',
+        discardInstanceIds: costInstanceIds.slice(0, 2)
+      };
+    }
+    if (effect.kind === 'bt11_020_blaster_last_words') {
+      return {
+        kind: 'bt11_020_blaster_last_words',
+        playerId: actorId,
+        sourceCardId: sourceInstanceId ?? '',
+        ...(targetInstanceIds.length > targetIndex ? { darkSummonIds: targetInstanceIds.slice(targetIndex) } : {})
+      };
+    }
+    if (effect.kind === 'bt11_021_trojan_summon') {
+      return {
+        kind: 'bt11_021_trojan_summon',
+        playerId: actorId,
+        sourceCardId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { debuffTargetId: targetInstanceIds[targetIndex++] } : {}),
+        ...(targetInstanceIds[targetIndex] ? { buffTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt11_022_creeper_attack') {
+      return {
+        kind: 'bt11_022_creeper_attack',
+        playerId: actorId,
+        sourceCardId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { targetAvatarId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt11_059_install_drive') {
+      return {
+        kind: 'bt11_059_install_drive',
+        playerId: actorId,
+        ...(costInstanceIds.length ? { banishIds: costInstanceIds.slice(0, 2) } : {}),
+        ...(targetInstanceIds[targetIndex] ? { darkSummonId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt11_060_hijack_react') {
+      return {
+        kind: 'bt11_060_hijack_react',
+        playerId: actorId,
+        targetId: targetInstanceIds[targetIndex++] ?? '',
+        ...(costInstanceIds[0] ? { banishId: costInstanceIds[0] } : {})
+      };
+    }
+    if (effect.kind === 'bt11_069_malware_zone') {
+      return {
+        kind: 'bt11_069_malware_zone',
+        playerId: actorId,
+        ...(costInstanceIds[0] ? { banishId: costInstanceIds[0] } : {})
+      };
+    }
+    if (effect.kind === 'bt09_030_lapine_hell_activate') {
+      return {
+        kind: 'bt09_030_lapine_hell_activate',
+        playerId: actorId,
+        sourceCardId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { preferSummonLucene: targetInstanceIds[targetIndex++] === 'SUMMON' } : {})
+      };
+    }
+    if (effect.kind === 'bt09_031_lucene_copy_magic') {
+      return {
+        kind: 'bt09_031_lucene_copy_magic',
+        playerId: actorId,
+        discardInstanceId: costInstanceIds[0] ?? '',
+        banishMagicId: targetInstanceIds[targetIndex++] ?? '',
+        ...(targetInstanceIds[targetIndex] ? { copiedTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
     if (effect.kind === 'search_deck_to_hand') {
       const instanceIds = targetInstanceIds.slice(targetIndex, targetIndex + effect.count);
       targetIndex += effect.count;
@@ -1466,13 +1575,21 @@ export function toEffectPlan(
     effect.kind === 'kd02_006_attack_mill' ||
     effect.kind === 'kd02_014_blood_pact' ||
     effect.kind === 'kd02_020_hell_gate' ||
-    ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty') && targetInstanceIds.length === 0);
+    effect.kind === 'virus_summon_from_dark_dimension' ||
+    effect.kind === 'bt11_020_blaster_last_words' ||
+    effect.kind === 'bt11_021_trojan_summon' ||
+    effect.kind === 'bt11_022_creeper_attack' ||
+    effect.kind === 'bt11_059_install_drive' ||
+    effect.kind === 'bt11_069_malware_zone' ||
+    effect.kind === 'bt09_030_lapine_hell_activate' ||
+    effect.kind === 'bt09_031_lucene_copy_magic' ||
+    ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
       sourceBound(effect) ? 0 :
       effect.kind === 'destroy_avatar' && effect.target === 'event_subject' && targetInstanceIds.length === 0 ? 0 :
       effect.kind === 'bounce_from_magic_zone' && targetInstanceIds.length === 0 ? 0 :
-      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt11_057_shining_world' || effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
+      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt11_057_shining_world' || effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
   const supportsPendingHellChoice = clause.effects.length === 1 &&
     (clause.effects[0].kind === 'recover_from_hell' || clause.effects[0].kind === 'summon_from_hell' || clause.effects[0].kind === 'hospital_recover_from_hell') &&
     targetInstanceIds.length === 0;
@@ -1486,7 +1603,11 @@ export function toEffectPlan(
     effect.kind === 'cc02_011_tutankhamun_juti' || effect.kind === 'bt09_026_black_cat_ability' ||
     effect.kind === 'bt11_003_negate_opponent_ability' ||
     effect.kind === 'bt02_012_jack_juti' || effect.kind === 'kd02_002_lilith_recover' ||
-    effect.kind === 'kd02_005_doctor_juti' || effect.kind === 'kd02_020_hell_gate'
+    effect.kind === 'kd02_005_doctor_juti' || effect.kind === 'kd02_020_hell_gate' ||
+    effect.kind === 'bt11_020_blaster_last_words' || effect.kind === 'bt11_021_trojan_summon' ||
+    effect.kind === 'bt11_022_creeper_attack' || effect.kind === 'bt11_059_install_drive' ||
+    effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt09_030_lapine_hell_activate' ||
+    effect.kind === 'bt09_031_lucene_copy_magic'
   );
   if ((!supportsPendingHellChoice && !allowFlexibleTargets && targetInstanceIds.length !== requiredBindings) || new Set(targetInstanceIds).size !== targetInstanceIds.length) return null;
   if (requiredBindings > 0 && !supportsPendingHellChoice) {
@@ -1629,6 +1750,7 @@ export function activateRegisteredCardTextAbility(
   let source = fieldCards.find(card => card.instanceId === sourceInstanceId);
   let fromHand = false;
   let fromHell = false;
+  let fromDarkDimension = false;
   if (!source) {
     source = handCards.find(card => card.instanceId === sourceInstanceId);
     fromHand = !!source;
@@ -1637,6 +1759,11 @@ export function activateRegisteredCardTextAbility(
     const hellCards = state.playerOrder.flatMap(playerId => state.players[playerId]?.hell ?? []);
     source = hellCards.find(card => card.instanceId === sourceInstanceId);
     fromHell = !!source;
+  }
+  if (!source) {
+    const darkCards = state.playerOrder.flatMap(playerId => state.players[playerId]?.darkDimension ?? []);
+    source = darkCards.find(card => card.instanceId === sourceInstanceId);
+    fromDarkDimension = !!source;
   }
   if (!source) return { ok: false, state, logs: [], reason: 'Activated ability source card was not found' };
   const isLandMagic = state.landMagicZone?.instanceId === source.instanceId;
@@ -1653,12 +1780,15 @@ export function activateRegisteredCardTextAbility(
   const clause = parsedAbilities[abilityIndex];
   if (!clause) return { ok: false, state, logs: [], reason: 'Activated ability is not registered on source card' };
   const isHandActivation = /^\s*สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
-  const isHellActivation = /^\s*สั่งใช้\s+จากนรก/.test(clause.source);
+  const isHellActivation = /^\s*สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source);
+  const isDarkDimensionActivation = /^\s*สั่งใช้\s+จากมิติมืด/.test(clause.source);
   if (fromHand && !isHandActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };
   if (!fromHand && isHandActivation) return { ok: false, state, logs: [], reason: 'Hand-activated ability can only be used from hand' };
   if (fromHell && !isHellActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };
   if (!fromHell && isHellActivation) return { ok: false, state, logs: [], reason: 'Hell-activated ability can only be used from Hell' };
-  if (!fromHand && !fromHell && source.card.type === 'Avatar' && source.abilitiesBlankedUntilTurnNumber !== undefined && source.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+  if (fromDarkDimension && !isDarkDimensionActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };
+  if (!fromDarkDimension && isDarkDimensionActivation) return { ok: false, state, logs: [], reason: 'Dark Dimension ability can only be used from Dark Dimension' };
+  if (!fromHand && !fromHell && !fromDarkDimension && source.card.type === 'Avatar' && source.abilitiesBlankedUntilTurnNumber !== undefined && source.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
     return { ok: false, state, logs: [], reason: 'Avatar has lost all abilities until end of turn' };
   }
   if (!isLandMagic && isHospitalRestrictedThisTurn(state, actorId, source.card.name)) {
@@ -1847,6 +1977,7 @@ export function parseCardText(card: Card): CardTextAdapterResult {
     /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(text) ||
     /Avatar ใบนี้ไม่สามารถ อัญเชิญ ได้ นอกจาก ความสามารถ ของ Avatar ใบนี้/.test(text) ||
     /การ์ดใบนี้ไม่สามารถลงสนามจากบนมือได้/.test(text) ||
+    /(?:Avatar|การ์ด)\s*ใบนี้\s*นับ(?:ว่า)?เป็น\s*\{\s*[Ss]ymbol\s+[^}]+\}\s*ด้วย/.test(text) ||
     /สามารถมีการ์ดชื่อนี้ใน Construct Zone ได้สูงสุด 3 ใบ/.test(text)).length;
   if (ruleTexts.length - recognizedRuleTexts > executableNameRuleCount) reasons.push('inherent # Rule Text is retained as rule metadata but has no complete executable specification');
   if (taggedMagic.length > 1 || overrideMagic.length > 1) reasons.push('multiple or conflicting Magic type declarations');

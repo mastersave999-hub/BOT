@@ -26,7 +26,7 @@ export interface LegalAvatarAction {
   label: string;
 }
 
-export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell';
+export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell' | 'darkDimension';
 
 export interface ActivatedAbilityCostSpec {
   kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'exile_attached' | 'banish_from_hell';
@@ -460,7 +460,9 @@ export function deriveLegalActivatedAbilities(
             ? player.hand.find(c => c.instanceId === sourceCardInput.instanceId)
             : sourceZone === 'hell'
               ? player.hell.find(c => c.instanceId === sourceCardInput.instanceId)
-              : undefined;
+              : sourceZone === 'darkDimension'
+                ? player.darkDimension.find(c => c.instanceId === sourceCardInput.instanceId)
+                : undefined;
   const sourceCard = liveCard ?? sourceCardInput;
   if (!isLandMagic && sourceCard.controllerId !== playerId) return [];
 
@@ -477,18 +479,21 @@ export function deriveLegalActivatedAbilities(
   for (let abilityIndex = 0; abilityIndex < activatedClauses.length; abilityIndex += 1) {
     const clause = activatedClauses[abilityIndex];
     const isHandActivation = /^\s*สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
-    const isHellActivation = /^\s*สั่งใช้\s+จากนรก/.test(clause.source);
+    const isHellActivation = /^\s*สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source);
+    const isDarkDimensionActivation = /^\s*สั่งใช้\s+จากมิติมืด/.test(clause.source);
     const isMagicZoneActivation = /^\s*สั่งใช้\s+จาก\s*Magic Zone/.test(clause.source);
     if (sourceZone === 'hand' && !isHandActivation) continue;
     if (sourceZone !== 'hand' && isHandActivation) continue;
     if (sourceZone === 'hell' && !isHellActivation) continue;
     if (sourceZone !== 'hell' && isHellActivation) continue;
+    if (sourceZone === 'darkDimension' && !isDarkDimensionActivation) continue;
+    if (sourceZone !== 'darkDimension' && isDarkDimensionActivation) continue;
     if (isMagicZoneActivation && sourceZone !== 'magicZone') continue;
 
     const isOncePerTurn = clause.timing.frequency === 'ONCE_PER_TURN';
     const usageKey = `${state.turnNumber}:${playerId}:${sourceCard.instanceId}:card-text:${abilityIndex}`;
     const usedThisTurn = isOncePerTurn && Boolean(state.triggerUsage?.includes(usageKey));
-    const label = isOncePerTurn ? 'เทิร์นละครั้ง สั่งใช้' : isHandActivation ? 'สั่งใช้จากมือ' : isHellActivation ? 'สั่งใช้จากนรก' : isMagicZoneActivation ? 'สั่งใช้จาก Magic Zone' : 'สั่งใช้';
+    const label = isOncePerTurn ? 'เทิร์นละครั้ง สั่งใช้' : isHandActivation ? 'สั่งใช้จากมือ' : isHellActivation ? 'สั่งใช้จากนรก' : isDarkDimensionActivation ? 'สั่งใช้จากมิติมืด' : isMagicZoneActivation ? 'สั่งใช้จาก Magic Zone' : 'สั่งใช้';
 
     const buildBlocked = (blockedReason: string): LegalActivatedAbility => ({
       abilityIndex,
@@ -763,6 +768,137 @@ export function deriveLegalActivatedAbilities(
           promptTh: 'เลือก Avatar {Symbol นรก} 1 ใบจากบนมือเพื่อทิ้ง'
         },
         targetSpec: { kind: 'hell_choice_pending', minCount: 0, maxCount: 0, candidateIds: [], promptTh: '' }
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'virus_summon_from_dark_dimension') {
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const virusInDark = player.darkDimension.filter(
+        c => c.card.type === 'Avatar' &&
+          matchesCardName(c.nameOverride ?? c.card.name, { kind: 'quoted-word', value: 'ไวรัส', matching: 'DELIMITED_WORD_SEQUENCE' }, parseCardNameRules(c.card))
+      ).length;
+      if (virusInDark < 5) {
+        results.push(buildBlocked(`ต้องมี Avatar "ไวรัส" ในมิติมืดอย่างน้อย 5 ใบ (มี ${virusInDark})`));
+        continue;
+      }
+      if (player.hand.length < 2) {
+        results.push(buildBlocked('ต้องมีการ์ดบนมืออย่างน้อย 2 ใบเพื่อทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 2,
+          maxCount: 2,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดบนมือ 2 ใบเพื่อทิ้ง'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt11_069_malware_zone') {
+      const virusHell = player.hell.filter(
+        c => c.card.type === 'Avatar' && !c.card.isOnlyOne &&
+          matchesCardName(c.nameOverride ?? c.card.name, { kind: 'quoted-word', value: 'ไวรัส', matching: 'DELIMITED_WORD_SEQUENCE' }, parseCardNameRules(c.card))
+      );
+      if (virusHell.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar "ไวรัส" (ไม่ใช่ Only #1) ในนรกให้เนรเทศ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'banish_from_hell',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: virusHell.map(c => c.instanceId),
+          promptTh: 'เลือก Avatar "ไวรัส" ในนรก 1 ใบเพื่อเนรเทศ'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt09_030_lapine_hell_activate') {
+      if (player.deck.length < 3) {
+        results.push(buildBlocked('Deck มีการ์ดไม่พอสำหรับ ธรณีสูบ 3 ใบ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt09_031_lucene_copy_magic') {
+      if (player.usedMagicTypesThisTurn.has('Normal')) {
+        results.push(buildBlocked('Normal Magic ใช้โควต้าไปแล้วในเทิร์นนี้'));
+        continue;
+      }
+      if (player.hand.length === 0) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือให้ทิ้ง'));
+        continue;
+      }
+      const normalMagics = player.hell.filter(
+        c => c.card.type === 'Magic' && c.card.subtype === 'Normal' && !c.card.isOnlyOne
+      );
+      if (normalMagics.length === 0) {
+        results.push(buildBlocked('ไม่มี Normal Magic (ไม่ใช่ Only #1) ในนรกให้เนรเทศ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดบนมือ 1 ใบเพื่อทิ้ง'
+        },
+        targetSpec: {
+          kind: 'hell_choice_pending',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: normalMagics.map(c => c.instanceId),
+          promptTh: 'เลือก Normal Magic ในนรก 1 ใบเพื่อเนรเทศและใช้ความสามารถ'
+        }
       });
       continue;
     }

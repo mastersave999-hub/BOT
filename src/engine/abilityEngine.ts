@@ -1,6 +1,6 @@
 import { GameState, CardInstance, PlayerState, Card } from './types';
 import { getRegisteredLandMagicHook, isHospitalRestrictedThisTurn } from './gameRules';
-import { resolveEffectPlan, type EffectDefinition } from './effectResolver';
+import { registerMagicAbilityExecutor, resolveEffectPlan, type EffectDefinition } from './effectResolver';
 import { recomputeContinuousEffects, expirePreventionShieldsAt, isCardAbilitiesBlanked } from './continuousEffects';
 import { calculateEffectiveSymbol } from './layers';
 import { dispatchTriggersForEvent } from './triggerEngine';
@@ -454,7 +454,7 @@ export function executeCardAbility(
   // summon), which could apply effects before their legal timing.
   const triggerIsValid = (() => {
     switch (triggerType) {
-      case 'SUMMON_JUTI': return sourceCard.card.type === 'Avatar' && parsed.hasJuti;
+      case 'SUMMON_JUTI': return sourceCard.card.type === 'Avatar' && (parsed.hasJuti || /เมื่อ(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*ถูกอัญเชิญ/.test(sourceCard.card.mainEffect ?? ''));
       case 'MAGIC_CAST': return sourceCard.card.type === 'Magic' &&
         (sourceCard.card.subtype === 'Normal' || sourceCard.card.subtype === 'React');
       case 'LAND_MAGIC': return sourceCard.card.type === 'Magic' && sourceCard.card.subtype === 'Land';
@@ -795,7 +795,15 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'kd02_002_lilith_recover' ||
         effect.kind === 'kd02_005_doctor_juti' ||
         effect.kind === 'kd02_006_attack_mill' ||
-        effect.kind === 'kd02_014_blood_pact'))) ||
+        effect.kind === 'kd02_014_blood_pact' ||
+        effect.kind === 'bt11_020_blaster_last_words' ||
+        effect.kind === 'bt11_021_trojan_summon' ||
+        effect.kind === 'bt11_022_creeper_attack' ||
+        effect.kind === 'bt11_059_install_drive' ||
+        effect.kind === 'bt11_060_hijack_react' ||
+        effect.kind === 'bt11_069_malware_zone' ||
+        effect.kind === 'bt09_030_lapine_hell_activate' ||
+        effect.kind === 'bt09_031_lucene_copy_magic'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
       !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&
@@ -865,3 +873,7 @@ export function getRuntimeExecutionBlockers(card: Card): string[] {
   // player is never cheated out of a printed effect.
   return ['printed effect has no verified runtime execution path'];
 }
+
+registerMagicAbilityExecutor((state, actorId, sourceCard, targetAvatarId) =>
+  executeCardAbility(state, actorId, sourceCard, 'MAGIC_CAST', targetAvatarId)
+);

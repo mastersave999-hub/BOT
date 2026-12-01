@@ -708,23 +708,32 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     });
     landMagicZone = null;
   }
-  if (request.destination === 'landMagicZone') {
+  const bt06030BottomReplace =
+    sourceZone === 'avatarZone' &&
+    request.destination === 'hell' &&
+    (exitCause === 'EFFECT' || exitCause === 'COMBAT') &&
+    !isCardAbilitiesBlanked(card, state.turnNumber) &&
+    /เมื่อ\s*Avatar\s*ใบนี้\s*ถูกทำลายจาก\s*Avatar Zone\s*ลงนรก\s*นำ\s*Avatar\s*ใบนี้กลับเข้าใต้สุดของ\s*Deck\s*เราแทนการลงนรก/.test(card.card.mainEffect ?? '');
+  const effectiveDestination = bt06030BottomReplace ? 'deck' : request.destination;
+  const effectiveDeckPosition = bt06030BottomReplace ? 'bottom' : request.deckPosition;
+  if (effectiveDestination === 'landMagicZone') {
     landMagicZone = destinationCard;
-  } else if (request.destination !== 'removedFromGame') {
+  } else if (effectiveDestination !== 'removedFromGame') {
     const destinationPlayer = players[destinationPlayerId];
-    const currentZone = destinationPlayer[request.destination];
-    if (request.destination === 'constructZone') {
+    const currentZone = destinationPlayer[effectiveDestination];
+    if (effectiveDestination === 'constructZone') {
       const err = validateConstructZone({ constructZone: [...currentZone, destinationCard] });
       if (err) return { ok: false, state, reason: err };
     }
-    if (request.destination === 'avatarZone') {
+    if (effectiveDestination === 'avatarZone') {
       const err = validateAvatarZone({ avatarZone: [...currentZone, destinationCard] });
       if (err) return { ok: false, state, reason: err };
     }
-    const destinationCards = request.destination === 'deck' && request.deckPosition === 'top'
-      ? [destinationCard, ...currentZone]
-      : [...currentZone, destinationCard];
-    players[destinationPlayerId] = { ...destinationPlayer, [request.destination]: destinationCards };
+    const cardToPlace = effectiveDestination === 'deck' ? { ...destinationCard, isFaceUp: false } : destinationCard;
+    const destinationCards = effectiveDestination === 'deck' && effectiveDeckPosition === 'top'
+      ? [cardToPlace, ...currentZone]
+      : [...currentZone, cardToPlace];
+    players[destinationPlayerId] = { ...destinationPlayer, [effectiveDestination]: destinationCards };
   }
   for (const attached of detachedAttachments) {
     const owner = players[getOriginalOwnerId(attached)];
