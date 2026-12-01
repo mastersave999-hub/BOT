@@ -29,7 +29,7 @@ export interface LegalAvatarAction {
 export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell';
 
 export interface ActivatedAbilityCostSpec {
-  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'exile_attached';
+  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'exile_attached' | 'banish_from_hell';
   minCount: number;
   maxCount: number;
   candidateIds: string[];
@@ -514,7 +514,7 @@ export function deriveLegalActivatedAbilities(
     }
     const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
     const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
-    const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้/.test(clause.source);
+    const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้|หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตี/.test(clause.source);
     const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
 
     if (explicitlyAnyTurn || explicitlyLifeAttacked ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
@@ -584,6 +584,189 @@ export function deriveLegalActivatedAbilities(
 
     // Specialized composite activated abilities
     const primaryEffect = clause.effects[0];
+    if (primaryEffect.kind === 'bt07_028_wake_self') {
+      if (state.battleContext) {
+        results.push(buildBlocked('ต้องใช้หลังจากจบการต่อสู้'));
+        continue;
+      }
+      const events = state.gameEvents ?? [];
+      let lastTurnStartIdx = -1;
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (events[i].event.type === 'TURN_STARTED') {
+          lastTurnStartIdx = i;
+          break;
+        }
+      }
+      const attackedThisTurn = events.slice(lastTurnStartIdx + 1).some(
+        ({ event: ev }) => ev.type === 'BATTLE_ENDED' && ev.attackerId === sourceCard.instanceId
+      );
+      if (!attackedThisTurn) {
+        results.push(buildBlocked('ใช้ได้หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตีในเทิร์นนี้'));
+        continue;
+      }
+      const sacrificeCandidates = player.avatarZone.filter(a => a.instanceId !== sourceCard.instanceId);
+      if (sacrificeCandidates.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar ใบอื่นบน Avatar Zone ให้เซ่นไหว้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'sacrifice_avatar',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: sacrificeCandidates.map(c => c.instanceId),
+          promptTh: 'เลือก Avatar ใบอื่น 1 ใบเพื่อเซ่นไหว้'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'kd02_001_hand_summon') {
+      const summonErr = validateAvatarSummonRules(state, playerId, sourceCard, { fromZone: 'hand', viaSourceCardId: sourceCard.instanceId });
+      if (summonErr) {
+        results.push(buildBlocked(summonErr));
+        continue;
+      }
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const distinctHellNames = new Set(
+        player.hell.filter(c => c.card.type === 'Avatar' && c.card.symbol?.includes('นรก')).map(c => c.nameOverride ?? c.card.name)
+      ).size;
+      if (distinctHellNames < 7) {
+        results.push(buildBlocked(`ต้องมี Avatar {symbol นรก} ชื่อไม่ซ้ำกันอย่างน้อย 7 ชื่อในนรก (มี ${distinctHellNames})`));
+        continue;
+      }
+      const discardCandidates = player.hand.filter(c => c.instanceId !== sourceCard.instanceId);
+      if (discardCandidates.length < 2) {
+        results.push(buildBlocked('ต้องมีการ์ดบนมือใบอื่นอย่างน้อย 2 ใบเพื่อทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 2,
+          maxCount: 2,
+          candidateIds: discardCandidates.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดบนมือ 2 ใบเพื่อทิ้ง'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'kd02_001_board_wipe') {
+      if (player.deck.length < 5) {
+        results.push(buildBlocked('Deck มีการ์ดไม่พอสำหรับ ธรณีสูบ 5 ใบ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'kd02_002_lilith_recover') {
+      const distinctHellNames = new Set(
+        player.hell.filter(c => c.card.type === 'Avatar' && c.card.symbol?.includes('นรก')).map(c => c.nameOverride ?? c.card.name)
+      ).size;
+      if (distinctHellNames < 4) {
+        results.push(buildBlocked(`ต้องมี Avatar {symbol นรก} ชื่อไม่ซ้ำกันอย่างน้อย 4 ชื่อในนรก (มี ${distinctHellNames})`));
+        continue;
+      }
+      if (player.hell.length < 2) {
+        results.push(buildBlocked('การ์ดในนรกไม่พอสำหรับเนรเทศ 2 ใบ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'banish_from_hell',
+          minCount: 2,
+          maxCount: 2,
+          candidateIds: player.hell.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดในนรก 2 ใบเพื่อเนรเทศ'
+        },
+        targetSpec: { kind: 'hell_choice_pending', minCount: 0, maxCount: 0, candidateIds: [], promptTh: '' }
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'kd02_020_hell_gate') {
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const discardCandidates = player.hand.filter(c => c.card.type === 'Avatar' && Boolean(c.card.symbol?.includes('นรก')));
+      if (discardCandidates.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar {Symbol นรก} บนมือให้ทิ้ง'));
+        continue;
+      }
+      const hellTargets = player.hell.filter(
+        c => c.card.type === 'Avatar' &&
+          matchesCardName(c.nameOverride ?? c.card.name, { kind: 'quoted-word', value: 'นายนิรยบาล', matching: 'DELIMITED_WORD_SEQUENCE' }, parseCardNameRules(c.card)) &&
+          (c.card.cost ?? 0) <= 4 &&
+          validateAvatarSummonRules(state, playerId, c, { fromZone: 'hell' }) === null
+      );
+      if (hellTargets.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar "นายนิรยบาล" Cost ไม่เกิน 4 ในนรกที่อัญเชิญได้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: discardCandidates.map(c => c.instanceId),
+          promptTh: 'เลือก Avatar {Symbol นรก} 1 ใบจากบนมือเพื่อทิ้ง'
+        },
+        targetSpec: { kind: 'hell_choice_pending', minCount: 0, maxCount: 0, candidateIds: [], promptTh: '' }
+      });
+      continue;
+    }
+
     if (primaryEffect.kind === 'bt09_020_hand_summon') {
       const summonRuleErr = validateAvatarSummonRules(state, playerId, sourceCard);
       if (summonRuleErr) {

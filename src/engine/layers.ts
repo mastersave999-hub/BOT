@@ -39,11 +39,16 @@ export function calculateEffectiveColor(avatar: CardInstance): string {
   return modifiers.reduce((color, modifier) => modifier.colorMod ?? color, avatar.card.color ?? 'ไร้สี');
 }
 
-/** All effective names of a card instance (primary nameOverride/printed name + continuous additionalNames). */
+/** All effective names of a card instance (primary nameOverride/printed name + printed # aliases + continuous additionalNames). */
 export function getEffectiveNames(card: CardInstance): string[] {
   const primary = card.nameOverride ?? card.card.name;
   const extras = card.additionalNames ?? [];
-  return [...new Set([primary, ...extras].filter(Boolean))];
+  const mainEffect = card.card.mainEffect ?? '';
+  const printedAliases = [
+    ...mainEffect.matchAll(/#\s*(?:การ์ด|Avatar)\s*ใบนี้\s*นับ(?:ว่า)?เป็น(?:ชื่อ)?\s*["“]([^"”]+)["”]/g),
+    ...mainEffect.matchAll(/#\s*การ์ดใบนี้นับเป็นชื่อ\s*([^\n<>,:：]+?)(?=\s+ซึ่ง|\s+และการ์ด|\s*$|[.。])/g)
+  ].map(match => match[1].trim().replace(/[.。]+$/, '').trim()).filter(Boolean);
+  return [...new Set([primary, ...extras, ...printedAliases].filter(Boolean))];
 }
 
 /** Returns true when any effective name of the card matches the query (exact or substring). */

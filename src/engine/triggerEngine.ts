@@ -14,10 +14,11 @@ export interface TriggerAbility {
   /** Optional predicates keep trigger matching typed; card text is never parsed here. */
   sourceInstanceId?: string;
   actorRelation?: 'SELF' | 'OPPONENT';
-  eventSubject?: 'SOURCE';
+  eventSubject?: 'SOURCE' | 'SOURCE_OR_TARGET';
   /** Effects with an empty targetId bind to the event's subject (e.g. the attacking Avatar). */
   targetFromEvent?: 'EVENT_SUBJECT';
   requiresExactGemPaid?: boolean;
+  requiresPaidCost?: boolean;
   phase?: import('./types').Phase;
   conditions?: EffectCondition[];
   effects: EffectDefinition[];
@@ -102,8 +103,18 @@ export function collectTriggers(state: GameState, event: GameEvent): TriggerMatc
       .filter(ability => ability.eventType === event.type && (!ability.sourceInstanceId || ability.sourceInstanceId === source.instanceId))
       .filter(ability => !ability.actorRelation || (actorId !== undefined && (ability.actorRelation === 'SELF'
         ? actorId === source.controllerId : actorId !== source.controllerId)))
-      .filter(ability => ability.eventSubject !== 'SOURCE' || subjectId === source.instanceId)
+      .filter(ability => {
+        if (ability.eventSubject === 'SOURCE') return subjectId === source.instanceId;
+        if (ability.eventSubject === 'SOURCE_OR_TARGET') {
+          if (event.type === 'ATTACK_DECLARED') {
+            return event.attackerId === source.instanceId || event.targetId === source.instanceId;
+          }
+          return subjectId === source.instanceId;
+        }
+        return true;
+      })
       .filter(ability => !ability.requiresExactGemPaid || (event.type === 'AVATAR_SUMMONED' && event.exactGemPaid === true))
+      .filter(ability => !ability.requiresPaidCost || (event.type === 'AVATAR_SUMMONED' && event.paidCost === true))
       .filter(ability => !ability.phase || ((event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') && event.phase === ability.phase))
       .map(ability => ({ ability, source, controllerId: source.controllerId, event }));
   });

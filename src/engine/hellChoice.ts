@@ -39,7 +39,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
   }
   const candidates = player.hell.filter(card =>
     (request.cardType === 'ANY' ? card.card.type !== 'Life' : card.card.type === request.cardType) &&
-    (!request.names?.length || request.names.some(reference => matchesName(card.card.name, reference))) &&
+    (!request.names?.length || request.names.some(reference => matchesName(card, reference))) &&
     (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
     (!request.symbol || card.card.symbol?.includes(request.symbol)) &&
     (request.powerAtMost === undefined || card.card.power <= request.powerAtMost) &&
@@ -47,7 +47,10 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     (request.costAtLeast === undefined || (card.card.cost ?? 0) >= request.costAtLeast) &&
     (request.costAtMost === undefined || (card.card.cost ?? 0) <= request.costAtMost) &&
     (!request.excludeOnlyOne || !card.card.isOnlyOne) &&
-    (request.effectKind !== 'summon_from_hell' || !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? ''))
+    (request.effectKind !== 'summon_from_hell' || (
+      !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '') &&
+      !/#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(card.card.mainEffect ?? '')
+    ))
   ).map(card => card.instanceId);
   if (candidates.length < request.count) return { ok: false, state, reason: 'Not enough matching cards in Hell' };
   const expectedRevision = (state.stateRevision ?? 0) + 1;
@@ -127,7 +130,7 @@ export function resolveHellChoice(
         (pending.costAtLeast !== undefined && (card.card.cost ?? 0) < pending.costAtLeast) ||
         (pending.costAtMost !== undefined && (card.card.cost ?? 0) > pending.costAtMost) ||
         (pending.excludeOnlyOne && card.card.isOnlyOne) ||
-        (pending.names?.length && !pending.names.some(name => matchesName(card.card.name, name)))) return null;
+        (pending.names?.length && !pending.names.some(name => matchesName(card, name)))) return null;
       const toDeck = pending.destination === 'deck_top' || pending.destination === 'deck_bottom';
       const magicDestPlayerId = pending.destinationPlayerId ?? pending.actorId;
       const moved = moveCardBetweenZones(next, {

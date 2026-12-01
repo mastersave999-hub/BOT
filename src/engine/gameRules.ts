@@ -70,10 +70,22 @@ export function isHospitalRestrictedThisTurn(
 export function validateAvatarSummonRules(
   state: Pick<GameState, 'players' | 'turnNumber'>,
   playerId: string,
-  card: Pick<CardInstance, 'card' | 'nameOverride' | 'symbolOverride' | 'layerModifiers'>
+  card: Pick<CardInstance, 'card' | 'nameOverride' | 'symbolOverride' | 'layerModifiers'> & { instanceId?: string },
+  options?: { fromZone?: 'hand' | 'hell' | 'deck' | 'magicZone'; viaSourceCardId?: string }
 ): string | null {
   const player = state.players[playerId];
   if (!player) return 'Player does not exist';
+  const mainEffect = card.card.mainEffect ?? '';
+  if (card.card.type === 'Avatar' &&
+    /#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(mainEffect) &&
+    (!options?.viaSourceCardId || options.viaSourceCardId !== card.instanceId)) {
+    return `#Avatar "${card.card.name}" ไม่สามารถอัญเชิญได้ นอกจากความสามารถของ Avatar ใบนี้`;
+  }
+  if (card.card.type === 'Avatar' &&
+    options?.fromZone !== 'hell' && options?.fromZone !== 'deck' && options?.fromZone !== 'magicZone' &&
+    /#\s*การ์ดใบนี้ไม่สามารถลงสนามจากบนมือได้/.test(mainEffect)) {
+    return `#การ์ด "${card.card.name}" ไม่สามารถลงสนามจากบนมือได้`;
+  }
   if (card.card.type === 'Avatar' && isHospitalRestrictedThisTurn(state, playerId, card.card.name)) {
     return `"${card.card.name}" ขึ้นมือจาก "โรงบาล" — ไม่สามารถอัญเชิญได้ในเทิร์นนี้`;
   }
@@ -437,7 +449,7 @@ export function validateGameState(state: GameState): string | null {
     const pending = state.pendingDeckChoice;
     const owner = state.players[pending.deckOwnerId];
     if (!owner || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['SCOUT', 'SEARCH'].includes(pending.kind) || !['hand', 'hell', 'deck', 'avatarZone'].includes(pending.destination) ||
+      !['SCOUT', 'SEARCH'].includes(pending.kind) || !['hand', 'hell', 'deck', 'avatarZone', 'landMagicZone'].includes(pending.destination) ||
       !Array.isArray(pending.candidateInstanceIds) || !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       !Number.isSafeInteger(pending.minSelect) || !Number.isSafeInteger(pending.maxSelect) ||
       pending.minSelect < 0 || pending.maxSelect < pending.minSelect || pending.maxSelect > pending.candidateInstanceIds.length ||
@@ -452,7 +464,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      (pending.kind !== 'KD01_015' && pending.kind !== 'CC02_011') || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -504,6 +516,8 @@ export interface ZoneMoveRequest {
   skipExitPrevention?: boolean;
   /** Exact payment metadata for the summon trigger (Rule Book 3.2 p.7). */
   exactGemPaid?: boolean;
+  /** Whether Cost was paid to summon this Avatar (e.g. BT02-012 "อัญเชิญลงสนามแบบจ่ายCost"). */
+  paidCost?: boolean;
   /** Destruction context matched against printed shield conditions (attacker POWER, source type). */
   preventionContext?: import('./prevention').DestructionContext;
 }
@@ -770,6 +784,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   if (request.destination === 'avatarZone' && card.card.type === 'Avatar') events.push({
     type: 'AVATAR_SUMMONED', instanceId: card.instanceId, playerId: destinationPlayerId,
     exactGemPaid: request.exactGemPaid ?? false,
+    ...(request.paidCost ? { paidCost: true } : {}),
     eventId: `${state.id}:${state.gameEvents?.length ?? 0}:avatar-summoned:${card.instanceId}:${destinationPlayerId}`
   });
   if (request.destination === 'avatarZone' && card.card.type === 'Token') events.push({
@@ -850,7 +865,7 @@ export function payGemAndPlayFromHand(
     return { ok: false, state, reason: 'GEM payment requires an Avatar or Construct in hand' };
   }
   if (target.card.type === 'Avatar') {
-    const summonRuleError = validateAvatarSummonRules(state, actorId, target);
+    const summonRuleError = validateAvatarSummonRules(state, actorId, target, { fromZone: 'hand' });
     if (summonRuleError) return { ok: false, state, reason: summonRuleError };
   }
   const cost = requiredCost ?? getEffectiveCost(state, actorId, target);
@@ -880,7 +895,8 @@ export function payGemAndPlayFromHand(
     instanceId: targetInstanceId, actorId,
     destination: target.card.type === 'Avatar' ? 'avatarZone' : 'constructZone',
     destinationPlayerId: actorId,
-    exactGemPaid: payment.exactGemPaid
+    exactGemPaid: payment.exactGemPaid,
+    paidCost: target.card.type === 'Avatar'
   });
   if (!result.ok) return { ok: false, state, reason: result.reason };
   const summonedAvatar = target.card.type === 'Avatar'

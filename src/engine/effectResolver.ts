@@ -17,8 +17,8 @@ import { validateGemPayment } from './gemPayment';
 import { runGameTransaction } from './gameTransaction';
 import { preventTargeting } from './prevention';
 import { appendGameEvents } from './gameEvents';
-import { recomputeContinuousEffects } from './continuousEffects';
-import { resolveDeckChoice, scoutCards } from './deckOperations';
+import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
+import { resolveDeckChoice, scoutCards, searchDeck } from './deckOperations';
 import { beginHellChoice, resolveHellChoice } from './hellChoice';
 import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
 import {
@@ -170,7 +170,16 @@ export type EffectDefinition =
   | { kind: 'bt11_057_shining_world'; playerId: string; selectedAvatarId: string; hellSummonId?: string }
   | { kind: 'bt11_064_evolve_sir_nat'; playerId: string; hostInstanceId: string; discardInstanceId?: string; deckTargetId?: string }
   | { kind: 'cc02_011_tutankhamun_juti'; playerId: string; mode?: 1 | 2; targetIds?: string[] }
-  | { kind: 'sd06_014_go_monty'; playerId: string; targetId: string };
+  | { kind: 'sd06_014_go_monty'; playerId: string; targetId: string }
+  | { kind: 'bt02_012_jack_juti'; playerId: string; deckTargetId?: string }
+  | { kind: 'bt07_028_wake_self'; playerId: string; sourceAvatarId: string; sacrificeAvatarId: string }
+  | { kind: 'kd02_001_hand_summon'; playerId: string; sourceCardId: string; discardInstanceIds: string[] }
+  | { kind: 'kd02_001_board_wipe'; playerId: string; sourceAvatarId: string }
+  | { kind: 'kd02_002_lilith_recover'; playerId: string; banishInstanceIds: string[]; recoverInstanceId?: string }
+  | { kind: 'kd02_005_doctor_juti'; playerId: string; discardInstanceId?: string; hellSummonId?: string }
+  | { kind: 'kd02_006_attack_mill'; playerId: string; sourceAvatarId: string }
+  | { kind: 'kd02_014_blood_pact'; playerId: string }
+  | { kind: 'kd02_020_hell_gate'; playerId: string; discardInstanceId: string; hellSummonId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -639,6 +648,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         )
         .map(card => card.instanceId);
     }
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
+    const scoutSourceName = sourceCard && cardMatchesName(sourceCard, 'สุวรรณ', false) ? 'สุวรรณ' : undefined;
     const result = scoutCards(state, effect.playerId, effectiveCount, {
       ...(effect.destination ? { destination: effect.destination } : {}),
       ...(effect.deckPosition ? { selectedDeckPosition: effect.deckPosition } : {}),
@@ -647,7 +658,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       ...(effect.destination && effect.unselectedDeckPosition ? { unselectedDeckPosition: effect.unselectedDeckPosition } : {}),
       ...(effect.destination && effect.bottomOrderAllowed ? { bottomOrderAllowed: true } : {}),
       ...(effect.destination && selectableInstanceIds !== undefined ? { selectableInstanceIds } : {}),
-      ...(effect.destination === 'deck' && effect.deckPosition === 'top' ? { topOrderAllowed: true } : {})
+      ...(effect.destination === 'deck' && effect.deckPosition === 'top' ? { topOrderAllowed: true } : {}),
+      ...(scoutSourceName ? { scoutSourceName } : {})
     });
     if (!result.ok) return null;
     if (effect.destination) return result.state;
@@ -658,30 +670,13 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   },
   mill: ({ state, plan, effect }) => {
     if (effect.kind !== 'mill' || !Number.isSafeInteger(effect.count) || effect.count < 0) return null;
-    const player = state.players[effect.playerId];
-    if (!player) return null;
-    let next = state;
-    const milled: string[] = [];
-    for (const card of player.deck.slice(0, effect.count)) {
-      const moved = moveCardBetweenZones(next, {
-        instanceId: card.instanceId, actorId: plan.actorId, destination: 'hell',
-        destinationPlayerId: getOriginalOwnerId(card), effectMove: true, cause: 'EFFECT'
-      });
-      if (!moved.ok) return null;
-      next = moved.state;
-      milled.push(card.instanceId);
-    }
-    const emitted = [];
-    if (milled.length) emitted.push({
-      type: 'DECK_MILLED' as const, playerId: effect.playerId, cardInstanceIds: milled,
-      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-mill:${milled.join(',')}`
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
+    return executeMillWithHooks(state, {
+      actorId: plan.actorId,
+      targetPlayerId: effect.playerId,
+      count: effect.count,
+      sourceCardName: sourceCard?.card.name
     });
-    if (effect.count > 0 && next.players[effect.playerId].deck.length === 0) emitted.push({
-      type: 'PLAYER_DECKED_OUT' as const, playerId: effect.playerId,
-      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-deck-out:${effect.playerId}`
-    });
-    if (emitted.length) next = appendGameEvents(next, emitted);
-    return next;
   },
   destroy_opponent_avatars: ({ state, plan, effect }) => {
     if (effect.kind !== 'destroy_opponent_avatars' || effect.actorId !== plan.actorId) return null;
@@ -848,6 +843,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const card = player?.hell.find(item => item.instanceId === effect.instanceId && item.card.type === 'Avatar');
     if (!player || !card) return null;
     if (/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '')) return null;
+    if (validateAvatarSummonRules(state, effect.playerId, card, { fromZone: 'hell' }) !== null) return null;
     const moved = moveCardBetweenZones(state, {
       instanceId: effect.instanceId, actorId: plan.actorId, destination: 'avatarZone',
       destinationPlayerId: effect.playerId, effectMove: true
@@ -2650,8 +2646,538 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         }
       }
     };
+  },
+  bt02_012_jack_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt02_012_jack_juti') return null;
+    let next = state;
+    if (next.landMagicZone) {
+      const destroyed = moveCardBetweenZones(next, {
+        instanceId: next.landMagicZone.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(next.landMagicZone),
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (!destroyed.ok) return null;
+      next = destroyed.state;
+    }
+    const searched = searchDeck(
+      next,
+      effect.playerId,
+      { types: ['Magic'], predicate: card => card.subtype === 'Land' },
+      {
+        selectCount: 1,
+        actorId: plan.actorId,
+        authorizedViewerId: effect.playerId,
+        destination: 'landMagicZone',
+        allowDuringReaction: true,
+        ...(effect.deckTargetId ? { selectedInstanceIds: [effect.deckTargetId] } : {})
+      }
+    );
+    return searched.ok ? searched.state : null;
+  },
+  bt07_028_wake_self: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt07_028_wake_self') return null;
+    if (state.currentPhase !== 'BATTLE' || state.battleContext) return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceAvatar = player.avatarZone.find(card => card.instanceId === effect.sourceAvatarId);
+    const sacrificeAvatar = player.avatarZone.find(
+      card => card.instanceId === effect.sacrificeAvatarId && card.instanceId !== effect.sourceAvatarId
+    );
+    if (!sourceAvatar || !sacrificeAvatar) return null;
+    const events = state.gameEvents ?? [];
+    let lastTurnStartIdx = -1;
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].event.type === 'TURN_STARTED') {
+        lastTurnStartIdx = i;
+        break;
+      }
+    }
+    const attackedThisTurn = events.slice(lastTurnStartIdx + 1).some(
+      ({ event: ev }) => ev.type === 'BATTLE_ENDED' && ev.attackerId === effect.sourceAvatarId
+    );
+    if (!attackedThisTurn) return null;
+    const sacrificed = moveCardBetweenZones(state, {
+      instanceId: sacrificeAvatar.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(sacrificeAvatar),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!sacrificed.ok) return null;
+    const updatedPlayer = sacrificed.state.players[effect.playerId];
+    return {
+      ...sacrificed.state,
+      players: {
+        ...sacrificed.state.players,
+        [effect.playerId]: {
+          ...updatedPlayer,
+          avatarZone: updatedPlayer.avatarZone.map(card =>
+            card.instanceId === effect.sourceAvatarId ? { ...card, isRested: false } : card
+          )
+        }
+      }
+    };
+  },
+  kd02_001_hand_summon: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd02_001_hand_summon') return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+    if (countDistinctHellSymbolAvatars(player, 'นรก') < 7) return null;
+    const sourceCard = player.hand.find(card => card.instanceId === effect.sourceCardId);
+    if (!sourceCard) return null;
+    if (validateAvatarSummonRules(state, effect.playerId, sourceCard, { fromZone: 'hand', viaSourceCardId: sourceCard.instanceId }) !== null) {
+      return null;
+    }
+    if (effect.discardInstanceIds.length !== 2 || new Set(effect.discardInstanceIds).size !== 2) return null;
+    if (effect.discardInstanceIds.includes(effect.sourceCardId)) return null;
+    for (const discardId of effect.discardInstanceIds) {
+      if (!player.hand.some(card => card.instanceId === discardId)) return null;
+    }
+    let next = state;
+    for (const discardId of effect.discardInstanceIds) {
+      const card = next.players[effect.playerId].hand.find(item => item.instanceId === discardId);
+      if (!card) return null;
+      const moved = moveCardBetweenZones(next, {
+        instanceId: discardId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(card),
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    const summoned = moveCardBetweenZones(next, {
+      instanceId: effect.sourceCardId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    return summoned.ok ? summoned.state : null;
+  },
+  kd02_001_board_wipe: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd02_001_board_wipe') return null;
+    const sourceAvatar = findAnyCardInState(state, effect.sourceAvatarId);
+    const milledState = executeMillWithHooks(state, {
+      actorId: plan.actorId,
+      targetPlayerId: effect.playerId,
+      count: 5,
+      sourceCardName: sourceAvatar?.card.name
+    });
+    if (!milledState) return null;
+    let next = milledState;
+    for (const pid of next.playerOrder) {
+      const avatars = [...(next.players[pid]?.avatarZone ?? [])];
+      for (const avatar of avatars) {
+        if (avatar.instanceId === effect.sourceAvatarId) continue;
+        const moved = moveCardBetweenZones(next, {
+          instanceId: avatar.instanceId,
+          actorId: plan.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(avatar),
+          effectMove: true,
+          cause: 'EFFECT'
+        });
+        if (!moved.ok) return null;
+        next = moved.state;
+      }
+    }
+    return next;
+  },
+  kd02_002_lilith_recover: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd02_002_lilith_recover') return null;
+    const player = state.players[effect.playerId];
+    if (!player || countDistinctHellSymbolAvatars(player, 'นรก') < 4) return null;
+    if (effect.banishInstanceIds.length !== 2 || new Set(effect.banishInstanceIds).size !== 2) return null;
+    for (const banishId of effect.banishInstanceIds) {
+      if (!player.hell.some(card => card.instanceId === banishId)) return null;
+    }
+    let next = state;
+    for (const banishId of effect.banishInstanceIds) {
+      const card = next.players[effect.playerId].hell.find(item => item.instanceId === banishId);
+      if (!card) return null;
+      const moved = moveCardBetweenZones(next, {
+        instanceId: banishId,
+        actorId: plan.actorId,
+        destination: 'darkDimension',
+        destinationPlayerId: getOriginalOwnerId(card),
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    if (effect.recoverInstanceId) {
+      const target = next.players[effect.playerId].hell.find(
+        card => card.instanceId === effect.recoverInstanceId && Boolean(card.card.symbol?.includes('นรก'))
+      );
+      if (!target) return null;
+      const moved = moveCardBetweenZones(next, {
+        instanceId: target.instanceId,
+        actorId: plan.actorId,
+        destination: 'hand',
+        destinationPlayerId: getOriginalOwnerId(target),
+        effectMove: true
+      });
+      return moved.ok ? moved.state : null;
+    }
+    const choice = beginHellChoice(next, {
+      effectKind: 'recover_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: effect.playerId,
+      count: 1,
+      cardType: 'ANY',
+      symbol: 'นรก',
+      destination: 'hand'
+    });
+    return choice.ok ? choice.state : next;
+  },
+  kd02_005_doctor_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd02_005_doctor_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const discardId = effect.discardInstanceId ?? player.hand[0]?.instanceId;
+    if (!discardId) return state;
+    const discardCard = player.hand.find(card => card.instanceId === discardId);
+    if (!discardCard) return null;
+    const discarded = moveCardBetweenZones(state, {
+      instanceId: discardCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(discardCard),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!discarded.ok) return null;
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
+    const milled = executeMillWithHooks(discarded.state, {
+      actorId: plan.actorId,
+      targetPlayerId: effect.playerId,
+      count: 3,
+      sourceCardName: sourceCard?.card.name ?? 'นายนิรยบาล หมอ'
+    });
+    if (!milled) return null;
+    let next = milled;
+    const updatedPlayer = next.players[effect.playerId];
+    if (!updatedPlayer || getRemainingAvatarSlots(updatedPlayer) <= 0) return next;
+    if (effect.hellSummonId) {
+      const target = updatedPlayer.hell.find(
+        card => card.instanceId === effect.hellSummonId &&
+          card.card.type === 'Avatar' &&
+          Boolean(card.card.symbol?.includes('นรก')) &&
+          (card.card.cost ?? 0) <= 4 &&
+          validateAvatarSummonRules(next, effect.playerId, card, { fromZone: 'hell' }) === null
+      );
+      if (!target) return null;
+      const summoned = moveCardBetweenZones(next, {
+        instanceId: target.instanceId,
+        actorId: plan.actorId,
+        destination: 'avatarZone',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      return summoned.ok ? summoned.state : null;
+    }
+    if (!next.pendingModalChoice && !next.pendingHellChoice && !next.pendingDeckChoice) {
+      const choice = beginHellChoice(next, {
+        effectKind: 'summon_from_hell',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: effect.playerId,
+        count: 1,
+        cardType: 'Avatar',
+        symbol: 'นรก',
+        costAtMost: 4,
+        destination: 'avatarZone',
+        rested: false
+      });
+      if (choice.ok) next = choice.state;
+    }
+    return next;
+  },
+  kd02_006_attack_mill: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd02_006_attack_mill') return null;
+    const sourceAvatar = findAnyCardInState(state, effect.sourceAvatarId);
+    const milled = executeMillWithHooks(state, {
+      actorId: plan.actorId,
+      targetPlayerId: effect.playerId,
+      count: 1,
+      sourceCardName: sourceAvatar?.card.name ?? 'นายนิรยบาล พ่อจีจ้า'
+    });
+    if (!milled) return null;
+    const found = findAvatar(milled, effect.sourceAvatarId);
+    if (!found) return milled;
+    const modId = `${effect.sourceAvatarId}:kd02-006:${milled.gameEvents?.length ?? 0}`;
+    return {
+      ...milled,
+      players: {
+        ...milled.players,
+        [found.playerId]: {
+          ...milled.players[found.playerId],
+          avatarZone: milled.players[found.playerId].avatarZone.map(avatar =>
+            avatar.instanceId === effect.sourceAvatarId
+              ? {
+                  ...avatar,
+                  layerModifiers: [
+                    ...avatar.layerModifiers,
+                    { layer: 1, powerMod: 1, sourceCardId: modId, expiresAt: 'END_OF_TURN' }
+                  ]
+                }
+              : avatar
+          )
+        }
+      }
+    };
+  },
+  kd02_014_blood_pact: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd02_014_blood_pact') return null;
+    const milled = executeMillWithHooks(state, {
+      actorId: plan.actorId,
+      targetPlayerId: effect.playerId,
+      count: 3,
+      sourceCardName: 'สัญญาเลือด'
+    });
+    if (!milled) return null;
+    const player = milled.players[effect.playerId];
+    if (!player) return null;
+    const drawCount = countDistinctHellSymbolAvatars(player, 'นรก') >= 5 ? 2 : 1;
+    let next = milled;
+    for (let i = 0; i < drawCount; i++) {
+      const top = next.players[effect.playerId]?.deck[0];
+      if (!top) break;
+      const drawn = moveCardBetweenZones(next, {
+        instanceId: top.instanceId,
+        actorId: plan.actorId,
+        destination: 'hand',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!drawn.ok) return null;
+      next = drawn.state;
+    }
+    return next;
+  },
+  kd02_020_hell_gate: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd02_020_hell_gate') return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+    const discardCard = player.hand.find(
+      card => card.instanceId === effect.discardInstanceId &&
+        card.card.type === 'Avatar' &&
+        Boolean(card.card.symbol?.includes('นรก'))
+    );
+    if (!discardCard) return null;
+    const discarded = moveCardBetweenZones(state, {
+      instanceId: discardCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(discardCard),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!discarded.ok) return null;
+    const next = discarded.state;
+    if (effect.hellSummonId) {
+      const target = next.players[effect.playerId].hell.find(
+        card => card.instanceId === effect.hellSummonId &&
+          card.card.type === 'Avatar' &&
+          cardMatchesName(card, 'นายนิรยบาล') &&
+          (card.card.cost ?? 0) <= 4 &&
+          validateAvatarSummonRules(next, effect.playerId, card, { fromZone: 'hell' }) === null
+      );
+      if (!target) return null;
+      const summoned = moveCardBetweenZones(next, {
+        instanceId: target.instanceId,
+        actorId: plan.actorId,
+        destination: 'avatarZone',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      return summoned.ok ? summoned.state : null;
+    }
+    const choice = beginHellChoice(next, {
+      effectKind: 'summon_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: effect.playerId,
+      count: 1,
+      cardType: 'Avatar',
+      names: [{ value: 'นายนิรยบาล', matching: 'DELIMITED_WORD_SEQUENCE' }],
+      costAtMost: 4,
+      destination: 'avatarZone',
+      rested: false
+    });
+    return choice.ok ? choice.state : null;
   }
 };
+
+function findAnyCardInState(state: GameState, instanceId: string): CardInstance | undefined {
+  if (state.landMagicZone?.instanceId === instanceId) return state.landMagicZone;
+  for (const player of Object.values(state.players)) {
+    for (const zone of [player.avatarZone, player.constructZone, player.magicZone, player.hand, player.hell, player.deck, player.lifeDeck, player.darkDimension]) {
+      const found = zone.find(card => card.instanceId === instanceId);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+function countDistinctHellSymbolAvatars(player: GameState['players'][string], symbol: string): number {
+  const names = new Set<string>();
+  for (const card of player.hell) {
+    if (card.card.type === 'Avatar' && card.card.symbol?.includes(symbol)) {
+      names.add(card.nameOverride ?? card.card.name);
+    }
+  }
+  return names.size;
+}
+
+function executeMillWithHooks(
+  state: GameState,
+  options: { actorId: string; targetPlayerId: string; count: number; sourceCardName?: string; depth?: number; allMilledOut?: CardInstance[] }
+): GameState | null {
+  const targetPlayer = state.players[options.targetPlayerId];
+  if (!targetPlayer || !Number.isSafeInteger(options.count) || options.count < 0) return null;
+  const depth = options.depth ?? 0;
+  if (depth > 12) return state;
+  const allMilled = options.allMilledOut ?? [];
+  // KD02-008 นายนิรยบาล อ้วน: +2 mill when an own card ability (other than "นายนิรยบาล อ้วน") mills.
+  const actorPlayer = state.players[options.actorId];
+  const isFatSource = options.sourceCardName === 'นายนิรยบาล อ้วน';
+  const fatBonusCount = (!isFatSource && actorPlayer)
+    ? actorPlayer.avatarZone.filter(avatar =>
+        !isCardAbilitiesBlanked(avatar, state.turnNumber) &&
+        /เมื่อมีการ\s*ธรณีสูบ\s*จากความสามารถของการ์ดฝ่ายเรา\s*ยกเว้น\s*["“]นายนิรยบาล อ้วน["”]\s*ธรณีสูบ\s*เพิ่ม\s*2\s*ใบ/.test(avatar.card.mainEffect ?? '')
+      ).length * 2
+    : 0;
+  const effectiveCount = options.count > 0 ? options.count + fatBonusCount : 0;
+
+  let next = state;
+  const milledCards: CardInstance[] = [];
+  for (const card of targetPlayer.deck.slice(0, effectiveCount)) {
+    const moved = moveCardBetweenZones(next, {
+      instanceId: card.instanceId,
+      actorId: options.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(card),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!moved.ok) return null;
+    next = moved.state;
+    milledCards.push(card);
+    allMilled.push(card);
+  }
+  const milledIds = milledCards.map(c => c.instanceId);
+  const emitted = [];
+  if (milledIds.length) {
+    emitted.push({
+      type: 'DECK_MILLED' as const,
+      playerId: options.targetPlayerId,
+      cardInstanceIds: milledIds,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-mill:${milledIds.join(',')}`
+    });
+  }
+  if (effectiveCount > 0 && next.players[options.targetPlayerId].deck.length === 0) {
+    emitted.push({
+      type: 'PLAYER_DECKED_OUT' as const,
+      playerId: options.targetPlayerId,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-deck-out:${options.targetPlayerId}`
+    });
+  }
+  if (emitted.length) next = appendGameEvents(next, emitted);
+
+  // Process KD02-009 recursive mills across all milled cards first.
+  for (const milledCard of milledCards) {
+    const ownerId = getOriginalOwnerId(milledCard);
+    const mainEffect = milledCard.card.mainEffect ?? '';
+    if (/เมื่อการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ\s*ธรณีสูบ\s*:\s*ทั้งสองฝ่าย\s*ธรณีสูบ\s*2\s*ใบ/.test(mainEffect)) {
+      for (const pid of next.playerOrder) {
+        const res = executeMillWithHooks(next, {
+          actorId: ownerId,
+          targetPlayerId: pid,
+          count: 2,
+          sourceCardName: milledCard.card.name,
+          depth: depth + 1,
+          allMilledOut: allMilled
+        });
+        if (res) next = res;
+      }
+    }
+  }
+  // Open optional milled-to-Hell modal triggers (KD02-007, KD02-014) only after all recursive mills complete.
+  if (depth === 0) {
+    for (const milledCard of allMilled) {
+      const ownerId = getOriginalOwnerId(milledCard);
+      const mainEffect = milledCard.card.mainEffect ?? '';
+      // KD02-007 นายนิรยบาล แว่น: when milled by ธรณีสูบ, may summon self from Hell.
+      if (/ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ\s*ธรณีสูบ\s*:\s*สามารถอัญเชิญการ์ดใบนี้ลง\s*Avatar Zone\s*จากนรกได้/.test(mainEffect) &&
+        !next.pendingModalChoice && !next.pendingHellChoice && !next.pendingDeckChoice) {
+        const owner = next.players[ownerId];
+        if (owner && getRemainingAvatarSlots(owner) > 0 && owner.hell.some(c => c.instanceId === milledCard.instanceId)) {
+          const modalRev = (next.stateRevision ?? 0) + 1;
+          next = {
+            ...next,
+            stateRevision: modalRev,
+            pendingModalChoice: {
+              kind: 'KD02_007_MILLED',
+              playerId: ownerId,
+              actorId: ownerId,
+              authorizedViewerId: ownerId,
+              sourceCardInstanceId: milledCard.instanceId,
+              sourceCardName: milledCard.card.name,
+              promptLabel: `ถูกส่งลงนรกด้วย ธรณีสูบ: อัญเชิญ "${milledCard.card.name}" ลง Avatar Zone หรือไม่?`,
+              options: [
+                { index: 1, label: `อัญเชิญ "${milledCard.card.name}" ลง Avatar Zone`, legal: true },
+                { index: 2, label: 'ไม่ใช้อัญเชิญ (คงไว้ในนรก)', legal: true }
+              ],
+              expectedRevision: modalRev
+            }
+          };
+        }
+      }
+      // KD02-014 สัญญาเลือด: when milled by ธรณีสูบ, may banish self to summon 1 "นายนิรยบาล" from Hell.
+      if (/ถ้าการ์ดใบนี้ถูก\s*ธรณีสูบ\s*:\s*สามารถ\s*เนรเทศ\s*การ์ดใบนี้\s*อัญเชิญ\s*["“]นายนิรยบาล["”]\s*1\s*ใบ\s*จากนรก/.test(mainEffect) &&
+        !next.pendingModalChoice && !next.pendingHellChoice && !next.pendingDeckChoice) {
+        const owner = next.players[ownerId];
+        const hasTarget = owner && getRemainingAvatarSlots(owner) > 0 && owner.hell.some(c =>
+          c.card.type === 'Avatar' &&
+          cardMatchesName(c, 'นายนิรยบาล') &&
+          validateAvatarSummonRules(next, ownerId, c, { fromZone: 'hell' }) === null
+        );
+        if (owner && hasTarget && owner.hell.some(c => c.instanceId === milledCard.instanceId)) {
+          const modalRev = (next.stateRevision ?? 0) + 1;
+          next = {
+            ...next,
+            stateRevision: modalRev,
+            pendingModalChoice: {
+              kind: 'KD02_014_MILLED',
+              playerId: ownerId,
+              actorId: ownerId,
+              authorizedViewerId: ownerId,
+              sourceCardInstanceId: milledCard.instanceId,
+              sourceCardName: milledCard.card.name,
+              promptLabel: `ถูก ธรณีสูบ: เนรเทศ "${milledCard.card.name}" เพื่ออัญเชิญ "นายนิรยบาล" จากนรกหรือไม่?`,
+              options: [
+                { index: 1, label: `เนรเทศ "${milledCard.card.name}" และอัญเชิญ "นายนิรยบาล" 1 ใบ`, legal: true },
+                { index: 2, label: 'ไม่ใช้ความสามารถ (คงไว้ในนรก)', legal: true }
+              ],
+              expectedRevision: modalRev
+            }
+          };
+        }
+      }
+    }
+  }
+  return next;
+}
 
 function validateEffectPreconditions(state: GameState, effect: EffectDefinition): string | null {
   if (!effect || !Object.hasOwn(defaultHandlers, effect.kind)) return 'unsupported effect';

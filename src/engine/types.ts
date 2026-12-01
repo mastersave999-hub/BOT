@@ -451,9 +451,11 @@ export interface PendingDeckChoice {
   selectableInstanceIds?: string[];
   minSelect: number;
   maxSelect: number;
-  destination: 'hand' | 'hell' | 'deck' | 'avatarZone';
+  destination: 'hand' | 'hell' | 'deck' | 'avatarZone' | 'landMagicZone';
   /** When destination is 'avatarZone', whether the summoned Avatar enters with จุติ. */
   summonWithJuti?: boolean;
+  /** Source card name when scouting (used for "สอดแนม ด้วย ความสามารถของ สุวรรณ" triggers). */
+  scoutSourceName?: string;
   selectedDeckPosition?: 'top' | 'bottom';
   unselectedDeckPosition?: 'top' | 'bottom' | 'shuffle';
   topOrderAllowed?: boolean;
@@ -498,7 +500,7 @@ export interface ModalChoiceOption {
 }
 
 export interface PendingModalChoice {
-  kind: 'KD01_015' | 'CC02_011';
+  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;

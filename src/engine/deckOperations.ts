@@ -31,6 +31,7 @@ export interface ScoutOptions extends RandomizationOptions {
   bottomOrderAllowed?: boolean;
   selectableInstanceIds?: string[];
   selectedInstanceIds?: string[];
+  scoutSourceName?: string;
   expectedRevision?: number;
   commandId?: string;
 }
@@ -49,9 +50,10 @@ export interface DeckSearchCriteria {
 export interface SearchOptions extends RandomizationOptions {
   actorId?: string;
   authorizedViewerId?: string;
-  destination?: 'hand' | 'hell' | 'deck';
+  destination?: 'hand' | 'hell' | 'deck' | 'landMagicZone';
   selectCount?: number;
   selectedInstanceIds?: string[];
+  allowDuringReaction?: boolean;
   expectedRevision?: number;
   commandId?: string;
 }
@@ -306,6 +308,32 @@ function applyChoice(
       continuation.sourceCardInstanceId
     );
   }
+  if (pending.kind === 'SCOUT' && pending.scoutSourceName === 'สุวรรณ') {
+    const ownerDeck = next.players[pending.deckOwnerId]?.deck ?? [];
+    const scoutedMephisto = unselected
+      .map(id => ownerDeck.find(card => card.instanceId === id))
+      .find(card => card && /ถ้าการ์ดใบนี้\s*ถูก\s*สอดแนม\s*ด้วย\s*ความสามารถของ\s*["“]สุวรรณ["”]\s*:\s*สามารถนำการ์ดใบนี้ขึ้นมือได้/.test(card.card.mainEffect ?? ''));
+    if (scoutedMephisto && !next.pendingModalChoice) {
+      const modalRev = (initial.stateRevision ?? 0) + 1;
+      next = {
+        ...next,
+        pendingModalChoice: {
+          kind: 'KD02_001_SCOUT',
+          playerId: pending.deckOwnerId,
+          actorId: pending.actorId,
+          authorizedViewerId: pending.deckOwnerId,
+          sourceCardInstanceId: scoutedMephisto.instanceId,
+          sourceCardName: scoutedMephisto.card.name,
+          promptLabel: `ถูกสอดแนมด้วย "สุวรรณ": นำ ${scoutedMephisto.card.name} ขึ้นมือหรือไม่?`,
+          options: [
+            { index: 1, label: `นำ "${scoutedMephisto.card.name}" ขึ้นมือ`, legal: true },
+            { index: 2, label: 'ไม่นำขึ้นมือ (ไว้ใต้ Deck)', legal: true }
+          ],
+          expectedRevision: modalRev
+        }
+      };
+    }
+  }
   if (options.commandId) {
     next = {
       ...next,
@@ -380,6 +408,7 @@ export function scoutCards(
     kind: 'SCOUT', deckOwnerId, actorId: viewerId, authorizedViewerId: viewerId,
     candidateInstanceIds: candidates,
     ...(selectableInstanceIds !== undefined ? { selectableInstanceIds } : {}),
+    ...(options.scoutSourceName ? { scoutSourceName: options.scoutSourceName } : {}),
     minSelect, maxSelect,
     destination: options.destination ?? 'deck',
     selectedDeckPosition: options.selectedDeckPosition,
@@ -409,7 +438,7 @@ export function searchDeck(
 ): DeckOperationResult {
   const owner = state.players[deckOwnerId];
   if (!owner) return { ok: false, state, reason: 'Deck owner does not exist' };
-  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || state.reactionWindow) return { ok: false, state, reason: 'Another game action is pending' };
+  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || (state.reactionWindow && !options.allowDuringReaction)) return { ok: false, state, reason: 'Another game action is pending' };
   if (options.expectedRevision !== undefined && options.expectedRevision !== state.stateRevision) return { ok: false, state, reason: 'Stale Search revision' };
   if (!Number.isSafeInteger(options.selectCount ?? 1) || (options.selectCount ?? 1) < 1) return { ok: false, state, reason: 'Search count must be a positive integer' };
   const actorId = options.actorId ?? deckOwnerId;
@@ -443,7 +472,7 @@ export function searchDeck(
     const verifierPlayerIds = state.playerOrder.filter(id => id !== actorId);
     if (verifierPlayerIds.length === 0) return { ok: false, state, reason: 'A second player is required to verify an empty search' };
     const transaction = runGameTransaction(state, draft => {
-      if (draft.pendingDeckChoice || draft.pendingHellChoice || draft.pendingModalChoice || draft.pendingDeckSearchVerification || draft.pendingEndPhaseDiscardPlayerId || draft.reactionWindow) return null;
+      if (draft.pendingDeckChoice || draft.pendingHellChoice || draft.pendingModalChoice || draft.pendingDeckSearchVerification || draft.pendingEndPhaseDiscardPlayerId || (draft.reactionWindow && !options.allowDuringReaction)) return null;
       const next = shuffleInside(draft, deckOwnerId, options, events);
       if (!next) return null;
       events.push({ type: 'DECK_SEARCHED', deckOwnerId, actorId, destination, found: false, eventId: eventId(next, `search:${deckOwnerId}:none`) });
@@ -464,7 +493,7 @@ export function searchDeck(
   const selectedIds = options.selectedInstanceIds ?? (candidates.length === selectCount ? candidates : undefined);
   if (selectedIds) {
     const transaction = runGameTransaction(state, draft => {
-      if (draft.pendingDeckChoice || draft.pendingHellChoice || draft.pendingModalChoice || draft.pendingDeckSearchVerification || draft.pendingEndPhaseDiscardPlayerId || draft.reactionWindow) return null;
+      if (draft.pendingDeckChoice || draft.pendingHellChoice || draft.pendingModalChoice || draft.pendingDeckSearchVerification || draft.pendingEndPhaseDiscardPlayerId || (draft.reactionWindow && !options.allowDuringReaction)) return null;
       const staged = { ...draft, pendingDeckChoice: pending, stateRevision: pending.expectedRevision };
       return applyChoice(staged, pending, selectedIds, { seed: options.seed, random: options.random, commandId: options.commandId }, events);
     }, events);

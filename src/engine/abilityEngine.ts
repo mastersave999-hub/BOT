@@ -790,7 +790,12 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
         effect.kind === 'bt11_003_negate_opponent_ability' ||
-        effect.kind === 'bt11_024_penguin_hut_end_turn'))) ||
+        effect.kind === 'bt11_024_penguin_hut_end_turn' ||
+        effect.kind === 'kd02_001_board_wipe' ||
+        effect.kind === 'kd02_002_lilith_recover' ||
+        effect.kind === 'kd02_005_doctor_juti' ||
+        effect.kind === 'kd02_006_attack_mill' ||
+        effect.kind === 'kd02_014_blood_pact'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
       !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&

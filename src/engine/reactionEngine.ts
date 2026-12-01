@@ -227,7 +227,7 @@ export function isReactionEffectExecutable(card: Card): boolean {
   return true;
 }
 
-const CANONICAL_REACT_PRINT_IDS = new Set(['SD05-020', 'CC02-061', 'APFD-002', 'SD06-014']);
+const CANONICAL_REACT_PRINT_IDS = new Set(['SD05-020', 'CC02-061', 'APFD-002', 'SD06-014', 'PRMO-157']);
 
 export function isCanonicalReactMagic(card: Card): boolean {
   return card.type === 'Magic' && (
@@ -891,7 +891,8 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
     };
   }
 
-  const result = executeCardAbility(nextState, entry.playerId, entry.sourceCard, 'MAGIC_CAST', entry.targetAvatarId);
+  const effectiveTargetId = entry.targetAvatarId ?? (entry.respondedTo.type === 'ATTACK_DECLARED' ? entry.respondedTo.sourceInstanceId : undefined);
+  const result = executeCardAbility(nextState, entry.playerId, entry.sourceCard, 'MAGIC_CAST', effectiveTargetId);
   return {
     state: finalizeResolvedMagic(result.state, entry.playerId, entry.sourceCard),
     logs: result.logs,

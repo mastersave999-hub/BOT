@@ -1,6 +1,7 @@
 import type { GameEvent } from './gameEvents';
 import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
+import { cardMatchesName } from './layers';
 import {
   applyKd01015DeckStep,
   cleanupResolvingMagicToHell,
@@ -205,6 +206,85 @@ export function resolveModalChoice(
           eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:${pending.actorId}:cc02-011-modal-${chosenOption.index}`
         });
         return { ...next, players };
+      }
+
+      if (pending.kind === 'KD02_001_SCOUT') {
+        if (chosenOption.index === 1 && pending.sourceCardInstanceId) {
+          const moved = moveCardBetweenZones(next, {
+            instanceId: pending.sourceCardInstanceId,
+            actorId: pending.actorId,
+            destination: 'hand',
+            destinationPlayerId: pending.playerId,
+            effectMove: true
+          });
+          if (!moved.ok) return null;
+          next = moved.state;
+        }
+        return next;
+      }
+
+      if (pending.kind === 'KD02_007_MILLED') {
+        if (chosenOption.index === 1 && pending.sourceCardInstanceId) {
+          const player = next.players[pending.playerId];
+          if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+          const moved = moveCardBetweenZones(next, {
+            instanceId: pending.sourceCardInstanceId,
+            actorId: pending.actorId,
+            destination: 'avatarZone',
+            destinationPlayerId: pending.playerId,
+            effectMove: true
+          });
+          if (!moved.ok) return null;
+          next = moved.state;
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'kd02_007_milled_summon',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd02-007-modal:${pending.sourceCardInstanceId}`
+          });
+        }
+        return next;
+      }
+
+      if (pending.kind === 'KD02_014_MILLED') {
+        if (chosenOption.index === 1 && pending.sourceCardInstanceId) {
+          const player = next.players[pending.playerId];
+          if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+          const banished = moveCardBetweenZones(next, {
+            instanceId: pending.sourceCardInstanceId,
+            actorId: pending.actorId,
+            destination: 'darkDimension',
+            destinationPlayerId: pending.playerId,
+            effectMove: true,
+            cause: 'EFFECT'
+          });
+          if (!banished.ok) return null;
+          next = banished.state;
+          const updatedPlayer = next.players[pending.playerId];
+          const matches = updatedPlayer.hell.filter(card =>
+            card.card.type === 'Avatar' &&
+            cardMatchesName(card, 'นายนิรยบาล') &&
+            !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '') &&
+            !/#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(card.card.mainEffect ?? '')
+          );
+          if (matches.length === 0) return null;
+          const hellChoice: PendingHellChoice = {
+            effectKind: 'summon_from_hell',
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            authorizedViewerId: pending.authorizedViewerId,
+            candidateInstanceIds: matches.map(c => c.instanceId),
+            minSelect: 1,
+            maxSelect: 1,
+            cardType: 'Avatar',
+            names: [{ value: 'นายนิรยบาล', matching: 'DELIMITED_WORD_SEQUENCE' }],
+            destination: 'avatarZone',
+            rested: false,
+            expectedRevision: nextRevision
+          };
+          next = { ...next, pendingHellChoice: hellChoice };
+        }
+        return next;
       }
 
       return null;
