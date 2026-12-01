@@ -339,11 +339,11 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
   // Face-down cards fan like a deck pile (only an edge strip shows); a revealed
   // card pops out of the fan so its art stays fully readable.
   const overlapped = index > 0 && !card.isFaceUp;
-  // Derive horizontal overlap from tile count so n tiles stay inside the widened
-  // LIFE box while keeping the true card aspect ratio (59:82).
-  const ROW_TILE_W_PX = 38;
+  // Derive horizontal overlap from tile count so n tiles stay neatly inside the
+  // opponent LIFE box while keeping the true card aspect ratio (59:82).
+  const ROW_TILE_W_PX = 32;
   const rowOverlapPx = count && count > 1
-    ? Math.min(24, Math.max(6, (count * ROW_TILE_W_PX - 86) / (count - 1)))
+    ? Math.min(22, Math.max(8, (count * ROW_TILE_W_PX - 68) / (count - 1)))
     : 0;
   return (
     <button
@@ -357,11 +357,10 @@ const LifeCardTile: React.FC<LifeCardTileProps> = ({ card, index, orientation, c
       style={orientation === 'row' && overlapped ? { marginLeft: -rowOverlapPx } : undefined}
       className={`bot-life-tile relative shrink-0 cursor-pointer [perspective:700px] transition-all duration-500 rounded-md border text-[9px] font-bold ${
         orientation === 'col'
-          ? // Vertical LIFE column: 5 distinct rows, zero overlap — every tile
-            // keeps its full face visible (flex-1 splits the column height evenly
-            // and the 59:82 aspect ratio derives the width from that height).
-            'mx-auto min-h-0 w-auto flex-1 aspect-[59/82] max-w-full'
-          : 'aspect-[59/82] h-[clamp(3rem,8.5dvh,4rem)] w-auto'
+          ? // Player LIFE 2-column grid: every tile fills its cell cleanly with
+            // zero overlap (~38x53px on phones, ~52x72px on desktop).
+            'w-full max-w-[2.75rem] sm:max-w-[3.25rem] aspect-[59/82]'
+          : 'aspect-[59/82] h-[clamp(2.5rem,7dvh,3.25rem)] w-auto'
       } ${
         card.isFaceUp
           ? 'z-10 border-emerald-400 ring-1 ring-emerald-300/70 shadow-lg shadow-emerald-900/50'
@@ -4233,15 +4232,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {/* LIFE horizontal fan */}
             <div
               onClick={() => handleAttackLifeZone(boardPlayerId)}
-              className={`flex w-[6.25rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 bg-slate-950/90 p-1 transition ${
+              className={`flex w-[5.25rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 bg-slate-950/90 p-1 transition ${
                 canAttackOpponentLife(boardPlayerId)
                   ? 'animate-pulse border-red-500 bg-red-950/45 ring-2 ring-red-500/60 hover:bg-red-900/55'
                   : 'border-red-500/45 hover:border-red-400'
               }`}
               title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
             >
-              <span className="flex items-center gap-1 rounded-full bg-red-950/80 px-1.5 py-0.5 text-[10px] font-black tracking-wider text-red-200 border border-red-500/40">
-                <Shield className="h-3 w-3 text-red-400" aria-hidden="true" />
+              <span className="flex items-center gap-0.5 rounded-full bg-red-950/80 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-red-200 border border-red-500/40 whitespace-nowrap">
+                <Shield className="h-2.5 w-2.5 text-red-400 shrink-0" aria-hidden="true" />
                 <span>LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}/{boardPlayer.lifeDeck.length}</span>
               </span>
               {canAttackOpponentLife(boardPlayerId) && (
@@ -4706,9 +4705,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       )}
 
       {/* Main Playmat + Side Event Log */}
-      <main className="flex-1 flex overflow-hidden relative">
+      <main className="flex-1 flex min-w-0 w-full overflow-hidden relative">
         {/* Official Playmat Arena — felt carries the printed emblem watermark and gold corner brackets. */}
-        <div className="bot-felt relative flex min-h-0 flex-1">
+        <div className="bot-felt relative flex min-h-0 min-w-0 w-full flex-1 overflow-hidden">
           {/* Diegetic playmat art: the official card-back emblem printed on the felt. */}
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center">
             <img
@@ -4721,7 +4720,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           <span aria-hidden="true" className="bot-corner bot-corner-tr" />
           <span aria-hidden="true" className="bot-corner bot-corner-bl" />
           <span aria-hidden="true" className="bot-corner bot-corner-br" />
-          <div className="relative z-10 flex min-h-0 flex-1 flex-col justify-start gap-1 p-1 sm:p-2 overflow-y-auto no-scrollbar">
+          <div className="relative z-10 flex min-h-0 min-w-0 w-full flex-1 flex-col justify-start gap-1 p-1 sm:p-2 overflow-y-auto overflow-x-hidden no-scrollbar">
           {/* ==================== OPPONENT PLAYMAT BOARDS (2/3/4-player layouts) ==================== */}
           {/* 2 players: one full-width mirrored board. 3 players: two boards side by side.
               4 players: three boards in a responsive row — every participant keeps a clearly
@@ -4923,21 +4922,20 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           {!isCompactViewport && <OrnamentDivider className="my-0.5" label="สนามของคุณ" />}
           {/* flex-1: the arena absorbs spare viewport height so tall phones get a bigger
               board instead of dead gaps between the zones (justify-between spread them out). */}
-          <div className="flex flex-1 flex-col rounded-2xl border border-amber-500/25 bg-slate-950/70 p-1 sm:p-2 shadow-[inset_0_1px_0_rgba(251,191,36,0.07),0_4px_14px_rgba(0,0,0,0.5)]">
-            <div className="grid flex-1 grid-cols-12 grid-rows-[minmax(0,1fr)] gap-1 sm:gap-2 items-stretch">
+          <div className="flex min-w-0 w-full flex-1 flex-col rounded-2xl border border-amber-500/25 bg-slate-950/70 p-1 sm:p-2 shadow-[inset_0_1px_0_rgba(251,191,36,0.07),0_4px_14px_rgba(0,0,0,0.5)]">
+            <div className="grid min-w-0 w-full flex-1 grid-cols-12 grid-rows-[minmax(0,1fr)] gap-1 sm:gap-2 items-stretch">
               {/* LEFT COLUMN: LIFE ZONE (Full Height spanning Avatar + Magic rows) */}
-              <div className={`bot-zone-crimson ${isCompactViewport ? 'col-span-3' : 'col-span-2'} rounded-xl p-1.5 flex flex-col items-center justify-between gap-1`}>
-                <div className="flex items-center justify-center gap-1 rounded-full border border-red-500/45 bg-red-950/85 px-2 py-0.5">
-                  <Shield className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
-                  <span className="text-[11px] sm:text-xs font-black tracking-wider text-red-200 whitespace-nowrap">
+              <div className={`bot-zone-crimson min-w-0 ${isCompactViewport ? 'col-span-3' : 'col-span-2'} rounded-xl p-1 sm:p-1.5 flex flex-col items-center justify-between gap-1`}>
+                <div className="flex max-w-full items-center justify-center gap-0.5 sm:gap-1 rounded-full border border-red-500/45 bg-red-950/85 px-1.5 sm:px-2 py-0.5">
+                  <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 text-red-400" aria-hidden="true" />
+                  <span className="text-[10px] sm:text-xs font-black tracking-wider text-red-200 whitespace-nowrap">
                     LIFE {me.lifeDeck.filter(c => !c.isFaceUp).length}/{me.lifeDeck.length}
                   </span>
                 </div>
 
-                {/* Vertical LIFE column: 5 distinct rows with a gap and zero
-                    overlap — revealed cards show their real face in full and
-                    stay tappable to inspect; face-down cards show card backs. */}
-                <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-1 py-0.5">
+                {/* 2-column LIFE grid: 5 distinct, large, zero-overlap cards so
+                    every LIFE tile fills the column cleanly and stays easy to tap. */}
+                <div className="grid min-h-0 w-full flex-1 grid-cols-2 place-items-center content-center gap-1 sm:gap-1.5 py-0.5">
                   {me.lifeDeck.map((lifeCard, idx) => (
                     <LifeCardTile
                       key={lifeCard.instanceId || idx}
@@ -4958,10 +4956,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </div>
 
               {/* CENTER COLUMN: AVATAR ZONE (TOP) + MAGIC ZONE (BOTTOM) */}
-              <div className={`${isCompactViewport ? 'col-span-6' : 'col-span-8'} flex flex-col gap-1 sm:gap-2`}>
+              <div className={`min-w-0 ${isCompactViewport ? 'col-span-6' : 'col-span-8'} flex flex-col gap-1 sm:gap-2`}>
                 {/* AVATAR ZONE — two separate limits (Rule Book 3.2 Board Area 1):
                     normal Avatars max 4, Avatar+Token total max 6. */}
-                <div className="bot-zone min-h-[4.25rem] sm:min-h-[124px] flex-[2] rounded-xl p-1.5 sm:p-2 flex flex-col justify-between relative">
+                <div className="bot-zone min-w-0 min-h-[4.25rem] sm:min-h-[124px] flex-[2] rounded-xl p-1 sm:p-2 flex flex-col justify-between relative">
                   <div className="flex items-center justify-between gap-1 text-[10px]">
                     <span className="font-black tracking-wider text-amber-300 text-xs">AVATAR</span>
                     <span className="flex items-center gap-1 whitespace-nowrap font-mono text-slate-200">
@@ -4974,7 +4972,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   {/* Distinct tappable Avatar slots (ช่อง 1..4, 1..6 with Tokens).
                       While a summon awaits placement, tapping a legal slot places
                       the card exactly there (inserted before that slot's occupant). */}
-                  <div className="flex-1 flex items-center justify-center gap-1.5 sm:gap-3 py-1" aria-label="ช่อง Avatar Zone (ช่อง 1 ถึง ช่อง 6)">
+                  <div className="flex-1 flex min-w-0 items-center justify-start sm:justify-center gap-1 sm:gap-3 py-1 overflow-x-auto no-scrollbar" aria-label="ช่อง Avatar Zone (ช่อง 1 ถึง ช่อง 6)">
                     {Array.from({ length: summonSlotCount }, (_, slotIndex) => slotIndex + 1).map(slot => {
                       const occupant = slot <= me.avatarZone.length ? me.avatarZone[slot - 1] : null;
                       const legal = pendingSummonSlot ? pendingSummonLegalSlots.includes(slot) : false;
@@ -5093,7 +5091,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               </div>
 
               {/* RIGHT COLUMN: HELL (TOP) + DECK (BOTTOM) */}
-              <div className={`${isCompactViewport ? 'col-span-3' : 'col-span-2'} flex flex-col gap-1 sm:gap-2`}>
+              <div className={`min-w-0 ${isCompactViewport ? 'col-span-3' : 'col-span-2'} flex flex-col gap-1 sm:gap-2`}>
                 {/* HELL ZONE — the most recently discarded card shows its face on top of the pile. */}
                 <div
                   onClick={() => setShowHellModalPlayerId(meId)}
@@ -5441,7 +5439,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           </div>
 
           {/* ==================== PLAYER HAND FAN (tap-first) ==================== */}
-          <div className="safe-bottom mt-1 rounded-xl border border-amber-500/25 bg-slate-950/80 p-1 sm:p-2 flex flex-col shrink-0 shadow-[inset_0_1px_0_rgba(251,191,36,0.06)]">
+          <div className="safe-bottom mt-1 min-w-0 w-full rounded-xl border border-amber-500/25 bg-slate-950/80 p-1 sm:p-2 flex flex-col shrink-0 shadow-[inset_0_1px_0_rgba(251,191,36,0.06)]">
             <div className="flex items-center justify-between text-[11px] mb-1 px-1">
               <span className="font-black tracking-wider text-amber-400">
                 {gameState.pendingEndPhaseDiscardPlayerId === meId
