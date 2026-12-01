@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Music, SlidersHorizontal, VolumeX } from 'lucide-react';
+import { Minus, Music, Plus, SlidersHorizontal, VolumeX } from 'lucide-react';
 import {
   lobbyMusicManager,
   subscribeSoundPreferences,
@@ -51,11 +51,15 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
     setMuted(lobbyMusicManager.isMuted());
   };
 
-  const handleVolumeChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const nextPct = Number(event.target.value);
-    setVolumePct(nextPct);
-    lobbyMusicManager.setVolume(nextPct / 100);
+  const applyVolumePct = (nextPct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextPct)));
+    setVolumePct(clamped);
+    lobbyMusicManager.setVolume(clamped / 100);
     setMuted(lobbyMusicManager.isMuted());
+  };
+
+  const handleVolumeChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    applyVolumePct(Number(event.target.value));
   };
 
   const shellClass = compact
@@ -105,23 +109,46 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
         <div
           role="dialog"
           aria-label="ปรับระดับเสียงเพลงล็อบบี้"
-          className="absolute right-0 top-full z-40 mt-1.5 w-52 rounded-xl border border-amber-500/35 bg-slate-950/95 p-3 text-left shadow-2xl backdrop-blur-md"
+          className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-amber-500/35 bg-slate-950/95 p-3 text-left shadow-2xl backdrop-blur-md"
         >
           <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-300">
             <span>ระดับเสียงเพลง</span>
             <span className="tabular-nums text-amber-300">{muted ? 'ปิดอยู่' : `${volumePct}%`}</span>
           </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={volumePct}
-            onChange={handleVolumeChange}
-            aria-label="ความดังเพลงล็อบบี้"
-            aria-valuetext={muted ? `ปิดอยู่ (ตั้งไว้ ${volumePct}%)` : `${volumePct}%`}
-            className="mt-1 h-3 w-full cursor-pointer touch-none select-none accent-amber-400"
-          />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => applyVolumePct(volumePct - 10)}
+              disabled={volumePct <= 0}
+              aria-label="ลดเสียงเพลง"
+              title="ลดเสียงเพลง (-10%)"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-200 transition hover:border-amber-400/50 hover:bg-slate-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={volumePct}
+              onInput={handleVolumeChange}
+              onChange={handleVolumeChange}
+              aria-label="ความดังเพลงล็อบบี้"
+              aria-valuetext={muted ? `ปิดอยู่ (ตั้งไว้ ${volumePct}%)` : `${volumePct}%`}
+              className="h-3 w-full cursor-pointer touch-none select-none accent-amber-400"
+            />
+            <button
+              type="button"
+              onClick={() => applyVolumePct(volumePct + 10)}
+              disabled={volumePct >= 100}
+              aria-label="เพิ่มเสียงเพลง"
+              title="เพิ่มเสียงเพลง (+10%)"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-200 transition hover:border-amber-400/50 hover:bg-slate-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       )}
     </div>
