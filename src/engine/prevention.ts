@@ -106,9 +106,14 @@ export interface DestructionContext {
   sourceCardType?: string;
 }
 
-function matchesCondition(shield: PreventionShield, context: DestructionContext): boolean {
+function matchesCondition(
+  shield: PreventionShield,
+  context: DestructionContext,
+  cause: 'EFFECT' | 'COMBAT' | 'PLAYER_ACTION' = 'EFFECT'
+): boolean {
   const condition = shield.condition;
   if (!condition) return true;
+  if (condition.effectOnly && cause !== 'EFFECT') return false;
   if (condition.attackerPowerLessThan !== undefined &&
     (context.attackerPower === undefined || context.attackerPower >= condition.attackerPowerLessThan)) return false;
   if (condition.sourceCardType !== undefined && context.sourceCardType !== condition.sourceCardType) return false;
@@ -126,7 +131,7 @@ export function preventDestruction(
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
   const shields = [...(found.card.preventionShields ?? [])]
     .filter(item => item.kind === 'DESTRUCTION' && (item.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && item.usesRemaining !== 0 &&
-      matchesCause(item, cause) && matchesCondition(item, context))
+      matchesCause(item, cause) && matchesCondition(item, context, cause))
     .sort((left, right) => left.id.localeCompare(right.id));
   if (shields.length === 0) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
   let next = state;

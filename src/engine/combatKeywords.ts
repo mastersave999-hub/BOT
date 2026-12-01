@@ -111,11 +111,65 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
   return next;
 }
 
+/** Returns a Thai reason if an active Construct prevents attacking this target, or null if allowed. */
+function getConstructAttackBlockReason(
+  state: GameState,
+  attackerPlayerId: string,
+  target: AttackTarget
+): string | null {
+  const defender = state.players[target.playerId];
+  if (!defender) return null;
+  if (target.type === 'LIFE') {
+    const guardPost = defender.constructZone.find(c =>
+      /ตราบเท่าที่\s*Construct\s*ใบนี้\s*อยู่บน\s*Construct Zone\s*ฝ่ายตรงข้ามไม่สามารถโจมตี\s*LIFE Card\s*เราได้/.test(c.card.mainEffect ?? '')
+    );
+    if (guardPost) {
+      return `ฝ่ายตรงข้ามมี Construct "${guardPost.card.name}" — ไม่สามารถโจมตี LIFE Card ได้`;
+    }
+    return null;
+  }
+  if (target.type === 'CONSTRUCT') {
+    const construct = defender.constructZone.find(c => c.instanceId === target.instanceId);
+    if (!construct) return null;
+    const text = construct.card.mainEffect ?? '';
+    // BT08-068 ยิมทมิฬ: untargetable by attack while controller has วอเตอร์แมน on Avatar Zone
+    if (/ถ้าบน\s*Avatar Zone\s*ฝ่ายเรามี\s*วอเตอร์แมน\s*การ์ดใบนี้จะไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้/.test(text) &&
+      defender.avatarZone.some(a => (a.nameOverride ?? a.card.name).includes('วอเตอร์แมน'))) {
+      return `Construct "${construct.card.name}" ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้ (มี "วอเตอร์แมน" บนสนาม)`;
+    }
+    // BT10-072 หอสมุดจอมเวทย์: untargetable by attack while controller has Avatar "จอมเวทย์"
+    if (/ถ้ามี\s*Avatar\s*["“]จอมเวทย์["”]\s*บน\s*Avatar Zone\s*เรา\s*ฝ่ายตรงข้ามจะไม่สามารถเลือก\s*Construct/.test(text) &&
+      defender.avatarZone.some(a => (a.nameOverride ?? a.card.name).includes('จอมเวทย์'))) {
+      return `Construct "${construct.card.name}" ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้ (มี Avatar "จอมเวทย์" บนสนาม)`;
+    }
+    // BT11-074 แป้นสกุล อิเล็กทรอนิกส์: untargetable by attack while controller's face-up LIFE > opponent's
+    if (/ถ้า\s*LIFE Card\s*เราหงายเยอะกว่าฝ่ายตรงข้าม\s*การ์ดใบนี้จะไม่ตกเป็นเป้าการโจมตี/.test(text)) {
+      const defenderFaceUp = defender.lifeDeck.filter(c => c.isFaceUp).length;
+      const attackerFaceUp = (state.players[attackerPlayerId]?.lifeDeck ?? []).filter(c => c.isFaceUp).length;
+      if (defenderFaceUp > attackerFaceUp) {
+        return `Construct "${construct.card.name}" ไม่ตกเป็นเป้าการโจมตี (LIFE Card ฝ่ายป้องกันหงายมากกว่า)`;
+      }
+    }
+  }
+  return null;
+}
+
+/** True when an opponent's Construct (e.g. ด่านเฮาโลก๋วน SD07-020) forbids this player from using สามัคคี. */
+export function isUnityBlockedByConstruct(state: GameState, playerId: string): boolean {
+  return state.playerOrder.some(pid =>
+    pid !== playerId &&
+    (state.players[pid]?.constructZone ?? []).some(c =>
+      /ผู้เล่นฝ่ายตรงข้ามไม่สามารถใช้\s*ความสามารถ\s*สามัคคี\s*ได้/.test(c.card.mainEffect ?? '')
+    )
+  );
+}
+
 export function canDeclareAttack(state: GameState, attackerId: string, target: AttackTarget): boolean {
   const found = findAvatar(state, attackerId);
   if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex] || !state.players[target.playerId] || !state.playerOrder.includes(target.playerId)) return false;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return false;
   if (target.playerId === found.playerId) return false;
+  if (getConstructAttackBlockReason(state, found.playerId, target)) return false;
   if (target.type === 'AVATAR') return !!state.players[target.playerId]?.avatarZone.some(card => card.instanceId === target.instanceId);
   if (target.type === 'CONSTRUCT') return !!state.players[target.playerId]?.constructZone.some(card => card.instanceId === target.instanceId && card.isFaceUp);
   const defenders = state.players[target.playerId]?.avatarZone ?? [];
@@ -139,6 +193,8 @@ export function validateAttackTarget(state: GameState, attackerId: string, targe
   }
   if (!state.players[target.playerId] || !state.playerOrder.includes(target.playerId)) return 'เป้าหมายไม่อยู่ในเกม';
   if (target.playerId === found.playerId) return 'ห้ามโจมตีการ์ดฝ่ายเรา';
+  const constructBlock = getConstructAttackBlockReason(state, found.playerId, target);
+  if (constructBlock) return constructBlock;
   if (target.type === 'AVATAR') {
     return state.players[target.playerId]?.avatarZone.some(card => card.instanceId === target.instanceId)
       ? null
@@ -263,6 +319,7 @@ export function payCombatKeyword(state: GameState, attackerId: string, helperId:
   const attacker = findAvatar(state, attackerId);
   const helper = findAvatar(state, helperId);
   if (!attacker || !helper || attacker.playerId !== helper.playerId || attackerId === helperId || helper.avatar.isRested) return null;
+  if (keyword === 'สามัคคี' && isUnityBlockedByConstruct(state, attacker.playerId)) return null;
   if (!avatarHasKeyword(helper.avatar, keyword, state.turnNumber)) return null;
   const amount = calculateNetPower(helper.avatar) + (keyword === 'แทงหลัง' ? 1 : 0);
   const players = { ...state.players };

@@ -613,14 +613,24 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       destination: 'hell', destinationPlayerId: getOriginalOwnerId(found.avatar), effectMove: true, playerMandated: true });
     return moved.ok ? moved.state : null;
   },
-  scout_cards: ({ state, effect }) => {
+  scout_cards: ({ state, plan, effect }) => {
     if (effect.kind !== 'scout_cards') return null;
     const owner = state.players[effect.playerId];
     if (!owner) return null;
+    // SD06-019 วัดคู่บ้านคู่เมือง: increases scout count of own Constructs by +2 while on Construct Zone.
+    const isConstructSource = plan.sourceCardType === 'Construct' ||
+      Boolean(plan.sourceInstanceId && owner.constructZone.some(c => c.instanceId === plan.sourceInstanceId));
+    const constructScoutBonus = isConstructSource
+      ? owner.constructZone.reduce((sum, cons) => {
+          const match = (cons.card.mainEffect ?? '').match(/ความสามารถ\s*สอดแนม\s*ของ\s*Construct\s*ฝ่ายเรา\s*เพิ่มขึ้น\s*(\d+)\s*ใบ/);
+          return sum + (match ? Number(match[1]) : 0);
+        }, 0)
+      : 0;
+    const effectiveCount = Math.min(owner.deck.length, effect.count + constructScoutBonus);
     let selectableInstanceIds: string[] | undefined;
     if (effect.selectionFilter) {
       const filter = effect.selectionFilter;
-      selectableInstanceIds = owner.deck.slice(0, effect.count)
+      selectableInstanceIds = owner.deck.slice(0, effectiveCount)
         .filter(card =>
           (!filter.types || filter.types.includes(card.card.type)) &&
           (!filter.colors || filter.colors.includes(card.card.color)) &&
@@ -629,7 +639,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         )
         .map(card => card.instanceId);
     }
-    const result = scoutCards(state, effect.playerId, effect.count, {
+    const result = scoutCards(state, effect.playerId, effectiveCount, {
       ...(effect.destination ? { destination: effect.destination } : {}),
       ...(effect.deckPosition ? { selectedDeckPosition: effect.deckPosition } : {}),
       ...(effect.destination && effect.selectionMin !== undefined ? { minSelect: effect.selectionMin } : {}),

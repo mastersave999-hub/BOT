@@ -51,12 +51,22 @@ function isApplicableAiContinuousEffect(source: CardInstance, effect: Continuous
 }
 
 function isEffectTarget(state: GameState, source: CardInstance, effect: ContinuousPowerEffect, target: CardInstance): boolean {
+  if (effect.onlyDuringOwnBattlePhase) {
+    const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+    if (state.currentPhase !== 'BATTLE' || activePlayerId !== source.controllerId) return false;
+  }
   if (effect.targetCardType && target.card.type !== effect.targetCardType) return false;
   if (effect.targetSelf && target.instanceId !== source.instanceId) return false;
   if (effect.excludeSelf && target.instanceId === source.instanceId) return false;
   const relation = effect.targetController ?? 'SOURCE_CONTROLLER';
   if (relation === 'SOURCE_CONTROLLER' && target.controllerId !== source.controllerId) return false;
   if (relation === 'OPPONENT' && target.controllerId === source.controllerId) return false;
+  if (effect.targetColor && target.card.color !== effect.targetColor) return false;
+  if (effect.targetTextIncludes && !(target.card.mainEffect ?? '').includes(effect.targetTextIncludes)) return false;
+  if (effect.targetExactCost !== undefined && (target.card.cost ?? 0) !== effect.targetExactCost) return false;
+  if (effect.targetMaxCost !== undefined && (target.card.cost ?? 0) > effect.targetMaxCost) return false;
+  if (effect.targetExactGem !== undefined && (target.card.gem ?? 0) !== effect.targetExactGem) return false;
+  if (effect.targetExactBasePower !== undefined && (target.card.power ?? 0) !== effect.targetExactBasePower) return false;
   const targetSymbols = effect.targetSymbols ?? (effect.targetSymbol ? [effect.targetSymbol] : []);
   // For symbol-add and per-symbol-count auras the {symbol X} token names the
   // granted/counted Symbol, not a target filter (BT03-032 counts its own new
@@ -71,6 +81,13 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
     const allyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
       state.players[playerId]?.avatarZone.some(ally => cardMatchesName(ally, effect.requiresAllyNamed!, false)));
     if (!allyPresent) return false;
+  }
+  if (effect.requiresMinMatchingAvatars) {
+    const controller = state.players[source.controllerId];
+    const matchingCount = (controller?.avatarZone ?? []).filter(ally =>
+      effect.requiresMinMatchingAvatars!.names.some(name => cardMatchesName(ally, name, false))
+    ).length;
+    if (matchingCount < effect.requiresMinMatchingAvatars.count) return false;
   }
   return true;
 }
@@ -223,14 +240,25 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
           ...(source.continuousEffects ?? []),
           ...(source.cardTextContinuousEffects ?? []),
           ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
-        ].flatMap(effect => effect.grantKeyword && isEffectTarget(state, source, effect, target)
-          ? [effect.grantKeyword] : [])))];
+        ].flatMap(effect => {
+          if (!isEffectTarget(state, source, effect, target)) return [];
+          const list: string[] = [];
+          if (effect.grantKeyword) list.push(effect.grantKeyword);
+          if (effect.grantKeywords?.length) list.push(...effect.grantKeywords);
+          return list;
+        })))];
+    const auraControlImmune = sources.some(source => [
+      ...(source.continuousEffects ?? []),
+      ...(source.cardTextContinuousEffects ?? []),
+      ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
+    ].some(effect => effect.grantControlChangeImmune === true && isEffectTarget(state, source, effect, target)));
     const derived = [...legacyAuras(state, sources, target), ...typed]
       .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
     return {
       ...target,
       layerModifiers: [...retained, ...derived],
       grantedKeywords: grantedKeywords.length ? grantedKeywords : undefined,
+      ...(auraControlImmune ? { controlChangeImmune: true } : {}),
       attachedInstances: target.attachedInstances.map(recalculate)
     };
   };
@@ -309,13 +337,42 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       kind: 'DESTRUCTION' as const,
       ...(Object.keys(condition).length ? { condition } : {})
     }));
+    const constructProtectionShields: PreventionShield[] = [];
+    if (active && !blanked && card.card.type === 'Construct') {
+      const text = card.card.mainEffect ?? '';
+      if (/Construct\s*ใบนี้จะถูกทำลายได้จากการถูกโจมตีเท่านั้น/.test(text)) {
+        constructProtectionShields.push({
+          id: `construct-protection:${card.instanceId}:effect-only`,
+          kind: 'DESTRUCTION',
+          condition: { effectOnly: true }
+        });
+      }
+      const bangRajanProtect = text.match(/ถ้าบน\s*Avatar Zone\s*ฝ่ายเรามี\s*Avatar\s*ที่มี\s*["“]([^"”]+)["”]\s*อยู่ใน\s*Text Box\s*การ์ดใบนี้ไม่สามารถถูกทำลาย\s*ด้วยความสามารถของการ์ด/);
+      if (bangRajanProtect) {
+        const needle = bangRajanProtect[1];
+        const hasAlly = (legallyEquippedState.players[card.controllerId]?.avatarZone ?? [])
+          .some(avatar => (avatar.card.mainEffect ?? '').includes(needle));
+        if (hasAlly) {
+          constructProtectionShields.push({
+            id: `construct-protection:${card.instanceId}:effect-only`,
+            kind: 'DESTRUCTION',
+            condition: { effectOnly: true }
+          });
+        }
+      }
+    }
+    const allNewShields = [...shieldInstances, ...constructProtectionShields];
     const attachedControlImmune = onAvatarZone && card.attachedInstances.some(attached =>
       attached.card.type === 'Magic' && attached.card.subtype === 'Modification' && hasControlChangeImmunityText(attached.card));
     const controlImmune = Boolean(card.duoWithInstanceId) || attachedControlImmune ||
       (active && !blanked && parsed?.status === 'PARSED_READY' ? hasControlChangeImmunityText(card.card) : false);
     const filteredShields = blanked
       ? []
-      : card.preventionShields?.filter(shield => !shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId));
+      : card.preventionShields?.filter(shield =>
+          !shield.id.startsWith('construct-protection:') &&
+          !shield.id.startsWith('printed-protection:') &&
+          (!shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId))
+        );
 
     // Additional continuous names while on Avatar Zone (BT11-033 เลอร์ติ๊ก สหายอัศวินตลิ่งชัน).
     const additionalNames = onAvatarZone && !blanked && parsed?.status === 'PARSED_READY'
@@ -323,10 +380,13 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       : [];
 
     // Collect activated abilities, continuous effects, and triggers from self + attached Modifications/Cards.
+    const resolvedConstructActivated = active && !blanked && card.card.type === 'Construct' && parsed
+      ? parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED' && clause.unresolved.length === 0 && clause.effects.length > 0)
+      : [];
     const activatedAbilities = parsed?.status === 'PARSED_READY' && !blanked
       ? [...parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED')]
-      : [];
-    const continuousEffectsList = parsed?.status === 'PARSED_READY' && !blanked
+      : resolvedConstructActivated;
+    const continuousEffectsList = !blanked && parsed && (parsed.status === 'PARSED_READY' || (active && card.card.type === 'Construct'))
       ? [...parsed.continuousEffects]
       : [];
     const attachedBattleTriggers: NonNullable<CardInstance['triggerAbilities']> = [];
@@ -396,16 +456,25 @@ export function recomputeContinuousEffects(state: GameState): GameState {
     return {
       ...base,
       ...(additionalNames.length ? { additionalNames } : {}),
-      ...(shieldInstances.length || (filteredShields && filteredShields.length)
-        ? { preventionShields: [...(filteredShields ?? []), ...shieldInstances] }
+      ...(allNewShields.length || filteredShields !== undefined
+        ? { preventionShields: [...(filteredShields ?? []), ...allNewShields] }
         : { preventionShields: undefined }),
-      ...(controlImmune ? { controlChangeImmune: true } : { controlChangeImmune: undefined }),
+      ...(controlImmune
+        ? { controlChangeImmune: true }
+        : card.controlChangeImmune === false
+          ? { controlChangeImmune: false }
+          : { controlChangeImmune: undefined }),
       ...(parsed?.status === 'PARSED_READY' && !blanked ? {
         registeredActivatedAbilities: activatedAbilities,
         registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),
         cardTextContinuousEffects: continuousEffectsList,
         ...(combinedTriggers.length ? { triggerAbilities: combinedTriggers } : { triggerAbilities: undefined })
       } : {
+        ...(activatedAbilities.length && !blanked ? { registeredActivatedAbilities: activatedAbilities } : {}),
+        ...(continuousEffectsList.length && !blanked ? {
+          registeredContinuousAbilities: parsed?.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS') ?? [],
+          cardTextContinuousEffects: continuousEffectsList
+        } : {}),
         ...(explicitTriggers.length && !blanked ? { triggerAbilities: explicitTriggers } : {})
       }),
       attachedInstances: card.attachedInstances.map(cleanShields)

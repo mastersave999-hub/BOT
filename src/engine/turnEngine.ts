@@ -3,6 +3,7 @@ import { executeCardAbility, expireModifiersAt, clearEndOfTurnModifiers } from '
 import { changeAvatarControl, moveCardBetweenZones } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { appendGameEvents } from './gameEvents';
+import { recomputeContinuousEffects } from './continuousEffects';
 
 export function isFirstPlayerFirstTurn(state: GameState, playerId: string): boolean {
   return state.turnNumber === 1 && state.playerOrder[0] === playerId && state.playerOrder[state.currentTurnPlayerIndex] === playerId;
@@ -58,7 +59,8 @@ export function mainPhaseAdvanceLabel(state: GameState, playerId: string): strin
 export function transitionGamePhase(state: GameState, playerId: string, nextPhase: GameState['currentPhase']): GameState {
   if (!state.players[playerId] || state.playerOrder[state.currentTurnPlayerIndex] !== playerId || state.currentPhase === nextPhase) return state;
   const nextTurnNumber = nextPhase === 'DRAW' && state.currentPhase === 'END' ? state.turnNumber + 1 : state.turnNumber;
-  return appendGameEvents({ ...state, currentPhase: nextPhase }, [
+  const transitioned = recomputeContinuousEffects({ ...state, currentPhase: nextPhase });
+  return appendGameEvents(transitioned, [
     { type: 'PHASE_ENDED', phase: state.currentPhase, playerId, turnNumber: state.turnNumber, eventId: `${state.id}:phase-ended:${state.currentPhase}:${state.turnNumber}:${playerId}` },
     { type: 'PHASE_STARTED', phase: nextPhase, playerId, turnNumber: nextTurnNumber, eventId: `${state.id}:phase-started:${nextPhase}:${nextTurnNumber}:${playerId}` }
   ]);

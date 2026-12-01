@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { CardInstance } from '../../engine/types';
+import { calculateNetPower } from '../../engine/layers';
 import { CardBack } from './botTheme';
 
 interface CardProps {
@@ -90,7 +91,11 @@ export const CardView: React.FC<CardProps> = ({
   const frameGradient = FRAME_GRADIENT[card.color] ?? DEFAULT_FRAME_GRADIENT;
   const badgeSize = BADGE_SIZE[size];
   const showCost = card.type !== 'Magic' && (card.cost ?? 0) > 0;
-  const showPower = (card.power ?? 0) > 0 && (card.type === 'Avatar' || card.type === 'Token');
+  const effectivePower = card.type === 'Avatar' || card.type === 'Token' || card.type === 'Construct'
+    ? calculateNetPower(cardInstance)
+    : (card.power ?? 0);
+  const showPower = (card.type === 'Construct' && card.power !== undefined) ||
+    (effectivePower > 0 && (card.type === 'Avatar' || card.type === 'Token'));
   const showGem = (card.gem ?? 0) > 0;
 
   return (
@@ -162,9 +167,9 @@ export const CardView: React.FC<CardProps> = ({
           {showPower && (
             <span
               className={`absolute bottom-0.5 right-0.5 flex ${badgeSize} items-center justify-center rounded-md border border-red-400/70 bg-slate-950/90 font-black leading-none text-red-300 shadow`}
-              aria-label={`POWER ${card.power}`}
+              aria-label={`POWER ${effectivePower}`}
             >
-              {card.power}
+              {effectivePower}
             </span>
           )}
         </div>

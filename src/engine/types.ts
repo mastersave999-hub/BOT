@@ -52,6 +52,26 @@ export interface ContinuousPowerEffect {
   targetSelf?: boolean;
   /** ต่อเนื่อง "ได้รับ <keyword>": grants a combat keyword while the source stays active. */
   grantKeyword?: string;
+  /** ต่อเนื่อง "ได้รับความสามารถ X และ Y": grants multiple combat keywords while active. */
+  grantKeywords?: string[];
+  /** ต่อเนื่อง "Avatar ... สีX": restricts target to a specific card color. */
+  targetColor?: string;
+  /** ต่อเนื่อง "Avatar ที่มี \"X\" อยู่ใน Text Box": restricts target by mainEffect text. */
+  targetTextIncludes?: string;
+  /** ต่อเนื่อง "Avatar Cost N": restricts target to exact printed Cost. */
+  targetExactCost?: number;
+  /** ต่อเนื่อง "Avatar ที่มี Cost N หรือน้อยกว่า": restricts target to printed Cost <= N. */
+  targetMaxCost?: number;
+  /** ต่อเนื่อง "Gem N": restricts target to exact printed Gem. */
+  targetExactGem?: number;
+  /** ต่อเนื่อง "POWER N": restricts target to exact printed base POWER. */
+  targetExactBasePower?: number;
+  /** ต่อเนื่อง "ในช่วง Battle Phase ฝ่ายเรา": active only during controller's BATTLE phase. */
+  onlyDuringOwnBattlePhase?: boolean;
+  /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone เรา มี \"X\" หรือ \"Y\" N ใบ ขึ้นไป": gates aura on matching ally count. */
+  requiresMinMatchingAvatars?: { names: string[]; count: number };
+  /** ต่อเนื่อง "Avatar เราจะไม่ถูกเปลี่ยนการควบคุม": grants control-change immunity to matched targets. */
+  grantControlChangeImmune?: boolean;
   /** ต่อเนื่อง "นับเป็น Avatar {symbol X} ด้วย": adds an additional effective Symbol. */
   symbolAdd?: string;
   /** ต่อเนื่อง "เพิ่ม POWER ตามจำนวน LIFE Card ฝ่ายเรา ที่ถูกหงายอยู่ ใบละ N". */
@@ -88,9 +108,9 @@ export interface PreventionShield {
   /**
    * Printed condition the destruction must satisfy (e.g. "สว นาโนแมชชีน":
    * not destroyed in battle by an Avatar with POWER less than 10, and not
-   * destroyed by Magic-card abilities).
+   * destroyed by Magic-card abilities; or Construct effect-only immunity).
    */
-  condition?: { attackerPowerLessThan?: number; sourceCardType?: 'Magic' };
+  condition?: { attackerPowerLessThan?: number; sourceCardType?: 'Magic'; effectOnly?: boolean };
 }
 
 export interface CardInstance {

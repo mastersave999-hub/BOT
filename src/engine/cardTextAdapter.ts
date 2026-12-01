@@ -347,30 +347,95 @@ export function parseContinuousPowerEffects(source: string): ContinuousPowerEffe
       targetSelf: true, additionalNames: ['เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา', 'เลอติ๊ก เด็กไม่ชอบแดรคคูลา']
     }];
   }
+  // BT11-073 รูปประจำบ้าน: "ต่อเนื่อง Avatar เราจะไม่ถูกเปลี่ยนการควบคุม"
+  if (/^ต่อเนื่อง\s+Avatar\s+เราจะไม่ถูกเปลี่ยนการควบคุม$/.test(normalized)) {
+    return [{
+      layer: 2, powerMod: 0, targetCardType: 'Avatar', targetController: 'SOURCE_CONTROLLER',
+      grantControlChangeImmune: true
+    }];
+  }
+  // BT12-075 โต๊ะกลมของเหล่าอัศวิน: 4+ "อัศวินโต๊ะกลม" or "เมอลิน" -> own Avatars POWER +1 & control-change immune.
+  const roundTable = normalized.match(/ตราบเท่าที่\s*Avatar Zone\s*เรา\s*มี\s*["“]([^"”]+)["”]\s*หรือ\s*["“]([^"”]+)["”]\s*(\d+)\s*ใบ\s*ขึ้นไป[\s\S]*?POWER\s*\+\s*(\d+)/);
+  if (roundTable) {
+    return [{
+      layer: 2,
+      powerMod: Number(roundTable[4]),
+      targetCardType: 'Avatar',
+      targetController: 'SOURCE_CONTROLLER',
+      requiresMinMatchingAvatars: { names: [roundTable[1].trim(), roundTable[2].trim()], count: Number(roundTable[3]) },
+      grantControlChangeImmune: /ไม่ถูกเปลี่ยนการควบคุม/.test(normalized)
+    }];
+  }
+  // BT08-069 บัลลังก์โอดิน: "แต่ถ้าเป็น \"โอดิน\" POWER +3 แทน" (adds +2 on top of the +1 aura during own Battle Phase).
+  const odinOverride = normalized.match(/^แต่ถ้าเป็น\s*["“]([^"”]+)["”]\s*POWER\s*\+\s*(\d+)\s*แทน$/);
+  if (odinOverride) {
+    return [{
+      layer: 2,
+      powerMod: Math.max(0, Number(odinOverride[2]) - 1),
+      targetCardType: 'Avatar',
+      targetController: 'SOURCE_CONTROLLER',
+      targetNameIncludes: odinOverride[1].trim(),
+      onlyDuringOwnBattlePhase: true
+    }];
+  }
+
+  // Common Construct/Avatar continuous target filters extracted once and shared across aura types.
+  const onlyDuringOwnBattlePhase = /ใน(?:ช่วง)?\s*Battle Phase\s*(?:ฝ่ายเรา|ของเรา|เรา)/i.test(source);
+  const targetColor = source.match(/สี(แดง|ฟ้า|เขียว|ม่วง|ไร้สี)/)?.[1];
+  const targetTextIncludes = source.match(/ที่มี\s*["“]([^"”]+)["”]\s*อยู่ใน\s*Text Box/)?.[1]?.trim();
+  const maxCostMatch = source.match(/Cost\s*(\d+)\s*(?:หรือน้อยกว่า|หรือต่ำกว่า|ลงมา)/i);
+  const exactCostMatch = !maxCostMatch ? source.match(/Cost\s*(\d+)\b/i) : null;
+  const exactGemMatch = source.match(/Gem\s*(\d+)\b/i);
+  const exactBasePowerMatch = source.match(/Gem\s*\d+\s*POWER\s*(\d+)\b/i);
+  const allGrantedKeywords = [...new Set(
+    [...source.matchAll(/(?:ได้รับ(?:ความสามารถ)?|และ)\s*["“]?(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)["”]?/g)]
+      .map(m => m[1])
+  )];
+  const grantKeyword = allGrantedKeywords.length === 1 ? allGrantedKeywords[0] : undefined;
+  const grantKeywords = allGrantedKeywords.length > 1 ? allGrantedKeywords : undefined;
+  const grantControlChangeImmune = /ไม่ถูกเปลี่ยนการควบคุม/.test(source) && /Avatar/.test(source);
+  const power = source.match(/POWER\s*([+-])\s*(\d+)\b/i);
+  const powerModValue = power ? Number(power[2]) * (power[1] === '-' ? -1 : 1) : 0;
+
   // Keyword grants ("ได้รับ สามัคคี"), additional-Symbol statements ("นับเป็น
   // Avatar {symbol X} ด้วย") and count-driven POWER auras ("เพิ่ม POWER ตามจำนวน …")
   // are continuous board effects the aura engine recomputes live.
-  const grantKeyword = source.match(/ได้รับ\s*(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)/)?.[1];
   const symbolAddMatch = source.match(/นับเป็น\s*Avatar\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*ด้วย/);
   const perFaceUpLife = source.match(/เพ[ิื]่ม\s*POWER\s+ตามจำนวน\s*LIFE Card\s*ฝ่ายเรา\s*ที่ถูกหงายอยู่\s*ใบละ\s*(\d+)/);
   const perSymbolCount = source.match(/เพ[ิื]่ม\s*POWER\s+ตามจำนวน\s*Avatar\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*บน Avatar Zone\s*ใบละ\s*(\d+)/);
   const perFieldNamedCount = source.match(/จะ?เพิ่ม(?:ขึ้น)?ตามจำนวน\s*Avatar\s*["“]([^"”]+)["”]\s*ในสนามฝ่ายเรา\s*ใบละ\s*(\d+)/);
   // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"พี่หน่วง\"" gates the aura on a named ally.
   const requiresAllyNamed = source.match(/ตราบเท่าที่\s*Avatar Zone\s*ฝ่ายเรามี\s*["“]([^"”]+)["”]/)?.[1]?.trim();
-  if (grantKeyword || symbolAddMatch || perFaceUpLife || perSymbolCount || perFieldNamedCount) {
+
+  const commonFilters = {
+    ...(onlyDuringOwnBattlePhase ? { onlyDuringOwnBattlePhase: true } : {}),
+    ...(targetColor ? { targetColor } : {}),
+    ...(targetTextIncludes ? { targetTextIncludes } : {}),
+    ...(exactCostMatch ? { targetExactCost: Number(exactCostMatch[1]) } : {}),
+    ...(maxCostMatch ? { targetMaxCost: Number(maxCostMatch[1]) } : {}),
+    ...(exactGemMatch ? { targetExactGem: Number(exactGemMatch[1]) } : {}),
+    ...(exactBasePowerMatch ? { targetExactBasePower: Number(exactBasePowerMatch[1]) } : {}),
+    ...(grantControlChangeImmune ? { grantControlChangeImmune: true } : {})
+  };
+
+  if (allGrantedKeywords.length > 0 || symbolAddMatch || perFaceUpLife || perSymbolCount || perFieldNamedCount) {
     if (!/Avatar|การ์ดใบนี้/.test(source)) return [];
-    const targetSelf = /(?:Avatar|การ์ด)\s+(?:ใบนี้|ตัวนี้)/.test(source);
+    const targetSelf = /(?:Avatar|การ์ด)\s+(?:ใบนี้|ตัวนี้)/.test(source) && !/Avatar\s*(?:ที่มี|ทุกใบ|["“])/.test(source);
+    const namedTarget = targetSelf ? undefined : source.match(/Avatar\s+(?:ชื่อ\s*)?["“]([^"”]+)["”]/)?.[1]?.trim();
     const targetController = targetSelf ? 'SOURCE_CONTROLLER'
       : /ฝ่ายตรงข้าม|ของอีกฝ่าย/.test(source) ? 'OPPONENT'
-        : /ฝ่ายเรา|ของเรา/.test(source) ? 'SOURCE_CONTROLLER' : 'ANY';
+        : /ฝ่ายเรา|ของเรา|เรา/.test(source) ? 'SOURCE_CONTROLLER' : 'ANY';
     const targetSymbols = [...source.matchAll(/\{\s*[Ss]ymbol\s+([^}]+)\}/g)].map(match => match[1].trim()).filter(Boolean);
     return [{
       layer: targetSelf ? 1 : 2,
-      powerMod: 0,
+      powerMod: powerModValue,
       targetCardType: 'Avatar',
       targetController,
+      ...commonFilters,
       ...(targetSelf ? { targetSelf: true } : {}),
+      ...(namedTarget ? { targetNameIncludes: namedTarget } : {}),
       ...(grantKeyword ? { grantKeyword } : {}),
+      ...(grantKeywords ? { grantKeywords } : {}),
       ...(symbolAddMatch ? { symbolAdd: symbolAddMatch[1].trim() } : {}),
       ...(perFaceUpLife ? { perFaceUpLifePower: Number(perFaceUpLife[1]) } : {}),
       ...(perSymbolCount ? { perSymbolCountPower: { symbol: perSymbolCount[1].trim(), amount: Number(perSymbolCount[2]) } } : {}),
@@ -380,7 +445,6 @@ export function parseContinuousPowerEffects(source: string): ContinuousPowerEffe
       ...(requiresAllyNamed ? { requiresAllyNamed } : {})
     }];
   }
-  const power = source.match(/POWER\s*([+-])\s*(\d+)\b/i);
   const symbol = source.match(/เปลี่ยน\s*Symbol(?:\s+ของ\s+Avatar\s+[^\s,]+)?\s*(?:เป็น)?\s*([^,;]+?)(?:\s+(?:ให้|ทุกใบ|ทั้งหมด)|$)/i)?.[1]?.trim();
   if ((!power && !symbol) || !/Avatar/.test(source)) return [];
   const targetSymbols = [...source.matchAll(/\{\s*[Ss]ymbol\s+([^}]+)\}/g)].map(match => match[1].trim()).filter(Boolean);
@@ -391,12 +455,13 @@ export function parseContinuousPowerEffects(source: string): ContinuousPowerEffe
   const namedTarget = targetSelf ? undefined : source.match(/Avatar\s+(?:ชื่อ\s*)?["“]([^"”]+)["”]/)?.[1]?.trim();
   const targetController = selfSymbolChange ? 'ANY' : targetSelf ? 'SOURCE_CONTROLLER'
     : /ฝ่ายตรงข้าม|ของอีกฝ่าย/.test(source) ? 'OPPONENT'
-      : /ฝ่ายเรา|ของเรา/.test(source) ? 'SOURCE_CONTROLLER' : 'ANY';
+      : /ฝ่ายเรา|ของเรา|เรา/.test(source) ? 'SOURCE_CONTROLLER' : 'ANY';
   return [{
     layer: targetSelf ? 1 : 2,
-    powerMod: power ? Number(power[2]) * (power[1] === '-' ? -1 : 1) : 0,
+    powerMod: powerModValue,
     ...(symbol ? { symbolMod: symbol } : {}),
     targetCardType: 'Avatar', targetController,
+    ...commonFilters,
     ...(targetSymbols.length > 1 ? { targetSymbols: [...new Set(targetSymbols)] } : targetSymbols.length === 1 ? { targetSymbol: targetSymbols[0] } : {}),
     ...(namedTarget ? { targetNameIncludes: namedTarget } : {}),
     ...(targetSelf ? { targetSelf: true } : {}),
@@ -603,7 +668,16 @@ function parseClause(source: string): ParsedCardTextClause {
     /^เลือกปฏิบัติ$/.test(source) ||
     /^สามารถใช้การ์ดใบนี้ในเทิร์นฝ่ายตรงข้าม\s*หรือใน Battle Phase เราได้โดยถือว่าเป็นการใช้\s*\{react\}$/u.test(source) ||
     /^2\)\s*ทำลาย\s*การ์ด\s*1\s*ใบ\s*บน Land Magic Zone$/u.test(source) ||
-    /ต่อเนื่อง\s+ถ้าเรามี\s*"[^"]+"\s*อยู่บน Avatar Zone ฝ่ายเรา\s*และ\s*ใน Magic Zone ฝ่ายเรา\s*มี Avatar ของฝ่ายตรงข้ามอยู่\s*:\s*ในช่วง End Phase เรา\s*จั่วการ์ด\s*1\s*ใบ/.test(source);
+    /ต่อเนื่อง\s+ถ้าเรามี\s*"[^"]+"\s*อยู่บน Avatar Zone ฝ่ายเรา\s*และ\s*ใน Magic Zone ฝ่ายเรา\s*มี Avatar ของฝ่ายตรงข้ามอยู่\s*:\s*ในช่วง End Phase เรา\s*จั่วการ์ด\s*1\s*ใบ/.test(source) ||
+    // Construct continuous board rules enforced directly by combatKeywords / continuousEffects / effectResolver:
+    /ต่อเนื่อง\s+ตราบเท่าที่\s*Construct\s*ใบนี้\s*อยู่บน\s*Construct Zone\s*ฝ่ายตรงข้ามไม่สามารถโจมตี\s*LIFE Card\s*เราได้/.test(source) ||
+    /ต่อเนื่อง\s+ผู้เล่นฝ่ายตรงข้ามไม่สามารถใช้\s*ความสามารถ\s*สามัคคี\s*ได้/.test(source) ||
+    /ถ้าบน\s*Avatar Zone\s*ฝ่ายเรามี\s*Avatar\s*ที่มี\s*["“][^"”]+["”]\s*อยู่ใน\s*Text Box\s*การ์ดใบนี้ไม่สามารถถูกทำลาย\s*ด้วยความสามารถของการ์ด/.test(source) ||
+    /ต่อเนื่อง\s+Construct\s*ใบนี้จะถูกทำลายได้จากการถูกโจมตีเท่านั้น/.test(source) ||
+    /ต่อเนื่อง\s+ถ้ามี\s*Avatar\s*["“]จอมเวทย์["”]\s*บน\s*Avatar Zone\s*เรา\s*ฝ่ายตรงข้ามจะไม่สามารถเลือก\s*Construct/.test(source) ||
+    /ต่อเนื่อง\s+ถ้า\s*LIFE Card\s*เราหงายเยอะกว่าฝ่ายตรงข้าม\s*การ์ดใบนี้จะไม่ตกเป็นเป้าการโจมตี/.test(source) ||
+    /ต่อเนื่อง\s+ตราบเท่าที่การ์ดใบนี้อยู่บน\s*Construct Zone\s*ฝ่ายเรา\s*ความสามารถ\s*สอดแนม\s*ของ\s*Construct\s*ฝ่ายเรา\s*เพิ่มขึ้น\s*\d+\s*ใบ/.test(source) ||
+    /เมื่อการ์ดใบนี้ถูกทำลาย\s*ส่ง\s*Avatar\s*ทุกใบบน\s*Avatar Zone\s*ฝ่ายเรา\s*ลงนรก/.test(source);
   const keywords = KEYWORDS.filter(keyword => source.includes(keyword));
   const quotedReferences = [...split.effectText.matchAll(/"([^\"]+)"/g)].map(match => createNameReference(match[1], true));
   const exactNameReferences = [...split.effectText.matchAll(/ชื่อ\s+([^\"“”{},:()]+?)(?=\s+(?:\d+\s*ใบ|จาก|บน|ได้|เท่านั้น)|[,.:：]|$)/g)].map(match => createNameReference(match[1].trim(), false));
@@ -632,7 +706,9 @@ function parseClause(source: string): ParsedCardTextClause {
   const modificationAura = /Avatar[^\n]*สวมใส่การ์ดใบนี้[^\n]*(?:POWER\s*[+-]\s*\d+|เปลี่ยน\s*Symbol)/i.test(source) &&
     /Modification|POWER|Symbol/i.test(source);
   const exactAura = source === 'Avatar เผ่าแมลง สัตว์ รัททาทุย และมนุษย์ POWER +1' ||
-    source === 'Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ POWER +1';
+    source === 'Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ POWER +1' ||
+    source === 'Avatar ที่มี Cost 2 หรือน้อยกว่า ทุกใบใน Avatar Zone ฝ่ายเราได้รับ สามัคคี' ||
+    /^แต่ถ้าเป็น\s*["“][^"”]+["”]\s*POWER\s*\+\s*\d+\s*แทน$/.test(source);
   // A printed static Symbol aura with no timing keyword (e.g. Asgard's Land Magic)
   // is continuous for as long as its source stays on its field zone.
   const staticSymbolAura = !split.costText && !timing.mode && !timing.event && !timing.frequency &&
@@ -663,10 +739,15 @@ function parseClause(source: string): ParsedCardTextClause {
   const effectText = split.effectText.replace(/ความสามารถนี้\s*ถือเป็นการใช้\s+(?:Normal|Modification|React|Land)\s+Magic|โดยถือว่าเป็นการใช้\s+(?:Normal|Modification|React|Land)\s+Magic/gi, '').trim();
   const effects: CardTextEffect[] = [];
   const unresolved: string[] = [];
-  const selfPresenceCondition = /ตราบเท่า(?:ที่)?\s*(?:Avatar\s+|การ์ด)?(?:ใบนี้|ตัวนี้)?\s*อยู่บน Avatar Zone/.test(source);
+  const selfPresenceCondition = /ตราบเท่า(?:ที่)?\s*(?:Avatar\s+|Construct\s+|การ์ด)?(?:ใบนี้|ตัวนี้)?\s*อยู่บน\s*(?:Avatar|Construct)\s*Zone/.test(source);
   const attachedNameCondition = /ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้คือ\s*["“][^"”]+["”]\s*POWER\s*[+-]\s*\d+\s*แทน/u.test(source);
+  const supportedConstructContinuousCondition =
+    /ตราบเท่าที่\s*Avatar Zone\s*เรา\s*มี\s*["“][^"”]+["”]\s*หรือ\s*["“][^"”]+["”]\s*\d+\s*ใบ\s*ขึ้นไป/.test(source) ||
+    /ถ้าบน\s*Avatar Zone\s*ฝ่ายเรามี\s*วอเตอร์แมน\s*การ์ดใบนี้จะไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้/.test(source) ||
+    /^แต่ถ้าเป็น\s*["“][^"”]+["”]\s*POWER\s*\+\s*\d+\s*แทน$/.test(source);
   if (continuousAura && /ถ้า|หาก|ตราบเท่าที่/.test(source) && !selfPresenceCondition && !attachedNameCondition &&
-    !hasAllyNamedAuraCondition(source) && !exactBt08010Cont && !exactBt11003Cont && !exactBt11033Name) {
+    !hasAllyNamedAuraCondition(source) && !exactBt08010Cont && !exactBt11003Cont && !exactBt11033Name &&
+    !supportedConstructContinuousCondition) {
     unresolved.push('continuous board condition is not represented by the supported continuous AST');
   }
   if (/ผู้เล่นทุกคน|ผู้เล่นแต่ละคน/.test(effectText)) unresolved.push('multi-player target resolution is not represented by the supported plan');
@@ -1615,6 +1696,8 @@ export function parseCardText(card: Card): CardTextAdapterResult {
   const continuousEffects = clauses.flatMap(clause => clause.timing.mode === 'CONTINUOUS' ||
     clause.source === 'Avatar เผ่าแมลง สัตว์ รัททาทุย และมนุษย์ POWER +1' ||
     clause.source === 'Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ POWER +1' ||
+    clause.source === 'Avatar ที่มี Cost 2 หรือน้อยกว่า ทุกใบใน Avatar Zone ฝ่ายเราได้รับ สามัคคี' ||
+    /^แต่ถ้าเป็น\s*["“][^"”]+["”]\s*POWER\s*\+\s*\d+\s*แทน$/.test(clause.source) ||
     (!clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.costText &&
       /เปลี่ยน\s*Symbol\s+ของ\s+Avatar\s+ทุกใบ/.test(clause.source))
       ? parseContinuousPowerEffects(clause.source) : []);
@@ -1638,7 +1721,8 @@ export function parseCardText(card: Card): CardTextAdapterResult {
   // their # Rule Texts are enforced directly by the reaction engine and Hell summon resolver.
   const recognizedRuleTexts = ruleTexts.filter(text =>
     /สามารถใช้การ์ด อย่าให้มีครั้งที่ 2 ได้ 1 ใบ ต่อเทิร์น เท่านั้น/.test(text) ||
-    /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(text)).length;
+    /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(text) ||
+    /สามารถมีการ์ดชื่อนี้ใน Construct Zone ได้สูงสุด 3 ใบ/.test(text)).length;
   if (ruleTexts.length - recognizedRuleTexts > executableNameRuleCount) reasons.push('inherent # Rule Text is retained as rule metadata but has no complete executable specification');
   if (taggedMagic.length > 1 || overrideMagic.length > 1) reasons.push('multiple or conflicting Magic type declarations');
   if (taggedMagic.length > 0 && overrideMagic.length > 0 && (taggedMagic.length !== 1 || overrideMagic.length !== 1)) reasons.push('cannot disambiguate mixed Magic-use declarations');

@@ -41,10 +41,12 @@ import {
   declareAttack,
   describeShieldRedirect,
   enterCombatStep5,
+  isUnityBlockedByConstruct,
   payCombatKeyword,
   resolveDeclaredBattle,
   validateAttackTarget
 } from '../../engine/combatKeywords';
+import { dispatchTriggersForEvent } from '../../engine/triggerEngine';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat } from '../../engine/combatEngine';
 import {
   parseCardAbility,
@@ -3304,6 +3306,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         }
       };
       nextState = recomputeContinuousAuras(nextState);
+      const enteredEvent = [...(nextState.gameEvents ?? [])].reverse().find(
+        entry => entry.event.type === 'CONSTRUCT_ENTERED' && entry.event.instanceId === handCard.instanceId
+      )?.event;
+      if (enteredEvent) {
+        nextState = dispatchTriggersForEvent(nextState, enteredEvent);
+      }
       nextState = appendLogs(nextState, [`${me.name} วาง Construct "${handCard.card.name}" ลงใน Construct Zone`], 'CONSTRUCT');
       setGameState(nextState);
       const placedConstruct = nextState.players[meId]?.constructZone.find(c => c.instanceId === handCard.instanceId);
@@ -4076,46 +4084,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     setFocusedOpponentId(current => (current === pod.playerId ? null : pod.playerId));
   };
 
-  // Toggle Construct Activation / Open Detail Inspector for AI Activated Constructs
+  // Open full CardDetailModal on click so players can always inspect Construct cards
+  // and activate any ready engine/AI abilities directly from the card modal (or via the ⚡ สั่งใช้ badge).
   const handleConstructClick = (cons: CardInstance) => {
-    if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
-    if (gameState.reactionWindow || !isMyTurn || gameState.currentPhase !== 'MAIN') {
-      setInspectedCard(cons);
-      return;
-    }
-    const engineAbilities = deriveLegalActivatedAbilities(gameState, meId, cons, 'constructZone');
-    if (engineAbilities.length > 0) {
-      const ready = engineAbilities.find(a => a.canActivate);
-      if (ready) {
-        startActivateEngineAbility(cons, ready);
-        return;
-      }
-      setInspectedCard(cons);
-      return;
-    }
-    if (activeRuleMode === 'HYBRID' && shouldAttemptAiResolution(cons.card)) {
-      setInspectedCard(cons);
-      return;
-    }
-    const abilityWindow = openReactionWindow(
-      gameState,
-      { type: 'ABILITY_USED', actorId: meId, sourceCardName: cons.card.name },
-      { type: 'RESOLVE_ABILITY', actorId: meId, sourceCard: cons, abilityTrigger: 'CONSTRUCT_ACTIVATE' }
-    );
-    if (abilityWindow !== gameState) {
-      setGameState(abilityWindow);
-      showNotification(`ใช้ความสามารถ "${cons.card.name}" — เปิด Reaction Window`);
-      return;
-    }
-    const res = executeCardAbility(gameState, meId, cons, 'CONSTRUCT_ACTIVATE');
-    if (res.logs.length > 0) {
-      const loggedState = appendLogs(res.state, res.logs, 'CONSTRUCT');
-      setGameState(loggedState);
-      noteManualResolutionFromLogs(cons, res.logs, loggedState);
-      showNotification(res.logs[0]);
-    } else {
-      setInspectedCard(cons);
-    }
+    setInspectedCard(cons);
   };
 
   // Phase 6: one clearly identifiable board per opponent. `compact` tightens the zone
@@ -4230,17 +4202,30 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               ))}
               {boardPlayer.constructZone.map(c => {
                 const isConstructTarget = canTargetOpponentConstruct(boardPlayerId, c.instanceId);
+                const constructPower = calculateNetPower(c);
                 return (
-                  <MagicChip
+                  <div
                     key={c.instanceId}
-                    card={c.card}
-                    small
-                    tone="construct"
-                    netPower={calculateNetPower(c)}
-                    isAttackTarget={isConstructTarget}
-                    targetLabel="โจมตี"
-                    onClick={() => isConstructTarget ? handleTargetEnemyConstruct(c, boardPlayerId) : setInspectedCard(c)}
-                  />
+                    className="relative flex shrink-0 flex-col items-center"
+                    aria-label={isConstructTarget ? `โจมตี Construct ${c.card.name} (POWER ${constructPower})` : undefined}
+                  >
+                    <CardView
+                      cardInstance={c}
+                      size="xs"
+                      isOpponent
+                      className={isConstructTarget ? 'ring-2 ring-red-500 shadow-[0_0_12px_rgba(239,68,68,0.5)]' : 'ring-1 ring-emerald-400/50'}
+                      onClick={() => isConstructTarget ? handleTargetEnemyConstruct(c, boardPlayerId) : setInspectedCard(c)}
+                      onInspect={() => setInspectedCard(c)}
+                    />
+                    <span className="mt-0.5 rounded bg-slate-950/90 px-1 text-[7px] font-black text-emerald-300 border border-emerald-500/40">
+                      PWR {constructPower}
+                    </span>
+                    {isConstructTarget && (
+                      <div className="pointer-events-none absolute -top-1.5 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] font-bold text-white shadow">
+                        โจมตี
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -4369,9 +4354,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               )}
             </div>
 
-            {/* Opponent Construct Zone — Constructs are face-up public info, so the chips render inline;
-                tap the header to inspect the full zone modal */}
-            <div className="bot-zone flex min-h-[26px] flex-col justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] transition hover:border-emerald-400">
+            {/* Opponent Construct Zone — full face-up Construct cards; click to inspect or attack */}
+            <div className="bot-zone flex min-h-[26px] flex-col justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] transition hover:border-emerald-400">
               <button
                 type="button"
                 onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
@@ -4382,20 +4366,33 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <span className="font-mono text-[10px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
               </button>
               {boardPlayer.constructZone.length > 0 && (
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar py-1">
                   {boardPlayer.constructZone.map(c => {
                     const isConstructTarget = canTargetOpponentConstruct(boardPlayerId, c.instanceId);
+                    const constructPower = calculateNetPower(c);
                     return (
-                      <MagicChip
+                      <div
                         key={c.instanceId}
-                        card={c.card}
-                        small
-                        tone="construct"
-                        netPower={calculateNetPower(c)}
-                        isAttackTarget={isConstructTarget}
-                        targetLabel="โจมตี"
-                        onClick={() => isConstructTarget ? handleTargetEnemyConstruct(c, boardPlayerId) : setInspectedCard(c)}
-                      />
+                        className="relative flex shrink-0 flex-col items-center"
+                        aria-label={isConstructTarget ? `โจมตี Construct ${c.card.name} (POWER ${constructPower})` : undefined}
+                      >
+                        <CardView
+                          cardInstance={c}
+                          size={compact ? 'xs' : 'sm'}
+                          isOpponent
+                          className={isConstructTarget ? 'ring-2 ring-red-500 shadow-[0_0_14px_rgba(239,68,68,0.5)]' : 'ring-1 ring-emerald-400/50'}
+                          onClick={() => isConstructTarget ? handleTargetEnemyConstruct(c, boardPlayerId) : setInspectedCard(c)}
+                          onInspect={() => setInspectedCard(c)}
+                        />
+                        <span className="mt-0.5 rounded bg-slate-950/90 px-1 text-[8px] font-black text-emerald-300 border border-emerald-500/40">
+                          PWR {constructPower}
+                        </span>
+                        {isConstructTarget && (
+                          <div className="pointer-events-none absolute -top-1.5 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1.5 py-px text-[8px] font-black text-white shadow">
+                            โจมตี
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -4820,25 +4817,47 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           {/* Construct Zone (Left 37%) | Land Magic Zone (Center 26%) | Dark Dimension (Right 37%) */}
           <div className="grid shrink-0 grid-cols-12 gap-1.5 sm:gap-2 sm:my-1 items-stretch">
             {/* Construct Zone (Left ~37% -> 4.5 cols, use col-span-5) */}
-            <div className="bot-zone col-span-5 rounded-xl p-1.5 sm:p-2 flex flex-col justify-between min-h-[2rem] sm:min-h-[56px]">
-              <div className="flex items-center justify-between text-[10px]">
+            <div className="bot-zone col-span-5 rounded-xl p-1.5 sm:p-2 flex flex-col justify-between min-h-[4.25rem] sm:min-h-[7.25rem]">
+              <button
+                type="button"
+                onClick={() => setShowConstructModalPlayerId(meId)}
+                aria-label={`ดูการ์ดใน Construct Zone ของ ${me.name}`}
+                className="flex cursor-pointer items-center justify-between text-[10px] hover:opacity-90"
+              >
                 <span className="font-black tracking-wider text-amber-300">CONSTRUCT</span>
                 <span className="font-mono text-[10px] text-slate-200">{me.constructZone.length}/3</span>
-              </div>
-              <div className="flex items-center gap-1.5 mt-1 overflow-x-auto no-scrollbar">
+              </button>
+              <div className="flex flex-1 items-center justify-center sm:justify-start gap-1.5 sm:gap-2 mt-1 overflow-x-auto no-scrollbar py-0.5">
                 {me.constructZone.length === 0 ? null : (
                   me.constructZone.map(cons => {
-                    const hasReady = deriveLegalActivatedAbilities(gameState, meId, cons, 'constructZone').some(a => a.canActivate);
+                    const readyConstructAbility =
+                      isMyTurn && !gameState.reactionWindow
+                        ? deriveLegalActivatedAbilities(gameState, meId, cons, 'constructZone').find(a => a.canActivate)
+                        : undefined;
                     return (
-                      <MagicChip
-                        key={cons.instanceId}
-                        card={cons.card}
-                        displayName={cons.nameOverride}
-                        tone="construct"
-                        netPower={calculateNetPower(cons)}
-                        hasReadyAbility={hasReady}
-                        onClick={() => handleConstructClick(cons)}
-                      />
+                      <div key={cons.instanceId} className="relative flex shrink-0 flex-col items-center">
+                        <CardView
+                          cardInstance={cons}
+                          size={isCompactViewport ? 'xs' : 'sm'}
+                          className={readyConstructAbility ? 'ring-2 ring-amber-400/80 shadow-[0_0_12px_rgba(251,191,36,0.35)]' : ''}
+                          onClick={() => handleConstructClick(cons)}
+                          onInspect={() => setInspectedCard(cons)}
+                        />
+                        {readyConstructAbility && (
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              startActivateEngineAbility(cons, readyConstructAbility);
+                            }}
+                            title={readyConstructAbility.label}
+                            className="absolute -top-2 right-0 z-30 inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-[8px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
+                          >
+                            <Zap className="h-2.5 w-2.5" />
+                            สั่งใช้
+                          </button>
+                        )}
+                      </div>
                     );
                   })
                 )}
@@ -5025,7 +5044,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                                 โจมตี!
                               </div>
                             )}
-                            {selectedAttackerId && selectedAttackerId !== occupant.instanceId && !occupant.isRested && avatarHasKeyword(occupant, 'สามัคคี') && (
+                            {selectedAttackerId && selectedAttackerId !== occupant.instanceId && !occupant.isRested && avatarHasKeyword(occupant, 'สามัคคี', gameState.turnNumber) && !isUnityBlockedByConstruct(gameState, meId) && (
                               <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-red-600 text-white font-bold text-[8px] px-1.5 py-0.5 rounded shadow animate-bounce">
                                 คลิกใช้สามัคคี
                               </div>

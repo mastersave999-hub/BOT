@@ -211,8 +211,14 @@ export function insertAvatarAtSlot(
 export function validateConstructZone(player: Pick<PlayerState, 'constructZone'>): string | null {
   const constructs = player.constructZone;
   if (constructs.length > 3) return 'Construct Zone limit is 3';
-  const names = constructs.map(card => card.card.name);
-  if (new Set(names).size !== names.length) return 'Construct names must be unique per player';
+  const seenNames = new Set<string>();
+  for (const card of constructs) {
+    const allowsDuplicates = /สามารถมีการ์ดชื่อนี้ใน\s*Construct Zone\s*ได้สูงสุด\s*3\s*ใบ/.test(card.card.mainEffect ?? '');
+    if (!allowsDuplicates && seenNames.has(card.card.name)) {
+      return 'Construct names must be unique per player';
+    }
+    seenNames.add(card.card.name);
+  }
   if (constructs.some(card => card.card.type !== 'Construct')) return 'Construct Zone contains a non-Construct card';
   return null;
 }
@@ -800,7 +806,26 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     type: 'TOKEN_DESTROYED', instanceId: card.instanceId, playerId: sourcePlayerId!,
     eventId: `${state.id}:${state.gameEvents?.length ?? 0}:token-destroyed:${card.instanceId}`
   });
-  return { ok: true, state: appendGameEvents(next, events) };
+  let finalState = appendGameEvents(next, events);
+  // SD06-018 ค่ายบางระจัน: when this Construct is destroyed, send all own Avatars on Avatar Zone to Hell.
+  if (sourceZone === 'constructZone' && card.card.type === 'Construct' && request.destination === 'hell' &&
+    (exitCause === 'EFFECT' || exitCause === 'COMBAT') && sourcePlayerId &&
+    /เมื่อการ์ดใบนี้ถูกทำลาย\s*ส่ง\s*Avatar\s*ทุกใบบน\s*Avatar Zone\s*ฝ่ายเรา\s*ลงนรก/.test(card.card.mainEffect ?? '')) {
+    const ownAvatars = [...(finalState.players[sourcePlayerId]?.avatarZone ?? [])];
+    for (const avatar of ownAvatars) {
+      const sent = moveCardBetweenZones(finalState, {
+        instanceId: avatar.instanceId,
+        actorId: sourcePlayerId,
+        destination: 'hell',
+        destinationPlayerId: avatar.originalOwnerId ?? avatar.ownerId,
+        effectMove: true,
+        cause: 'EFFECT',
+        skipExitPrevention: true
+      });
+      if (sent.ok) finalState = sent.state;
+    }
+  }
+  return { ok: true, state: finalState };
 }
 
 export interface GemPaidPlayResult extends ZoneMoveResult {
