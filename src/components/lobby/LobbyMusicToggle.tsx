@@ -28,26 +28,13 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
 
   useEffect(() => {
     if (!sliderOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-      const inside = containerRef.current && (
-        path.includes(containerRef.current) ||
-        (target ? containerRef.current.contains(target) : false)
-      );
-      if (!inside) {
-        setSliderOpen(false);
-      }
-    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setSliderOpen(false);
       }
     };
-    window.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [sliderOpen]);
@@ -112,13 +99,17 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
       </div>
 
       {sliderOpen && (
-        <div
-          role="dialog"
-          aria-label="ปรับระดับเสียงเพลงล็อบบี้"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-amber-500/35 bg-slate-950/95 p-3 text-left shadow-2xl backdrop-blur-md"
-        >
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setSliderOpen(false)}
+            className="fixed inset-0 z-40"
+          />
+          <div
+            role="dialog"
+            aria-label="ปรับระดับเสียงเพลงล็อบบี้"
+            className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-amber-500/35 bg-slate-950/95 p-3 text-left shadow-2xl backdrop-blur-md"
+          >
           <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-300">
             <span>ระดับเสียงเพลง</span>
             <span className="tabular-nums text-amber-300">{muted ? 'ปิดอยู่' : `${volumePct}%`}</span>
@@ -156,7 +147,8 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({ compact = fa
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
-        </div>
+          </div>
+        </>
       )}
     </div>
   );
