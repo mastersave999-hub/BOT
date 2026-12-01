@@ -19,7 +19,7 @@ export interface GemPaymentValidation {
   effectiveSelectedIds?: string[];
 }
 
-const COLORLESS_GEM_COLORS = new Set(['ไร้สี', 'สีขาว', 'ขาว', 'colorless', 'white']);
+const COLORLESS_GEM_COLORS = new Set(['ไร้สี', 'ไม่มีสี', 'สีขาว', 'ขาว', 'colorless', 'white']);
 
 export function isColorlessGemColor(color: string | null | undefined): boolean {
   if (!color) return false;
@@ -37,6 +37,11 @@ export function resolveEffectiveGemColor(
   if (rawGemColor) {
     return isColorlessGemColor(rawGemColor) ? 'ไร้สี' : rawGemColor;
   }
+  // Magic GEM color is strictly independent of card color (e.g. SD09-013..020 carry
+  // card.color='เขียว' with printed white/colorless GEMs). Only explicit gemColor is colored.
+  if (paymentCard.card.type === 'Magic') {
+    return 'ไร้สี';
+  }
   const rawCardColor = paymentCard.card.color?.trim();
   if (rawCardColor) {
     return isColorlessGemColor(rawCardColor) ? 'ไร้สี' : rawCardColor;
@@ -49,6 +54,9 @@ export function getGemPaymentCardUnavailableReason(
   targetCard: CardInstance,
   options: GemPaymentOptions = {}
 ): string | null {
+  if (paymentCard.instanceId === targetCard.instanceId) {
+    return 'ไม่สามารถใช้การ์ดที่จะลงมาจ่าย Cost ให้ตัวเองได้';
+  }
   if (targetCard.card.type !== 'Avatar' && targetCard.card.type !== 'Construct') {
     return 'GEM ใช้ได้กับ Avatar หรือ Construct เท่านั้น';
   }
@@ -67,6 +75,18 @@ export function getGemPaymentCardUnavailableReason(
   }
 
   return null;
+}
+
+/**
+ * Single shared GEM payment eligibility check across Avatar Summoning,
+ * Construct Building, engine validation, AI planning, and payment UI.
+ */
+export function isCardEligibleForGemPayment(
+  paymentCard: CardInstance,
+  targetCard: CardInstance,
+  options: GemPaymentOptions = {}
+): boolean {
+  return getGemPaymentCardUnavailableReason(paymentCard, targetCard, options) === null;
 }
 
 export function getSelectedGemTotal(hand: CardInstance[], selectedIds: string[]): number {
@@ -94,7 +114,7 @@ export function trimGemPaymentToMinimal(
   const byId = new Map(hand.map(card => [card.instanceId, card]));
   const selected = selectedIds
     .map(id => byId.get(id))
-    .filter((card): card is CardInstance => !!card && getGemPaymentCardUnavailableReason(card, targetCard, options) === null);
+    .filter((card): card is CardInstance => !!card && isCardEligibleForGemPayment(card, targetCard, options));
   const removed = new Set<string>();
   let total = selected.reduce((sum, card) => sum + (card.card.gem ?? 0), 0);
   const ascending = [...selected].sort((left, right) => (left.card.gem ?? 0) - (right.card.gem ?? 0));
@@ -124,8 +144,7 @@ export function validateGemPayment(
   if (requiredCost === 0) return { valid: selectedIds.length === 0, total: 0, exactGemPaid: false };
 
   const paymentCards = selectedIds.map(instanceId => hand.find(card => card.instanceId === instanceId));
-  if (paymentCards.some(card => !card || card.instanceId === targetCard.instanceId ||
-    getGemPaymentCardUnavailableReason(card, targetCard, options) !== null)) {
+  if (paymentCards.some(card => !card || !isCardEligibleForGemPayment(card, targetCard, options))) {
     return { ...invalid, total: getSelectedGemTotal(hand, selectedIds) };
   }
 
@@ -166,8 +185,7 @@ export function canPayCost(
   if (targetCard.card.type !== 'Avatar' && targetCard.card.type !== 'Construct') return false;
 
   const candidates = hand
-    .filter(card => card.instanceId !== targetCard.instanceId && (card.card.gem ?? 0) > 0 &&
-      getGemPaymentCardUnavailableReason(card, targetCard, options) === null)
+    .filter(card => isCardEligibleForGemPayment(card, targetCard, options))
     .sort((left, right) => (right.card.gem ?? 0) - (left.card.gem ?? 0))
     .slice(0, 16);
 

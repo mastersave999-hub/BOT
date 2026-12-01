@@ -15,7 +15,11 @@ import type {
 import { describeManualOverrideAction } from '../../engine/hybridMode';
 import { parseCardText } from '../../engine/cardTextAdapter';
 import { getColorlessGemInstanceIds, getEffectiveCost, getSummonSlotCount } from '../../engine/gameRules';
-import { validateGemPayment } from '../../engine/gemPayment';
+import {
+  getGemPaymentCardUnavailableReason,
+  resolveEffectiveGemColor,
+  validateGemPayment
+} from '../../engine/gemPayment';
 import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { ClassificationBadge, OrnamentDivider } from './botTheme';
 
@@ -1335,13 +1339,24 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
             <div className="grid grid-cols-1 gap-1 max-h-40 overflow-y-auto">
               {survivalPaymentPool.map(card => {
                 const isSelected = selectedCosts.includes(card.instanceId);
+                const unavailableReason = getGemPaymentCardUnavailableReason(card, selectedBlueAvatar, {
+                  colorlessGemInstanceIds: survivalColorlessIds
+                });
+                const gemColorLabel = resolveEffectiveGemColor(card, {
+                  colorlessGemInstanceIds: survivalColorlessIds
+                });
+                const canToggle = isSelected || !unavailableReason;
                 return (
                   <button
                     key={card.instanceId}
                     type="button"
+                    disabled={!canToggle}
                     aria-pressed={isSelected}
-                    onClick={() => toggleSelection(card.instanceId, selectedCosts, setSelectedCosts, survivalPaymentPool.length)}
-                    className={`text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
+                    onClick={() => {
+                      if (!canToggle) return;
+                      toggleSelection(card.instanceId, selectedCosts, setSelectedCosts, survivalPaymentPool.length);
+                    }}
+                    className={`text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition disabled:cursor-not-allowed disabled:opacity-50 ${
                       isSelected
                         ? 'border-emerald-400 bg-emerald-950/60 text-emerald-100'
                         : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-500/60'
@@ -1349,8 +1364,11 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                   >
                     <span className="font-bold">{card.card.name}</span>
                     <span className="text-[9px] text-slate-400 block">
-                      GEM {card.card.gem ?? 0} · สี{card.card.gemColor ?? card.card.color}
+                      {card.card.type} · GEM {card.card.gem ?? 0} ({gemColorLabel === 'ไร้สี' ? 'ไร้สี' : `สี${gemColorLabel}`})
                     </span>
+                    {unavailableReason && (
+                      <span className="text-[9px] text-rose-300 block">{unavailableReason}</span>
+                    )}
                   </button>
                 );
               })}

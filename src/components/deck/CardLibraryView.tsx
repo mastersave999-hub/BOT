@@ -269,7 +269,10 @@ export const CardLibraryView: React.FC<CardLibraryViewProps> = ({
                   <div className="space-y-1 p-2">
                     <p className="truncate text-xs font-bold text-slate-100">{card.name}</p>
                     <p className="truncate text-[10px] text-slate-400 tabular-nums">
-                      {card.type} · {card.color} · Cost {card.cost ?? 0}
+                      {card.type} · {card.color}
+                      {card.type === 'Magic'
+                        ? ` · GEM ${card.gem ?? 0}`
+                        : ` · Cost ${card.cost ?? 0} · GEM ${card.gem ?? 0}`}
                       {card.power ? ` · PWR ${card.power}` : ''}
                     </p>
                   </div>

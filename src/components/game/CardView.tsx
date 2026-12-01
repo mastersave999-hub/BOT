@@ -74,7 +74,7 @@ export const CardView: React.FC<CardProps> = ({
   const displayName = cardInstance.nameOverride ?? card.name;
   const frameGradient = FRAME_GRADIENT[card.color] ?? DEFAULT_FRAME_GRADIENT;
   const badgeSize = BADGE_SIZE[size];
-  const showCost = (card.cost ?? 0) > 0;
+  const showCost = card.type !== 'Magic' && (card.cost ?? 0) > 0;
   const showPower = (card.power ?? 0) > 0 && (card.type === 'Avatar' || card.type === 'Token');
   const showGem = (card.gem ?? 0) > 0;
 

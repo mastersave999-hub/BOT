@@ -16,6 +16,7 @@ import type {
   ReactionWindow
 } from './types';
 import { appendGameEvents } from './gameEvents';
+import canonicalCatalogData from '../../cards_clean.json';
 
 const REACT_MAGIC_TIMING_TEXT = /โดยถือว่าเป็นการใช้\s*React Magic|ถือว่าเป็นการใช้\s*React Magic|โดยถือว่าเป็นการใช้\s*\{react\}/;
 const OPPONENT_TURN_TEXT = /เทิร์นฝ่ายตรงข้าม|เทิร์นอีกฝ่าย/;
@@ -237,11 +238,46 @@ export function isCanonicalReactMagic(card: Card): boolean {
   );
 }
 
-export function normalizeCanonicalCard(card: Card): Card {
-  if (isCanonicalReactMagic(card) && card.subtype !== 'React') {
-    return { ...card, subtype: 'React' };
+let canonicalMagicByKey: Map<string, Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'>> | null = null;
+let canonicalMagicById: Map<string, Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'>> | null = null;
+
+function getCanonicalMagicRecord(card: Card): Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'> | undefined {
+  if (!canonicalMagicByKey || !canonicalMagicById) {
+    canonicalMagicByKey = new Map();
+    canonicalMagicById = new Map();
+    for (const raw of canonicalCatalogData as Array<Partial<Card>>) {
+      if (raw.type !== 'Magic' || !raw.printId || !raw.name) continue;
+      const entry = {
+        name: raw.name,
+        cost: raw.cost ?? 0,
+        gem: raw.gem ?? 0,
+        gemColor: raw.gemColor ?? null
+      };
+      canonicalMagicByKey.set(`${raw.printId}|${raw.rarity ?? ''}`, entry);
+      if (!canonicalMagicById.has(raw.printId)) {
+        canonicalMagicById.set(raw.printId, entry);
+      }
+    }
   }
-  return card;
+  const exact = canonicalMagicByKey.get(`${card.printId}|${card.rarity ?? ''}`) ?? canonicalMagicById.get(card.printId);
+  return exact && exact.name === card.name ? exact : undefined;
+}
+
+export function normalizeCanonicalCard(card: Card): Card {
+  let next = card;
+  if (isCanonicalReactMagic(next) && next.subtype !== 'React') {
+    next = { ...next, subtype: 'React' };
+  }
+  if (next.type === 'Magic') {
+    const canonical = getCanonicalMagicRecord(next);
+    if (
+      canonical &&
+      (next.gem !== canonical.gem || next.cost !== canonical.cost || (next.gemColor ?? null) !== (canonical.gemColor ?? null))
+    ) {
+      next = { ...next, cost: canonical.cost, gem: canonical.gem, gemColor: canonical.gemColor };
+    }
+  }
+  return next;
 }
 
 export function effectiveMagicSubtype(card: Card): NonNullable<Card['subtype']> {

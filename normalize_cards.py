@@ -41,18 +41,38 @@ for c in cards:
 
     img_url = get_official_card_image_url(print_id, rare)
 
+    card_type = c.get('type', '').strip()
+    card_color = c.get('color', '').strip() if c.get('color') else 'ไร้สี'
+    raw_gem_color = c.get('gemColor').strip() if isinstance(c.get('gemColor'), str) and c.get('gemColor').strip() else None
+
+    if card_type == 'Magic':
+        # Official BotTCG raw JSON (cdn.bottcg.com/data/cards.*.json) stores Magic GEM count
+        # in the raw `cost` key and omits `gem` (confirmed in bottcg.com frontend:
+        # `s = e => "Life"===e.type ? -1 : "Magic"===e.type ? e.cost : e.gem`).
+        # Per Rulebook v3.2 p.4, Magic cards have NO casting Cost (cost = 0), only Subtype + GEM.
+        raw_magic_gem = c.get('gem') if c.get('gem') is not None else c.get('cost')
+        norm_cost = 0
+        norm_gem = raw_magic_gem if raw_magic_gem is not None else 0
+        # Never infer Magic GEM color from card color (e.g. SD09-013..020 have color='เขียว'
+        # in raw JSON but printed white/colorless GEMs). Only explicit raw `gemColor` is colored.
+        norm_gem_color = raw_gem_color if raw_gem_color else ('ไร้สี' if norm_gem > 0 else None)
+    else:
+        norm_cost = c.get('cost', 0) if c.get('cost') is not None else 0
+        norm_gem = c.get('gem', 0) if c.get('gem') is not None else 0
+        norm_gem_color = raw_gem_color or (card_color if c.get('color') else None)
+
     norm_card = {
         'printId': print_id,
         'name': c.get('name', '').strip(),
-        'type': c.get('type', '').strip(),
+        'type': card_type,
         'subtype': c.get('subtype', '').strip() if c.get('subtype') else None,
         'soi': c.get('soi', 1),
-        'cost': c.get('cost', 0) if c.get('cost') is not None else 0,
-        'gem': c.get('gem', 0) if c.get('gem') is not None else 0,
-        'gemColor': c.get('gemColor') or c.get('color'),
+        'cost': norm_cost,
+        'gem': norm_gem,
+        'gemColor': norm_gem_color,
         'power': c.get('power', 0) if c.get('power') is not None else 0,
         'symbol': c.get('symbol', '').strip() if c.get('symbol') else None,
-        'color': c.get('color', '').strip() if c.get('color') else 'ไร้สี',
+        'color': card_color,
         'rarity': rare,
         'dropRate': c.get('dropRate', ''),
         'mainEffect': effect,
@@ -71,4 +91,25 @@ with open('cards_clean.json', 'w', encoding='utf-8') as f:
 with open('src/engine/sampleCards.json', 'w', encoding='utf-8') as f:
     json.dump(normalized[:80], f, ensure_ascii=False, indent=2)
 
-print(f'Successfully updated 2014 cards with official image URLs.')
+# Keep starterDeck.json synchronized with the authoritative normalized catalog.
+catalog_by_key = {(card['printId'], card['rarity']): card for card in normalized}
+catalog_by_id = {}
+for card in normalized:
+    catalog_by_id.setdefault(card['printId'], card)
+
+with open('src/engine/starterDeck.json', 'r', encoding='utf-8') as f:
+    starter_deck = json.load(f)
+
+for zone_key in ('mainDeck', 'lifeDeck'):
+    if zone_key in starter_deck and isinstance(starter_deck[zone_key], list):
+        starter_deck[zone_key] = [
+            catalog_by_key.get((entry.get('printId'), entry.get('rarity')))
+            or catalog_by_id.get(entry.get('printId'))
+            or entry
+            for entry in starter_deck[zone_key]
+        ]
+
+with open('src/engine/starterDeck.json', 'w', encoding='utf-8') as f:
+    json.dump(starter_deck, f, ensure_ascii=False, indent=2)
+
+print(f'Successfully normalized {len(normalized)} cards (including Magic GEM & gemColor) and synced sampleCards.json & starterDeck.json.')
