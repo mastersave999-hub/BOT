@@ -479,6 +479,17 @@ function hasEligibleReactiveFieldOrHandAbility(
     if (hasActivatedShield) return true;
   }
 
+  // 1b) Awake โล่มนุษย์ (Bodyguard) on defending player's Avatar Zone during attack declaration / targeting
+  if ((trigger.type === 'ATTACK_DECLARED' || trigger.type === 'AVATAR_TARGETED') && trigger.actorId !== playerId) {
+    const hasAwakeBodyguard = player.avatarZone.some(avatar =>
+      !avatar.isRested &&
+      (avatar.abilitiesBlankedUntilTurnNumber === undefined || avatar.abilitiesBlankedUntilTurnNumber < state.turnNumber) &&
+      ((avatar.card.mainEffect ?? '').includes('โล่มนุษย์') ||
+        (avatar.keywordGrants ?? []).some(grant => grant.keyword === 'โล่มนุษย์'))
+    );
+    if (hasAwakeBodyguard) return true;
+  }
+
   // 2) Hand-activated LIFE_ATTACK responses (e.g. BT11-024 เพนกวิ้น ฮัท while Critical)
   if (trigger.type === 'LIFE_ATTACK' && trigger.actorId !== playerId && player.isCritical) {
     const hasLifeHandAbility = player.hand.some(card => {

@@ -32,6 +32,7 @@ import {
 import { CardView } from './CardView';
 import { CardDetailModal } from './CardDetailModal';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
+import { ReactionWindowBanner } from './ReactionWindowBanner';
 import { executeDrawPhase, eliminatePlayer, finishEndPhaseTurn, mainPhaseAdvanceLabel, nextPhaseAfterMain, transitionGamePhase } from '../../engine/turnEngine';
 import {
   battlePower,
@@ -2619,7 +2620,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (!window) return;
 
     const parsed = parseCardAbility(handCard.card);
-    const triggerTargetId = window.trigger.targetInstanceId;
+    const triggerTargetId = window.trigger.targetInstanceId ?? window.trigger.sourceInstanceId;
     if (!isHost && link) {
       if (parsed.needsTargetAvatar) {
         setPendingAbility({
@@ -3502,15 +3503,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       {
         type: 'ATTACK_DECLARED',
         actorId: meId,
+        sourceInstanceId: avatar.instanceId,
         targetInstanceId: avatar.instanceId,
         targetCardName: avatar.card.name,
         sourceCardName: avatar.card.name
       },
-      { type: 'START_ATTACK', actorId: meId, sourceCard: avatar }
+      { type: 'START_ATTACK', actorId: meId, sourceCard: avatar },
+      { forceOpen: true }
     );
-    if (attackWindow !== declared) {
+    if (attackWindow !== declared || declared.reactionWindow) {
       setGameState(attackWindow);
-      showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" — Avatar เข้าสภาพนอน เปิด Reaction Window`);
+      showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" — เปิดจังหวะตอบโต้ให้คู่แข่ง`);
       return;
     }
 
@@ -4607,70 +4610,21 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             )
           : [];
         const reactiveAbilities = [...reactiveHandAbilities, ...reactiveFieldAbilities];
-        const hasReactiveFieldAbility = isMyPriority && (
-          reactiveAbilities.length > 0 ||
-          me.avatarZone.some(a =>
-            (!a.isRested && avatarHasKeyword(a, 'โล่มนุษย์', gameState.turnNumber) && (rw.trigger.type === 'ATTACK_DECLARED' || rw.trigger.type === 'AVATAR_TARGETED')) ||
-            (a.preventionShields?.some(s => s.kind === 'DESTRUCTION' && s.mode === 'ACTIVATED' && s.usesRemaining !== 0) && rw.trigger.type === 'AVATAR_WOULD_BE_DESTROYED')
-          )
+        const hasBodyguardOrShield = isMyPriority && me.avatarZone.some(a =>
+          (!a.isRested && avatarHasKeyword(a, 'โล่มนุษย์', gameState.turnNumber) && (rw.trigger.type === 'ATTACK_DECLARED' || rw.trigger.type === 'AVATAR_TARGETED')) ||
+          (a.preventionShields?.some(s => s.kind === 'DESTRUCTION' && s.mode === 'ACTIVATED' && s.usesRemaining !== 0) && rw.trigger.type === 'AVATAR_WOULD_BE_DESTROYED')
         );
-        const passedRoot = !!rw.rootTimingPassedPlayerIds?.includes(meId) && (rw.chain?.length ?? 0) > 0;
         return (
-          <section aria-label="Reaction Chain" aria-live="polite" className="z-30 flex flex-col gap-2 border-b border-amber-500/40 bg-amber-950/95 px-3 py-2 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <strong>Reaction Window · {rw.trigger.type}</strong>
-                <span>สิทธิ์: {gameState.players[rw.priorityPlayerId]?.name ?? 'ผู้เล่น'}</span>
-                <span>
-                  {isMyPriority
-                    ? `${eligibleReactCards.length + reactiveAbilities.length} ตัวเลือกที่ใช้ได้${hasReactiveFieldAbility ? ' · มีความสามารถตอบโต้พร้อมใช้' : ''}`
-                    : 'รอคู่แข่ง'}
-                </span>
-                {isMyPriority && passedRoot && (
-                  <span className="rounded bg-amber-900/80 px-1.5 py-0.5 text-[10px] text-amber-200">
-                    ตอบโต้ได้เฉพาะการ์ด/ความสามารถที่เพิ่งสั่งใช้
-                  </span>
-                )}
-              </div>
-              <ol aria-label="ลำดับ Chain จากใบแรกไปใบล่าสุด" className="flex max-w-full items-center gap-1 overflow-x-auto">
-                <li className="shrink-0 rounded border border-slate-500/60 bg-slate-900 px-2 py-1 text-[10px] text-slate-200">
-                  0 · การกระทำเดิม
-                </li>
-                {(rw.chain ?? []).map((entry, index) => {
-                  const isReact = entry.entryType === 'REACT_MAGIC';
-                  const label = isReact ? entry.sourceCard.card.name : `${entry.entryType === 'TRIGGER_ABILITY' ? 'Trigger' : 'Ability'} · ${entry.triggerId}`;
-                  const entryId = isReact ? entry.sourceCard.instanceId : entry.triggerId;
-                  return (
-                    <li key={`${entryId}-${index}`} className="shrink-0 rounded border border-amber-300/50 bg-amber-900/70 px-2 py-1 text-[10px] font-semibold">
-                      {index + 1} · {label}{!isReact && entry.cancelled ? ' · ยกเลิกแล้ว' : ''}
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-            {isMyPriority && (
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {reactiveAbilities.map(({ card, ability }) => (
-                  <button
-                    key={`${card.instanceId}-${ability.abilityIndex}`}
-                    type="button"
-                    onClick={() => startActivateEngineAbility(card, ability)}
-                    className="min-h-9 inline-flex items-center gap-1 rounded-md border border-emerald-300/70 bg-emerald-400 px-3 py-1 font-bold text-slate-950 hover:bg-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span>ใช้ {card.nameOverride ?? card.card.name}</span>
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={handleReactionPass}
-                  className="min-h-9 shrink-0 rounded-md border border-amber-300/60 bg-amber-400 px-3 py-1 font-bold text-slate-950 hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                >
-                  ผ่าน / ไม่ตอบโต้
-                </button>
-              </div>
-            )}
-          </section>
+          <ReactionWindowBanner
+            gameState={gameState}
+            meId={meId}
+            eligibleReactCards={eligibleReactCards}
+            reactiveAbilities={reactiveAbilities}
+            hasBodyguardOrShield={hasBodyguardOrShield}
+            onPlayReactCard={handleReactionCard}
+            onActivateAbility={startActivateEngineAbility}
+            onPass={handleReactionPass}
+          />
         );
       })()}
 
