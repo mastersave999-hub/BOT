@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
-import { ClerkProvider } from '@clerk/nextjs';
-import { thTH } from '@clerk/localizations';
+import { connection } from 'next/server';
+import { ClerkAuthProvider } from '../components/auth/ClerkAuthProvider';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -24,15 +24,14 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
 };
 
-// Clerk is optional: without keys the app runs in guest mode (local decks only)
-// instead of crashing. When keys exist, behavior is identical to before.
-const CLERK_ENABLED = !!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
-
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  await connection();
+  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+
   return (
     <html lang="th">
       <head>
@@ -44,7 +43,7 @@ export default function RootLayout({
         />
       </head>
       <body className="antialiased bg-slate-950 text-slate-100 overflow-x-hidden font-kanit">
-        {CLERK_ENABLED ? <ClerkProvider localization={thTH}>{children}</ClerkProvider> : children}
+        <ClerkAuthProvider publishableKey={publishableKey}>{children}</ClerkAuthProvider>
       </body>
     </html>
   );

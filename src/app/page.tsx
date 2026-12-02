@@ -9,6 +9,7 @@ import { CardLibraryView } from '../components/deck/CardLibraryView';
 import { MatchmakingLobby } from '../components/lobby/MatchmakingLobby';
 import { RulebookModal } from '../components/game/RulebookModal';
 import { AuthModal } from '../components/auth/AuthModal';
+import { useClerkEnabled } from '../components/auth/ClerkAuthProvider';
 import { ProfileMenu } from '../components/auth/ProfileMenu';
 import { FriendsScreen, FRIENDS_KEY } from '../components/friends/FriendsScreen';
 import { GameState, Card, PlayerState } from '../engine/types';
@@ -110,10 +111,6 @@ function buildOnlineState(mode: RoomMode, setups: PlayerSetup[]): GameState {
   };
 }
 
-// Clerk is optional: without a publishable key the app renders in guest mode
-// (local decks only) instead of crashing inside Clerk hooks.
-const CLERK_ENABLED = !!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
-
 interface ClerkAuth {
   isLoaded: boolean;
   isSignedIn: boolean;
@@ -121,8 +118,9 @@ interface ClerkAuth {
 }
 
 export default function Home() {
-  if (!CLERK_ENABLED) {
-    return <HomeShell clerk={{ isLoaded: true, isSignedIn: false, signOut: async () => {} }} />;
+  const clerkEnabled = useClerkEnabled();
+  if (!clerkEnabled) {
+    return <HomeShell clerkEnabled={false} clerk={{ isLoaded: true, isSignedIn: false, signOut: async () => {} }} />;
   }
   return <ClerkHomeShell />;
 }
@@ -130,10 +128,10 @@ export default function Home() {
 function ClerkHomeShell() {
   const { isLoaded: isClerkLoaded, isSignedIn } = useUser();
   const { signOut } = useClerk();
-  return <HomeShell clerk={{ isLoaded: isClerkLoaded, isSignedIn, signOut }} />;
+  return <HomeShell clerkEnabled={true} clerk={{ isLoaded: isClerkLoaded, isSignedIn, signOut }} />;
 }
 
-function HomeShell({ clerk }: { clerk: ClerkAuth }) {
+function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: ClerkAuth }) {
   const [currentView, setCurrentView] = useState<'HOME' | 'DECK_BUILDER' | 'LIBRARY' | 'FRIENDS' | 'LOBBY' | 'GAME'>('HOME');
   const [gameMode, setGameMode] = useState<'DUEL' | 'AD_MUA'>('DUEL');
   const [initialGameState, setInitialGameState] = useState<GameState | null>(null);
@@ -145,10 +143,25 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
   const [resumableMatch, setResumableMatch] = useState<StoredLocalMatch | null>(null);
 
   const { isLoaded: isClerkLoaded, isSignedIn } = clerk;
-  const { data: user = null, mutate: mutateUser } = useSWR<UserAccount | null>(
+  const {
+    data: user = null,
+    error: userError,
+    isLoading: isUserLoading,
+    isValidating: isUserValidating,
+    mutate: mutateUser,
+  } = useSWR<UserAccount | null>(
     isClerkLoaded && isSignedIn ? 'current-user' : null,
     getCurrentUser,
   );
+  const [clerkLoadTimedOut, setClerkLoadTimedOut] = useState(false);
+  useEffect(() => {
+    if (!clerkEnabled || isClerkLoaded) {
+      setClerkLoadTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setClerkLoadTimedOut(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, [clerkEnabled, isClerkLoaded]);
   const { data: friendsSnapshot } = useSWR<FriendsSnapshot, Error>(
     user && currentView !== 'GAME' ? FRIENDS_KEY : null,
     fetchFriends,
@@ -225,6 +238,13 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
     await clerk.signOut();
     loadedDeckUserId.current = null;
     await mutateUser(null, { revalidate: false });
+  };
+
+  const handleOpenAuth = async () => {
+    if (isSignedIn && !user) {
+      await clerk.signOut().catch(() => {});
+    }
+    setIsAuthOpen(true);
   };
 
   const handleSaveDeck = async (main: Card[], life: Card[], deckName: string, deckId: string | null) => {
@@ -520,21 +540,32 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
           <PwaInstallButton />
           {user ? (
             <ProfileMenu user={user} onLogout={() => void handleLogout()} />
-          ) : !isClerkLoaded || isSignedIn ? (
-            <span role="status" className="text-xs text-slate-400">กำลังโหลดบัญชี…</span>
-          ) : !CLERK_ENABLED ? (
+          ) : !clerkEnabled ? (
             <span className="rounded-lg border border-slate-700 bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-slate-300">
               โหมดผู้เล่น (Guest)
             </span>
+          ) : (!isClerkLoaded && !clerkLoadTimedOut) || (isSignedIn && (isUserLoading || isUserValidating) && !userError) ? (
+            <span role="status" className="text-xs text-slate-400">กำลังโหลดบัญชี…</span>
           ) : (
-            <button
-              type="button"
-              onClick={() => setIsAuthOpen(true)}
-              className="flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-950/80 px-3 py-1.5 text-xs font-bold text-amber-300 shadow transition hover:bg-amber-500 hover:text-slate-950"
-            >
-              <User className="h-3.5 w-3.5" aria-hidden="true" />
-              เข้าสู่ระบบ
-            </button>
+            <div className="flex items-center gap-1.5">
+              {isSignedIn && userError && (
+                <button
+                  type="button"
+                  onClick={() => void mutateUser()}
+                  className="flex min-h-9 items-center rounded-lg border border-slate-700 bg-slate-950/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-amber-400/50 hover:text-amber-200"
+                >
+                  ลองใหม่
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleOpenAuth()}
+                className="flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-950/80 px-3 py-1.5 text-xs font-bold text-amber-300 shadow transition hover:bg-amber-500 hover:text-slate-950"
+              >
+                <User className="h-3.5 w-3.5" aria-hidden="true" />
+                เข้าสู่ระบบ
+              </button>
+            </div>
           )}
         </div>
       </header>
@@ -771,10 +802,11 @@ function HomeShell({ clerk }: { clerk: ClerkAuth }) {
       </footer>
 
       {/* Auth Modal — Clerk hooks require the provider, so it only mounts when Clerk is configured. */}
-      {CLERK_ENABLED && (
+      {clerkEnabled && (
         <AuthModal
           isOpen={isAuthOpen}
           onClose={() => setIsAuthOpen(false)}
+          onAuthenticated={() => void mutateUser()}
         />
       )}
 

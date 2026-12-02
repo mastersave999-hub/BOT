@@ -7,11 +7,12 @@ import { ArrowLeft, ArrowRight, LoaderCircle, User, X } from 'lucide-react'
 interface AuthModalProps {
   isOpen: boolean
   onClose: () => void
+  onAuthenticated?: () => void
 }
 
 type VerificationFlow = 'sign-in' | 'sign-up' | null
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthenticated }) => {
   const { signIn } = useSignIn()
   const { signUp } = useSignUp()
   const [isRegisterMode, setIsRegisterMode] = useState(false)
@@ -41,6 +42,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     setLoginIdentifier('')
     setPassword('')
     setIsRegisterMode(false)
+    onAuthenticated?.()
     onClose()
   }
 
