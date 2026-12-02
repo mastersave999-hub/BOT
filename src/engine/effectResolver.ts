@@ -1692,6 +1692,55 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!player) return null;
     const modCards = player.hell.filter(card => card.card.type === 'Magic' && card.card.subtype === 'Modification');
     if (modCards.length === 0) return null;
+    const battleTargetId = effect.battleTargetId ?? opposingAvatar.instanceId;
+    if (battleTargetId !== opposingAvatar.instanceId) return null;
+    const applyBattleDebuff = (base: GameState, sourceTag: string): GameState | null => {
+      const targeting = preventTargeting(base, plan.actorId, battleTargetId);
+      if (targeting.prevented) return targeting.state;
+      const foundOpp = findAvatar(base, battleTargetId);
+      if (!foundOpp) return null;
+      const oppPlayer = base.players[foundOpp.playerId];
+      return {
+        ...base,
+        players: {
+          ...base.players,
+          [foundOpp.playerId]: {
+            ...oppPlayer,
+            avatarZone: oppPlayer.avatarZone.map(avatar =>
+              avatar.instanceId === battleTargetId
+                ? {
+                  ...avatar,
+                  layerModifiers: [
+                    ...avatar.layerModifiers,
+                    {
+                      layer: 4 as const,
+                      powerMod: -1,
+                      sourceCardId: `kd04-020:${sourceTag}:${base.eventLog.length}`,
+                      expiresAt: 'END_OF_BATTLE' as const
+                    }
+                  ]
+                }
+                : avatar
+            )
+          }
+        }
+      };
+    };
+    if (!effect.hellTargetId && modCards.length > 1) {
+      const debuffed = applyBattleDebuff(state, 'choice');
+      if (!debuffed) return null;
+      const choice = beginHellChoice(debuffed, {
+        effectKind: 'recover_from_hell',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        count: 1,
+        cardType: 'Magic',
+        magicSubtype: 'Modification',
+        destination: 'hand'
+      });
+      return choice.ok ? choice.state : null;
+    }
     const chosenMod = effect.hellTargetId
       ? modCards.find(card => card.instanceId === effect.hellTargetId)
       : modCards[0];
@@ -1701,38 +1750,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       destination: 'hand', destinationPlayerId: getOriginalOwnerId(chosenMod), effectMove: true
     });
     if (!moved.ok) return null;
-    const battleTargetId = effect.battleTargetId ?? opposingAvatar.instanceId;
-    if (battleTargetId !== opposingAvatar.instanceId) return null;
-    const targeting = preventTargeting(moved.state, plan.actorId, battleTargetId);
-    if (targeting.prevented) return targeting.state;
-    const foundOpp = findAvatar(moved.state, battleTargetId);
-    if (!foundOpp) return null;
-    const oppPlayer = moved.state.players[foundOpp.playerId];
-    return {
-      ...moved.state,
-      players: {
-        ...moved.state.players,
-        [foundOpp.playerId]: {
-          ...oppPlayer,
-          avatarZone: oppPlayer.avatarZone.map(avatar =>
-            avatar.instanceId === battleTargetId
-              ? {
-                ...avatar,
-                layerModifiers: [
-                  ...avatar.layerModifiers,
-                  {
-                    layer: 4 as const,
-                    powerMod: -1,
-                    sourceCardId: `kd04-020:${chosenMod.instanceId}:${moved.state.eventLog.length}`,
-                    expiresAt: 'END_OF_BATTLE' as const
-                  }
-                ]
-              }
-              : avatar
-          )
-        }
-      }
-    };
+    return applyBattleDebuff(moved.state, chosenMod.instanceId);
   },
   banish_from_hell: ({ state, plan, effect }) => {
     if (effect.kind !== 'banish_from_hell' || !Number.isInteger(effect.count) || effect.count < 1 ||
@@ -2049,7 +2067,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       }
     };
   },
-  equip_from_hell_to_self: ({ state, effect }) => {
+  equip_from_hell_to_self: ({ state, plan, effect }) => {
     if (effect.kind !== 'equip_from_hell_to_self') return null;
     const player = state.players[effect.playerId];
     if (!player) return null;
@@ -2063,6 +2081,21 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (candidates.length === 0) {
       // Activated ability (BT11-002 with excludeExactName) requires a legal target; Juti on empty Hell is a no-op.
       return effect.excludeExactName ? null : state;
+    }
+    if (!effect.hellTargetId && candidates.length > 1) {
+      const choice = beginHellChoice(state, {
+        effectKind: 'equip_from_hell_to_self',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        count: 1,
+        cardType: effect.cardType ?? 'ANY',
+        names: [{ value: effect.nameIncludes, matching: 'DELIMITED_WORD_SEQUENCE' }],
+        ...(effect.excludeExactName ? { excludeExactName: effect.excludeExactName } : {}),
+        destination: 'attach_to_avatar',
+        attachHostInstanceId: host.instanceId
+      });
+      return choice.ok ? choice.state : null;
     }
     const chosen = effect.hellTargetId
       ? candidates.find(card => card.instanceId === effect.hellTargetId)

@@ -258,7 +258,12 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
   const [selected, setSelected] = useState<string[]>([]);
   useEffect(() => setSelected([]), [pending.expectedRevision]);
   const candidates = findInstances(state, pending.playerId, 'hell', pending.candidateInstanceIds);
+  const attachHost = pending.destination === 'attach_to_avatar' && pending.attachHostInstanceId
+    ? state.players[pending.playerId]?.avatarZone.find(a => a.instanceId === pending.attachHostInstanceId)
+    : undefined;
   const destinationLabel = pending.destination === 'avatarZone' ? 'อัญเชิญลง Avatar Zone'
+    : pending.destination === 'attach_to_avatar'
+      ? `นำการ์ดที่เลือกจากนรกมาสวมใส่ให้ "${attachHost?.nameOverride ?? attachHost?.card.name ?? 'Avatar'}"`
     : pending.destination === 'hand' ? 'หยิบกลับขึ้นมือ'
       : pending.destination === 'magicZone'
         ? (pending.renameTo ? `วางไว้บน Magic Zone ฝ่ายเรา (เปลี่ยนชื่อเป็น "${pending.renameTo}")` : 'วางไว้บน Magic Zone ฝ่ายเรา')
@@ -272,7 +277,7 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
       <div role="dialog" aria-modal="true" aria-labelledby="hell-choice-title" className="rounded-2xl border border-red-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85vh] overflow-y-auto shadow-2xl">
         <div className="flex items-center justify-between border-b border-red-500/20 pb-2">
           <h3 id="hell-choice-title" className="font-bold text-sm text-red-400">
-            เลือกจากนรก ({pending.effectKind === 'summon_from_hell' ? 'อัญเชิญจากนรก' : pending.effectKind === 'banish_from_hell' ? 'เนรเทศจากนรก' : 'นำกลับจากนรก'}) — {pending.minSelect} ใบ
+            เลือกจากนรก ({pending.effectKind === 'summon_from_hell' ? 'อัญเชิญจากนรก' : pending.effectKind === 'banish_from_hell' ? 'เนรเทศจากนรก' : pending.effectKind === 'equip_from_hell_to_self' ? 'สวมใส่จากนรก' : 'นำกลับจากนรก'}) — {pending.minSelect} ใบ
           </h3>
         </div>
         <p className="text-[11px] text-slate-400">{destinationLabel}</p>

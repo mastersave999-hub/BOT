@@ -40,6 +40,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
   const candidates = player.hell.filter(card =>
     (request.cardType === 'ANY' ? card.card.type !== 'Life' : card.card.type === request.cardType) &&
     (!request.names?.length || request.names.some(reference => matchesName(card, reference))) &&
+    (!request.excludeExactName || card.card.name.trim() !== request.excludeExactName.trim()) &&
     (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
     (!request.symbol || card.card.symbol?.includes(request.symbol)) &&
     (request.powerAtMost === undefined || card.card.power <= request.powerAtMost) &&
@@ -64,6 +65,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     maxSelect: request.count,
     cardType: request.cardType,
     ...(request.names?.length ? { names: request.names } : {}),
+    ...(request.excludeExactName ? { excludeExactName: request.excludeExactName } : {}),
     ...(request.magicSubtype ? { magicSubtype: request.magicSubtype } : {}),
     ...(request.symbol ? { symbol: request.symbol } : {}),
     ...(request.powerAtMost !== undefined ? { powerAtMost: request.powerAtMost } : {}),
@@ -72,6 +74,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     ...(request.costAtMost !== undefined ? { costAtMost: request.costAtMost } : {}),
     ...(request.excludeOnlyOne ? { excludeOnlyOne: true } : {}),
     destination: request.destination,
+    ...(request.attachHostInstanceId ? { attachHostInstanceId: request.attachHostInstanceId } : {}),
     ...(request.destinationPlayerId ? { destinationPlayerId: request.destinationPlayerId } : {}),
     ...(request.renameTo ? { renameTo: request.renameTo } : {}),
     ...(request.setSymbolTo ? { setSymbolTo: request.setSymbolTo } : {}),
@@ -130,7 +133,36 @@ export function resolveHellChoice(
         (pending.costAtLeast !== undefined && (card.card.cost ?? 0) < pending.costAtLeast) ||
         (pending.costAtMost !== undefined && (card.card.cost ?? 0) > pending.costAtMost) ||
         (pending.excludeOnlyOne && card.card.isOnlyOne) ||
+        (pending.excludeExactName && card.card.name.trim() === pending.excludeExactName.trim()) ||
         (pending.names?.length && !pending.names.some(name => matchesName(card, name)))) return null;
+      if (pending.destination === 'attach_to_avatar') {
+        const ownerPlayer = next.players[pending.playerId];
+        const host = ownerPlayer?.avatarZone.find(avatar => avatar.instanceId === pending.attachHostInstanceId);
+        if (!ownerPlayer || !host) return null;
+        const attachedCard: CardInstance = {
+          ...card,
+          isFaceUp: true,
+          isRested: false,
+          attachedInstances: [],
+          layerModifiers: []
+        };
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [pending.playerId]: {
+              ...ownerPlayer,
+              hell: ownerPlayer.hell.filter(item => item.instanceId !== instanceId),
+              avatarZone: ownerPlayer.avatarZone.map(avatar =>
+                avatar.instanceId === host.instanceId
+                  ? { ...avatar, attachedInstances: [...avatar.attachedInstances, attachedCard] }
+                  : avatar
+              )
+            }
+          }
+        };
+        continue;
+      }
       const toDeck = pending.destination === 'deck_top' || pending.destination === 'deck_bottom';
       const magicDestPlayerId = pending.destinationPlayerId ?? pending.actorId;
       const moved = moveCardBetweenZones(next, {

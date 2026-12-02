@@ -471,7 +471,7 @@ export interface PendingDeckChoice {
 }
 
 export interface PendingHellChoice {
-  effectKind: 'recover_from_hell' | 'summon_from_hell' | 'banish_from_hell';
+  effectKind: 'recover_from_hell' | 'summon_from_hell' | 'banish_from_hell' | 'equip_from_hell_to_self';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -480,6 +480,8 @@ export interface PendingHellChoice {
   maxSelect: number;
   cardType: 'Avatar' | 'Construct' | 'Magic' | 'ANY';
   names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>;
+  /** Optional exact card name exclusion (e.g. BT11-002 excluding "ไอ้นัท คนข้ามเวลา"). */
+  excludeExactName?: string;
   /** Optional Magic subtype filter ("นำ Normal Magic … จากนรก"). */
   magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
   symbol?: string;
@@ -488,7 +490,9 @@ export interface PendingHellChoice {
   costAtLeast?: number;
   costAtMost?: number;
   excludeOnlyOne?: boolean;
-  destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone' | 'magicZone';
+  destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone' | 'magicZone' | 'attach_to_avatar';
+  /** Host Avatar instanceId on playerId's Avatar Zone when destination === 'attach_to_avatar'. */
+  attachHostInstanceId?: string;
   destinationPlayerId?: string;
   renameTo?: string;
   setSymbolTo?: string;

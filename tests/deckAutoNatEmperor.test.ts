@@ -15,7 +15,7 @@ import { calculateEffectiveColor, calculateNetPower, cardMatchesName } from '../
 import { changeAvatarControl } from '../src/engine/gameRules';
 import { resolveEffectPlan } from '../src/engine/effectResolver';
 import { resolveDeckChoice } from '../src/engine/deckOperations';
-import { beginHellChoice } from '../src/engine/hellChoice';
+import { beginHellChoice, resolveHellChoice } from '../src/engine/hellChoice';
 import { checkModificationEquip } from '../src/engine/equipLegality';
 import { validateDeck } from '../src/engine/deckValidator';
 import { dispatchTriggersForEvent } from '../src/engine/triggerEngine';
@@ -706,5 +706,38 @@ describe('นัท The emperor deck: Magic, Modification, React & Special Avata
     expect(pB.ok).toBe(true);
     if (!pB.ok) return;
     expect(pB.state.players.p1.avatarZone.some(a => a.instanceId === endangered.instanceId)).toBe(true);
+  });
+
+  it('BT08-010 จุติ opens pendingHellChoice (attach_to_avatar) when 2+ "ไอ้นัท" cards are in Hell so the player chooses manually', () => {
+    let state = makeState();
+    const sirNat = instance('p1-sir-nat-choice', 'p1', deckCard('BT08-010'));
+    const nat1 = instance('p1-hell-nat-1', 'p1', deckCard('BT10-008'));
+    const nat2 = instance('p1-hell-nat-2', 'p1', deckCard('BT11-002'));
+    state.players.p1.avatarZone.push(sirNat);
+    state.players.p1.hell.push(nat1, nat2);
+    state = recomputeContinuousEffects(state);
+
+    const jutiClause = parseCardText(sirNat.card).clauses[0];
+    const jutiPlan = toEffectPlan(jutiClause, 'p1', [], state, [], sirNat.instanceId);
+    expect(jutiPlan).not.toBeNull();
+    const afterJuti = resolveEffectPlan(state, jutiPlan!);
+    expect(afterJuti.ok).toBe(true);
+    expect(afterJuti.state.pendingHellChoice?.effectKind).toBe('equip_from_hell_to_self');
+    expect(afterJuti.state.pendingHellChoice?.destination).toBe('attach_to_avatar');
+    expect(afterJuti.state.pendingHellChoice?.attachHostInstanceId).toBe(sirNat.instanceId);
+    expect(afterJuti.state.pendingHellChoice?.candidateInstanceIds).toEqual(['p1-hell-nat-1', 'p1-hell-nat-2']);
+
+    // Player explicitly chooses the SECOND card (p1-hell-nat-2) instead of auto-picking index 0
+    const resolved = resolveHellChoice(
+      afterJuti.state,
+      'p1',
+      ['p1-hell-nat-2'],
+      afterJuti.state.pendingHellChoice!.expectedRevision
+    );
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    const hostAfter = resolved.state.players.p1.avatarZone.find(a => a.instanceId === sirNat.instanceId)!;
+    expect(hostAfter.attachedInstances.map(c => c.instanceId)).toEqual(['p1-hell-nat-2']);
+    expect(resolved.state.players.p1.hell.map(c => c.instanceId)).toEqual(['p1-hell-nat-1']);
   });
 });

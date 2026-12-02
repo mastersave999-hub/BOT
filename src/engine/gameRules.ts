@@ -402,13 +402,15 @@ export function validateGameState(state: GameState): string | null {
     const pending = state.pendingHellChoice;
     const player = state.players[pending.playerId];
     if (!player || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['recover_from_hell', 'summon_from_hell', 'banish_from_hell'].includes(pending.effectKind) ||
+      !['recover_from_hell', 'summon_from_hell', 'banish_from_hell', 'equip_from_hell_to_self'].includes(pending.effectKind) ||
       !['Avatar', 'Construct', 'Magic', 'ANY'].includes(pending.cardType) ||
-      !['deck_top', 'deck_bottom', 'hand', 'banish', 'avatarZone', 'magicZone'].includes(pending.destination) ||
+      !['deck_top', 'deck_bottom', 'hand', 'banish', 'avatarZone', 'magicZone', 'attach_to_avatar'].includes(pending.destination) ||
       (pending.destinationPlayerId !== undefined && !state.players[pending.destinationPlayerId]) ||
       (pending.destination === 'avatarZone' && (pending.effectKind !== 'summon_from_hell' || pending.cardType !== 'Avatar')) ||
       (pending.effectKind === 'summon_from_hell' && pending.destination !== 'avatarZone') ||
       (pending.effectKind === 'banish_from_hell' && pending.destination !== 'banish') ||
+      (pending.effectKind === 'equip_from_hell_to_self' && (pending.destination !== 'attach_to_avatar' || !pending.attachHostInstanceId || !player.avatarZone.some(a => a.instanceId === pending.attachHostInstanceId))) ||
+      (pending.destination === 'attach_to_avatar' && pending.effectKind !== 'equip_from_hell_to_self') ||
       !Array.isArray(pending.candidateInstanceIds) || !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       !Number.isSafeInteger(pending.minSelect) || !Number.isSafeInteger(pending.maxSelect) || pending.minSelect < 0 ||
       pending.maxSelect < pending.minSelect || pending.maxSelect > pending.candidateInstanceIds.length ||
