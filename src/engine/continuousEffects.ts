@@ -143,8 +143,8 @@ function dynamicPowerMod(
 }
 
 function cardPowerMod(card: CardInstance): number {
-  const match = card.card.mainEffect.match(/POWER\s*([+-]\d+)/i);
-  return match ? Number.parseInt(match[1], 10) : 0;
+  const match = card.card.mainEffect.match(/POWER\s*([+-])\s*(\d+)/i);
+  return match ? Number.parseInt(match[2], 10) * (match[1] === '-' ? -1 : 1) : 0;
 }
 
 function legacyAuras(state: GameState, sources: CardInstance[], target: CardInstance): Array<{ layer: 1 | 2; powerMod: number; symbolMod?: string; sourceCardId: string }> {
@@ -153,8 +153,8 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   for (const attached of target.attachedInstances) {
     const text = attached.card.mainEffect ?? '';
     // Skip conditional-grant Modifications (e.g. BT11-064 ดาบแห่งแสงอรุณ & นัทคาลิเบอร์)
-    // whose POWER text belongs to a granted Layer 2 aura for OTHER Avatars, not Layer 1 on host.
-    if (/หาก Avatar ที่สวมใส่ คือ/.test(text)) continue;
+    // and attack-only Modifications (e.g. BT06-056 เท่ระเบิด !!!!) whose POWER text is not a static Layer 1 buff.
+    if (/หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี/.test(text)) continue;
     let powerMod = cardPowerMod(attached);
     const conditionalPower = text.match(/ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้คือ\s*["“]([^"”]+)["”][\s\S]{0,60}?POWER\s*([+-])\s*(\d+)\s*แทน/u);
     if (conditionalPower && target.card.name.includes(conditionalPower[1])) {
@@ -283,7 +283,14 @@ function enforceModificationEquipLegality(state: GameState): GameState {
           kept.push(attached);
           continue;
         }
-        const legality = checkModificationEquip(attached.card, avatar.card);
+        const hasLiveDrillSergeant = (players[playerId]?.avatarZone ?? []).some(ally =>
+          !isCardAbilitiesBlanked(ally, state.turnNumber) &&
+          (ally.card.printId === 'BT08-040' || /Avatar\s*\{\s*[Ss]ymbol\s+คน\s*\}\s*สีเขียว\s*ทุกใบบน\s*Avatar Zone\s*ฝ่ายเรา\s*ได้รับชื่อ\s*["“]ทหาร/.test(ally.card.mainEffect ?? ''))
+        );
+        const liveHostNames = hasLiveDrillSergeant && avatar.card.color === 'เขียว' && (avatar.symbolOverride ?? avatar.card.symbol ?? '').includes('คน')
+          ? [...new Set([...(avatar.additionalNames ?? []), 'ทหาร'])]
+          : avatar.additionalNames;
+        const legality = checkModificationEquip(attached.card, avatar.card, { ...avatar, additionalNames: liveHostNames });
         if (legality.legal) {
           kept.push(attached);
           continue;
@@ -374,10 +381,22 @@ export function recomputeContinuousEffects(state: GameState): GameState {
           (!shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId))
         );
 
-    // Additional continuous names while on Avatar Zone (BT11-033 เลอร์ติ๊ก สหายอัศวินตลิ่งชัน).
-    const additionalNames = onAvatarZone && !blanked && parsed?.status === 'PARSED_READY'
-      ? [...new Set(parsed.continuousEffects.flatMap(effect => effect.additionalNames ?? []))]
+    // Additional continuous names while on Avatar Zone:
+    // - Self-declared additional names (e.g. BT11-033 เลอร์ติ๊ก สหายอัศวินตลิ่งชัน).
+    // - BT08-040 จ่าอเวจี ทหารครูฝึก: Avatar {Symbol คน} สีเขียว ทุกใบบน Avatar Zone ฝ่ายเรา ได้รับชื่อ "ทหาร".
+    const selfAdditionalNames = onAvatarZone && !blanked && parsed?.status === 'PARSED_READY'
+      ? parsed.continuousEffects.flatMap(effect => effect.additionalNames ?? [])
       : [];
+    const controllerAvatars = state.players[card.controllerId]?.avatarZone ?? [];
+    const hasDrillSergeant = onAvatarZone && controllerAvatars.some(ally =>
+      !isCardAbilitiesBlanked(ally, state.turnNumber) &&
+      (ally.card.printId === 'BT08-040' || /Avatar\s*\{\s*[Ss]ymbol\s+คน\s*\}\s*สีเขียว\s*ทุกใบบน\s*Avatar Zone\s*ฝ่ายเรา\s*ได้รับชื่อ\s*["“]ทหาร/.test(ally.card.mainEffect ?? ''))
+    );
+    const cardEffectiveSymbol = card.symbolOverride ?? card.card.symbol ?? '';
+    const drillSergeantGrant = hasDrillSergeant && card.card.color === 'เขียว' && cardEffectiveSymbol.includes('คน')
+      ? ['ทหาร']
+      : [];
+    const additionalNames = [...new Set([...selfAdditionalNames, ...drillSergeantGrant])];
 
     // Collect activated abilities, continuous effects, and triggers from self + attached Modifications/Cards.
     const resolvedConstructActivated = active && !blanked && card.card.type === 'Construct' && parsed

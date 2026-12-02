@@ -85,9 +85,17 @@ function matchesCause(shield: PreventionShield, cause: 'EFFECT' | 'COMBAT' | 'PL
   return cause !== 'PLAYER_ACTION' || shield.includePlayerActions === true;
 }
 
-export function preventTargeting(state: GameState, actorId: string, targetId: string): PreventionResult {
+export function preventTargeting(state: GameState, actorId: string, targetId: string, sourceCardType?: string): PreventionResult {
   const found = findTarget(state, targetId);
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
+  if (
+    sourceCardType === 'Magic' &&
+    actorId !== found.card.controllerId &&
+    found.card.immuneToOpponentMagicUntilTurnNumber !== undefined &&
+    found.card.immuneToOpponentMagicUntilTurnNumber >= state.turnNumber
+  ) {
+    return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
+  }
   const shield = [...(found.card.preventionShields ?? [])]
     .filter(item => item.kind === 'TARGETING' && item.usesRemaining !== 0 && shieldController(state, item, found.card.controllerId) !== actorId)
     .sort((left, right) => left.id.localeCompare(right.id))[0];
@@ -129,6 +137,15 @@ export function preventDestruction(
 ): PreventionResult {
   const found = findTarget(state, targetId);
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
+  if (
+    cause === 'EFFECT' &&
+    context.sourceCardType === 'Magic' &&
+    actorId !== found.card.controllerId &&
+    found.card.immuneToOpponentMagicUntilTurnNumber !== undefined &&
+    found.card.immuneToOpponentMagicUntilTurnNumber >= state.turnNumber
+  ) {
+    return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
+  }
   const shields = [...(found.card.preventionShields ?? [])]
     .filter(item => item.kind === 'DESTRUCTION' && (item.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && item.usesRemaining !== 0 &&
       matchesCause(item, cause) && matchesCondition(item, context, cause))

@@ -918,6 +918,55 @@ export function deriveLegalActivatedAbilities(
       continue;
     }
 
+    if (primaryEffect.kind === 'bt08_039_rotc_king_scout') {
+      if (player.deck.length === 0) {
+        results.push(buildBlocked('Deck ว่าง — ไม่มีการ์ดให้สอดแนม'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc01_019_silent_lieutenant_lock') {
+      const opponentAvatars = state.playerOrder
+        .filter(id => id !== playerId)
+        .flatMap(id => state.players[id]?.avatarZone ?? []);
+      if (opponentAvatars.length === 0) {
+        results.push(buildBlocked('ฝ่ายตรงข้ามไม่มี Avatar บน Avatar Zone'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: {
+          kind: 'field_card',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: opponentAvatars.map(a => a.instanceId),
+          promptTh: 'เลือก Avatar บน Avatar Zone ของฝ่ายตรงข้าม 1 ใบ (จับนอน + ล็อกไม่ให้ตื่น)'
+        }
+      });
+      continue;
+    }
+
     if (primaryEffect.kind === 'bt09_020_hand_summon') {
       const summonRuleErr = validateAvatarSummonRules(state, playerId, sourceCard);
       if (summonRuleErr) {

@@ -1006,6 +1006,32 @@ export function applySummonCostHooks(
     }
   }
 
+  // "วีรชนชีวภาพ" (BT05-042): เมื่อการ์ดใบนี้ถูกใช้เป็นค่า Cost เพื่ออัญเชิญ Avatar สีเขียว :
+  // Avatar ที่ถูกอัญเชิญจะไม่รับผลจากความสามารถ Magic Card ของฝ่ายตรงข้าม จนจบเทิร์นต่อไปของฝ่ายตรงข้าม
+  const bioHeroCard = paidCards.find(card => card.card.printId === 'BT05-042' ||
+    /ถูกใช้เป็นค่า Cost เพื่ออัญเชิญ Avatar สีเขียว/.test(card.card.mainEffect ?? ''));
+  if (bioHeroCard && summonedAvatar.card.color === 'เขียว') {
+    const player = nextState.players[actorId];
+    if (player) {
+      const expiresTurn = nextState.turnNumber + Math.max(1, nextState.playerOrder.length - 1);
+      nextState = {
+        ...nextState,
+        players: {
+          ...nextState.players,
+          [actorId]: {
+            ...player,
+            avatarZone: player.avatarZone.map(avatar =>
+              avatar.instanceId === summonedAvatar.instanceId
+                ? { ...avatar, immuneToOpponentMagicUntilTurnNumber: Math.max(avatar.immuneToOpponentMagicUntilTurnNumber ?? 0, expiresTurn) }
+                : avatar
+            )
+          }
+        }
+      };
+      logs.push(`${bioHeroCard.card.name}: "${summonedAvatar.card.name}" ไม่รับผลความสามารถ Magic Card ของฝ่ายตรงข้ามจนจบเทิร์นถัดไปของฝ่ายตรงข้าม`);
+    }
+  }
+
   return { state: nextState, logs };
 }
 

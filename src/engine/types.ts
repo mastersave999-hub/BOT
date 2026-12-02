@@ -168,8 +168,14 @@ export interface CardInstance {
   basePowerMod?: number;
   /** Turn through which this field Avatar's abilities are blanked ("เชาว์ปัญญาลิง" / "ตัดเน็ต"). */
   abilitiesBlankedUntilTurnNumber?: number;
+  /** Turn through which this Avatar is unaffected by opponent Magic Cards ("วีรชนชีวภาพ" BT05-042). */
+  immuneToOpponentMagicUntilTurnNumber?: number;
+  /** Field Avatar instance IDs locking this Avatar from waking while they remain on Avatar Zone ("หมวดเงียบ" CC01-019). */
+  wakeLockedByInstanceIds?: string[];
   /** Turn number when this card was placed on the Magic Zone ("หนังสือเอาตัวรอดของกุ่ย"). */
   placedOnMagicZoneTurn?: number;
+  /** Turn number when this Land Magic was placed on the Land Magic Zone ("มวยทะเลลลลลล" ODY1-083). */
+  placedOnLandTurn?: number;
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;

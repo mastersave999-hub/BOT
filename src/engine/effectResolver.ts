@@ -202,7 +202,11 @@ export type EffectDefinition =
   | { kind: 'bt11_060_hijack_react'; playerId: string; targetId: string; banishId?: string }
   | { kind: 'bt11_069_malware_zone'; playerId: string; banishId?: string }
   | { kind: 'bt09_030_lapine_hell_activate'; playerId: string; sourceCardId: string; preferSummonLucene?: boolean }
-  | { kind: 'bt09_031_lucene_copy_magic'; playerId: string; discardInstanceId: string; banishMagicId: string; copiedTargetId?: string };
+  | { kind: 'bt09_031_lucene_copy_magic'; playerId: string; discardInstanceId: string; banishMagicId: string; copiedTargetId?: string }
+  | { kind: 'bt06_049_generals_secret_plan'; playerId: string; sacrificeIds?: string[]; deckSummonIds?: string[] }
+  | { kind: 'bt08_039_rotc_king_scout'; playerId: string; sourceCardId: string; preferredSummonId?: string }
+  | { kind: 'cc01_019_silent_lieutenant_lock'; playerId: string; sourceCardId: string; targetId: string }
+  | { kind: 'bt05_074_free_summon_cost4'; playerId: string; handAvatarId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -3503,6 +3507,226 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       next = executed.state;
     }
     return next;
+  },
+  bt06_049_generals_secret_plan: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt06_049_generals_secret_plan') return null;
+    const actor = state.players[effect.playerId];
+    if (!actor) return null;
+    const generalCandidates = actor.avatarZone.filter(c => cardMatchesName(c, 'พลเอก'));
+    const chosenSacrifices: CardInstance[] = [];
+    const seenGeneralNames = new Set<string>();
+    const sacrificePool = effect.sacrificeIds?.length
+      ? effect.sacrificeIds.map(id => generalCandidates.find(c => c.instanceId === id)).filter((c): c is CardInstance => Boolean(c))
+      : generalCandidates;
+    for (const card of sacrificePool) {
+      if (chosenSacrifices.length >= 3) break;
+      const primaryName = card.nameOverride ?? card.card.name;
+      if (seenGeneralNames.has(primaryName)) continue;
+      seenGeneralNames.add(primaryName);
+      chosenSacrifices.push(card);
+    }
+    if (chosenSacrifices.length < 3) return null;
+
+    let next = state;
+    // 1. Cost: send 3 distinct-named "พลเอก" Avatars from own Avatar Zone to Hell.
+    for (const sac of chosenSacrifices) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: sac.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(sac),
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+
+    // 2. Effect: send ALL cards on opponent's field (avatarZone, constructZone, magicZone) and hand to Hell.
+    for (const oppId of next.playerOrder.filter(id => id !== effect.playerId)) {
+      const opp = next.players[oppId];
+      if (!opp) continue;
+      const fieldAndHand = [...opp.avatarZone, ...opp.constructZone, ...opp.magicZone, ...opp.hand];
+      for (const card of fieldAndHand) {
+        if (
+          card.card.type === 'Avatar' &&
+          plan.sourceCardType === 'Magic' &&
+          card.immuneToOpponentMagicUntilTurnNumber !== undefined &&
+          card.immuneToOpponentMagicUntilTurnNumber >= next.turnNumber
+        ) {
+          continue;
+        }
+        const moved = moveCardBetweenZones(next, {
+          instanceId: card.instanceId,
+          actorId: plan.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(card),
+          effectMove: true,
+          cause: 'EFFECT'
+        });
+        if (!moved.ok) return null;
+        next = moved.state;
+      }
+    }
+
+    // 3. Summon up to 3 distinct-named "ทหาร" or "รด." Avatars from actor's Deck to Avatar Zone, then shuffle.
+    const refreshedActor = next.players[effect.playerId];
+    if (!refreshedActor) return null;
+    const slots = Math.min(3, getRemainingAvatarSlots(refreshedActor));
+    if (slots > 0) {
+      const deckCandidates = refreshedActor.deck.filter(
+        c => c.card.type === 'Avatar' && (cardMatchesName(c, 'ทหาร') || cardMatchesName(c, 'รด.'))
+      );
+      const chosenSummons: CardInstance[] = [];
+      const seenNames = new Set<string>();
+      const summonPool = effect.deckSummonIds?.length
+        ? effect.deckSummonIds.map(id => deckCandidates.find(c => c.instanceId === id)).filter((c): c is CardInstance => Boolean(c))
+        : deckCandidates;
+      for (const card of summonPool) {
+        if (chosenSummons.length >= slots) break;
+        const primaryName = card.nameOverride ?? card.card.name;
+        if (seenNames.has(primaryName)) continue;
+        seenNames.add(primaryName);
+        chosenSummons.push(card);
+      }
+      for (const summonCard of chosenSummons) {
+        const moved = moveCardBetweenZones(next, {
+          instanceId: summonCard.instanceId,
+          actorId: plan.actorId,
+          destination: 'avatarZone',
+          destinationPlayerId: effect.playerId,
+          effectMove: true
+        });
+        if (!moved.ok) return null;
+        next = moved.state;
+      }
+    }
+
+    // 4. Shuffle actor's Deck.
+    const postActor = next.players[effect.playerId];
+    if (postActor && postActor.deck.length > 1) {
+      const shuffled = [...postActor.deck];
+      for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      next = {
+        ...next,
+        players: { ...next.players, [effect.playerId]: { ...postActor, deck: shuffled } }
+      };
+    }
+    return recomputeContinuousEffects(next);
+  },
+  bt08_039_rotc_king_scout: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt08_039_rotc_king_scout') return null;
+    const actor = state.players[effect.playerId];
+    if (!actor || actor.deck.length === 0) return null;
+    const scouted = actor.deck.slice(0, 2);
+    let next = appendGameEvents(state, [{
+      type: 'DECK_SCOUTED',
+      deckOwnerId: effect.playerId,
+      viewerId: effect.playerId,
+      cardInstanceIds: scouted.map(c => c.instanceId),
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt08-039-scout:${effect.sourceCardId}`
+    }]);
+    const eligible = scouted.filter(c =>
+      c.card.type === 'Avatar' &&
+      (cardMatchesName(c, 'ทหาร') || cardMatchesName(c, 'รด.')) &&
+      (c.card.symbol ?? '').includes('คน') &&
+      !cardMatchesName(c, 'ราชา รด.', true)
+    );
+    const chosen = effect.preferredSummonId
+      ? eligible.find(c => c.instanceId === effect.preferredSummonId)
+      : eligible[0];
+    if (chosen && getRemainingAvatarSlots(next.players[effect.playerId]) > 0) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: chosen.instanceId,
+        actorId: plan.actorId,
+        destination: 'avatarZone',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+      // BT08-039's own automatic +1 POWER trigger when a "ทหาร"/"รด." Avatar enters Avatar Zone.
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [effect.playerId]: {
+            ...next.players[effect.playerId],
+            avatarZone: next.players[effect.playerId].avatarZone.map(av =>
+              av.instanceId === effect.sourceCardId && !isCardAbilitiesBlanked(av, next.turnNumber)
+                ? {
+                    ...av,
+                    layerModifiers: [
+                      ...av.layerModifiers,
+                      { layer: 1, powerMod: 1, sourceCardId: `bt08-039:${chosen.instanceId}` }
+                    ]
+                  }
+                : av
+            )
+          }
+        }
+      };
+    }
+    // Shuffle remaining cards back into Deck.
+    const postActor = next.players[effect.playerId];
+    if (postActor && postActor.deck.length > 1) {
+      const shuffled = [...postActor.deck];
+      for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      next = {
+        ...next,
+        players: { ...next.players, [effect.playerId]: { ...postActor, deck: shuffled } }
+      };
+    }
+    return recomputeContinuousEffects(next);
+  },
+  cc01_019_silent_lieutenant_lock: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc01_019_silent_lieutenant_lock') return null;
+    const found = findAvatar(state, effect.targetId);
+    if (!found || found.playerId === effect.playerId) return null;
+    const targeting = preventTargeting(state, plan.actorId, effect.targetId);
+    if (targeting.prevented) return targeting.state;
+    const opp = state.players[found.playerId];
+    if (!opp) return null;
+    const avatarZone = opp.avatarZone.map(avatar => {
+      if (avatar.instanceId !== effect.targetId) return avatar;
+      const existingLocks = avatar.wakeLockedByInstanceIds ?? [];
+      const nextLocks = existingLocks.includes(effect.sourceCardId)
+        ? existingLocks
+        : [...existingLocks, effect.sourceCardId];
+      return {
+        ...avatar,
+        isRested: true,
+        wakeLockedByInstanceIds: nextLocks
+      };
+    });
+    return {
+      ...state,
+      players: { ...state.players, [found.playerId]: { ...opp, avatarZone } }
+    };
+  },
+  bt05_074_free_summon_cost4: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt05_074_free_summon_cost4') return null;
+    const actor = state.players[effect.playerId];
+    if (!actor || getRemainingAvatarSlots(actor) <= 0) return state;
+    const eligible = actor.hand.filter(c => c.card.type === 'Avatar' && (c.card.cost ?? 0) <= 4);
+    const chosen = effect.handAvatarId
+      ? eligible.find(c => c.instanceId === effect.handAvatarId)
+      : [...eligible].sort((a, b) => (b.card.cost ?? 0) - (a.card.cost ?? 0) || (b.card.power ?? 0) - (a.card.power ?? 0))[0];
+    if (!chosen) return state;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: chosen.instanceId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    return moved.ok ? recomputeContinuousEffects(moved.state) : state;
   }
 };
 

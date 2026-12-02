@@ -793,7 +793,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
-      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards')) &&
+      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
         effect.kind === 'bt11_003_negate_opponent_ability' ||

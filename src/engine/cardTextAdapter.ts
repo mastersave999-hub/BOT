@@ -91,7 +91,11 @@ export type CardTextEffect =
   | { kind: 'bt11_060_hijack_react'; target: 'event_subject' }
   | { kind: 'bt11_069_malware_zone' }
   | { kind: 'bt09_030_lapine_hell_activate' }
-  | { kind: 'bt09_031_lucene_copy_magic' };
+  | { kind: 'bt09_031_lucene_copy_magic' }
+  | { kind: 'bt06_049_generals_secret_plan' }
+  | { kind: 'bt08_039_rotc_king_scout' }
+  | { kind: 'cc01_019_silent_lieutenant_lock'; target: 'opponent_avatar' }
+  | { kind: 'bt05_074_free_summon_cost4' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -307,7 +311,7 @@ function parseSelector(source: string): CardTextSelector | undefined {
 }
 
 function parseEquipRestriction(source: string): CardTextEquipRestriction | undefined {
-  const phrase = source.match(/สวมใส่ได้(?:เฉพาะ|แค่)\s+([\s\S]{1,180})/i)?.[1];
+  const phrase = source.match(/สวมใส่ได้\s*(?:เฉพาะ|แค่)\s+([\s\S]{1,180})/i)?.[1];
   if (!phrase) return undefined;
   const restriction = phrase.split(/เท่านั้น|(?=Avatar\s+ที่สวมใส่การ์ดใบนี้)/u, 1)[0].trim();
   const textBox = restriction.match(/Avatar\s+ที่มี\s*["“]([^"”]+)["”]\s*อยู่ใน\s*Text Box/i)?.[1]?.trim();
@@ -694,12 +698,25 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactBt09030 = /^สั่งใช้ จากในนรก เมื่อมีการทิ้งการ์ดจากมือด้วยความสามารถการ์ดของฝ่ายเรา เนรเทศ Avatar ใบนี้ และ ธรณีสูบ 3 ใบ\s*:\s*จั่วการ์ด 1 ใบ ถ้าการ์ดที่ถูก ธรณีสูบ ด้วยความสามารถนี้มี "โพลิกอน" นํ้าการ์ด ที่มี "โพลิกอน" 1 ใบ จากที่ ธรณีสูบ ขึ้นมือ ถ้าการ์ดใบนั้นคือ ลูเซเน่ โพลิกอน สามารถ อัญเชิญ Avatar ใบนั้น ลง Avatar Zone แทนได้$/.test(source);
   const exactBt09031Act = /^เทิรน์ละครั้ง สั่งใช้ ทิ้งการ์ดบนมือ 1 ใบ\s*:\s*เนรเทศ \{Magic\} ในนรก 1 ใบ ที่ไม่ใช่ \{only\} จากนั้นใช้ ความสามารถของการ์ดใบนั้น ความสามารถนี้ถือเป็นการใช้ \{Magic\}$/.test(source);
   const exactBt09031Cont = /^ต่อเนื่อง ถ้าบน Avatar Zone ฝ่ายเรามี "จอมเวทย์" ใบอื่น อยู่ POWER \+1 แต่ถ้าบน Avatar Zone ฝ่ายเรามี "โพลิกอน" ใบอื่น POWER \+2 แทน$/.test(source);
+  const exactBt04056 = /^Avatar ที่สวมใส่ POWER \+ 3$/.test(source);
+  const exactBt05042Body = /^Avatar ที่ถูกอัญเชิญจะไม่รับผลจากความสามารถ Magic Card ของฝ่ายตรงข้าม จนจบเทิร์นต่อไปของฝ่ายตรงข้าม$/.test(source);
+  const exactBt06049 = /^ส่ง Avatar "พลเอก" ที่ชื่อไม่ซ้ำกัน 3 ใบ จาก Avatar Zone ฝ่ายเราลงนรก\s*:\s*ส่งการ์ดบนสนามและบนมือของฝ่ายตรงข้ามทั้งหมดลงนรก และอัญเชิญ Avatar "ทหาร"\s+หรือ "รด\." ที่ชื่อไม่ซ้ำกัน จาก Deck เรา ได้มากสุด 3 ใบ ลงบน Avatar Zone ฝ่ายเรา จากนั้น สับ Deck$/.test(source);
+  const exactBt06056Attack = /^เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี\s*:\s*POWER \+5 จนจบการต่อสู้ หลังจากนั้นทำลาย Avatar ที่สวมใส่การ์ดใบนี้$/.test(source);
+  const exactBt08039Auto = /^อัตโนมัติ เมื่อมี Avatar "ทหาร" หรือ "รด\." เข้ามาใน Avatar Zone\s*:\s*Avatar ใบนี้ POWER\+1$/.test(source);
+  const exactBt08039Act = /^เทิร์นละครั้ง สั่งใช้\s*:\s*สอดแนม 2 ใบ นำ Avatar "ทหาร" หรือ "รด\." ที่เป็น \{Symbol คน\} และไม่ได้ชื่อ ราชา รด\. จากที่สอดแนม 1 ใบ เข้ามาใน Avatar Zone ฝ่ายเรา การ์ดที่เหลือนำกลับเข้า Deck แล้วสับ$/.test(source);
+  const exactBt08040 = /^ต่อเนื่อง Avatar \{Symbol คน\} สีเขียว ทุกใบบน Avatar Zone ฝ่ายเรา ได้รับชื่อ "ทหาร"?$/.test(source);
+  const exactCc01019Act = /^เทิร์นละครั้ง สั่งใช้ สามารถเลือก Avatar บน Avatar Zone ของฝ่ายตรงข้าม 1 ใบ\s*:$/.test(source);
+  const exactCc01019Body = /^ถ้า Avatar ที่เลือก อยู่ในสภาพตื่น ให้เปลี่ยนสภาพ Avatar ใบนั้นเป็นสภาพนอน Avatar ที่เลือกจะไม่สามารถเปลี่ยนเป็นสภาพตื่น ได้จนกว่า Avatar ใบนี้จะออกจาก Avatar Zone$/.test(source);
+  const exactOdy1083 = /^ต่างฝ่ายต่างสั่ง Avatar โจมตีได้แค่ 1 ตัวต่อเทิร์น โดยที่การ์ดใบนี้จะอยู่บนสนามได้แค่ 4 เทิร์น$/.test(source);
+  const exactBt05074 = /^ใน Main Phase ถัดไป สามารถ อัญเชิญ Avatar ที่ Cost 4 หรือต่ำกว่า 1 ใบ จากมือลงบน Avatar Zone ฝ่ายเรา$/.test(source);
   const starterInherent = exactKd02001Scout || exactKd02007 || exactKd02008 || exactKd02009 ||
-    exactBt06030Mill || exactBt06030Bottom || exactVirusMilledExile || exactBt09031Cont;
+    exactBt06030Mill || exactBt06030Bottom || exactVirusMilledExile || exactBt09031Cont ||
+    exactBt04056 || exactBt05042Body || exactBt06056Attack || exactBt08040 || exactCc01019Body || exactOdy1083;
   const starterEffectHandled = exactBt02012 || exactBt07028 || exactKd02001Hand || exactKd02001Wipe ||
     exactKd02002 || exactKd02003 || exactKd02005 || exactKd02006 || exactKd02014 || exactKd02020 ||
     exactVirusDarkSummon || exactBt11020 || exactBt11021 || exactBt11022 || exactBt11059 ||
-    exactBt11060 || exactBt11069 || exactBt09030 || exactBt09031Act;
+    exactBt11060 || exactBt11069 || exactBt09030 || exactBt09031Act ||
+    exactBt06049 || exactBt08039Auto || exactBt08039Act || exactCc01019Act || exactBt05074;
   const natInherent = exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
@@ -739,6 +756,7 @@ function parseClause(source: string): ParsedCardTextClause {
     : (exactBt05065NoReact || exactBt05065Wake || exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || natInherent || exactBt11057) ? {}
     : (exactBt06014LastWords || exactBt09018 || exactBt11020) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
     : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header || exactKd02003 || exactKd02005 || exactBt11021) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
+    : exactBt08039Auto ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' }
     : exactBt02012 ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true }
     : exactBt01040 ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
     : (exactSd06014 || exactBt11060) ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
@@ -753,15 +771,15 @@ function parseClause(source: string): ParsedCardTextClause {
     : exactBt09062 ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
     : (exactBt09061 || exactKd03017 || exactKd04020) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
-    : (exactKd02014 || exactBt11059) ? {}
-    : (exactKd02022 || exactKd02023) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactKd02014 || exactBt11059 || exactBt06049) ? {}
+    : (exactKd02022 || exactKd02023 || exactBt05074) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
   if (exactBt06066) {
     conditions.push({ kind: 'avatar_name', controller: 'self', name: createNameReference('มนุษย์ดาว R18', true) });
   }
-  const modificationAura = /Avatar[^\n]*สวมใส่การ์ดใบนี้[^\n]*(?:POWER\s*[+-]\s*\d+|เปลี่ยน\s*Symbol)/i.test(source) &&
-    /Modification|POWER|Symbol/i.test(source);
+  const modificationAura = exactBt04056 || (/Avatar[^\n]*สวมใส่การ์ดใบนี้[^\n]*(?:POWER\s*[+-]\s*\d+|เปลี่ยน\s*Symbol)/i.test(source) &&
+    /Modification|POWER|Symbol/i.test(source));
   const exactAura = source === 'Avatar เผ่าแมลง สัตว์ รัททาทุย และมนุษย์ POWER +1' ||
     source === 'Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ POWER +1' ||
     source === 'Avatar ที่มี Cost 2 หรือน้อยกว่า ทุกใบใน Avatar Zone ฝ่ายเราได้รับ สามัคคี' ||
@@ -812,7 +830,7 @@ function parseClause(source: string): ParsedCardTextClause {
   const standaloneKeywordDefinition = keywords.some(keyword => ['สามัคคี', 'โล่มนุษย์', 'เตะไข่', 'ลูกฮึด', 'แทงหลัง', 'คู่หู'].includes(keyword)) &&
     !split.costText && !split.separator && /^\s*(?:สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง|คู่หู)(?:\s*\([^)]*\)|\s*[-–:]\s*[^\n]+)?\s*$/.test(effectText);
   const exactNagaJuti = source === 'จุติ : เลือก Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ 1 ใบ ใน Avatar Zone ฝ่ายเรา Avatar ใบนั้น POWER +2';
-  const equipEffectText = equipRestriction ? effectText.replace(/สวมใส่ได้เฉพาะ[\s\S]*?เท่านั้น/u, '').trim() : effectText;
+  const equipEffectText = equipRestriction ? effectText.replace(/สวมใส่ได้\s*(?:เฉพาะ|แค่)[\s\S]*?เท่านั้น/u, '').trim() : effectText;
   // Composite clauses (Cost/POWER swap, printed protections, Magic-Zone destroy)
   // must stay in one piece; the " และ " split would cut "Cost และ POWER" apart.
   const compositeClauseText = /Cost\s*และ\s*POWER\s*มาสลับกัน|จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี|ทำลาย\s*Avatar[^:]*Magic Zone/.test(equipEffectText);
@@ -890,6 +908,11 @@ function parseClause(source: string): ParsedCardTextClause {
   if (exactBt11069) effects.push({ kind: 'bt11_069_malware_zone' });
   if (exactBt09030) effects.push({ kind: 'bt09_030_lapine_hell_activate' });
   if (exactBt09031Act) effects.push({ kind: 'bt09_031_lucene_copy_magic' });
+  if (exactBt06049) effects.push({ kind: 'bt06_049_generals_secret_plan' });
+  if (exactBt08039Auto) effects.push({ kind: 'modify_power', amount: 1, target: 'source_avatar', duration: 'PERMANENT' });
+  if (exactBt08039Act) effects.push({ kind: 'bt08_039_rotc_king_scout' });
+  if (exactCc01019Act) effects.push({ kind: 'cc01_019_silent_lieutenant_lock', target: 'opponent_avatar' });
+  if (exactBt05074) effects.push({ kind: 'bt05_074_free_summon_cost4' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -1074,7 +1097,7 @@ function parseClause(source: string): ParsedCardTextClause {
   // A summon straight from the Deck (e.g. เปลี่ยนเมน's tutor-summon) has no
   // executable primitive; a partial parse that resolved only the surrounding
   // operations must fail closed instead of dropping the summon silently.
-  if (/อัญเชิญ[^:]{0,80}จาก\s*Deck/.test(effectText) && !recognizedInherentRule) unresolved.push('Deck summon has no executable plan');
+  if (/อัญเชิญ[^:]{0,80}จาก\s*Deck/.test(effectText) && !recognizedInherentRule && !exactBt06049) unresolved.push('Deck summon has no executable plan');
   return {
     source, ...(split.costText ? { costText: split.costText } : {}), effectText: split.effectText,
     costEffectSeparator: split.separator, keywords, keywordSpecs, timing, ...(cost ? { cost } : {}), conditions,
@@ -1480,6 +1503,37 @@ export function toEffectDefinitions(
         ...(targetInstanceIds[targetIndex] ? { copiedTargetId: targetInstanceIds[targetIndex++] } : {})
       };
     }
+    if (effect.kind === 'bt06_049_generals_secret_plan') {
+      return {
+        kind: 'bt06_049_generals_secret_plan',
+        playerId: actorId,
+        ...(costInstanceIds.length ? { sacrificeIds: costInstanceIds.slice(0, 3) } : {}),
+        ...(targetInstanceIds.length > targetIndex ? { deckSummonIds: targetInstanceIds.slice(targetIndex) } : {})
+      };
+    }
+    if (effect.kind === 'bt08_039_rotc_king_scout') {
+      return {
+        kind: 'bt08_039_rotc_king_scout',
+        playerId: actorId,
+        sourceCardId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { preferredSummonId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc01_019_silent_lieutenant_lock') {
+      return {
+        kind: 'cc01_019_silent_lieutenant_lock',
+        playerId: actorId,
+        sourceCardId: sourceInstanceId ?? '',
+        targetId: targetInstanceIds[targetIndex++] ?? ''
+      };
+    }
+    if (effect.kind === 'bt05_074_free_summon_cost4') {
+      return {
+        kind: 'bt05_074_free_summon_cost4',
+        playerId: actorId,
+        ...(targetInstanceIds[targetIndex] ? { handAvatarId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
     if (effect.kind === 'search_deck_to_hand') {
       const instanceIds = targetInstanceIds.slice(targetIndex, targetIndex + effect.count);
       targetIndex += effect.count;
@@ -1583,13 +1637,16 @@ export function toEffectPlan(
     effect.kind === 'bt11_069_malware_zone' ||
     effect.kind === 'bt09_030_lapine_hell_activate' ||
     effect.kind === 'bt09_031_lucene_copy_magic' ||
+    effect.kind === 'bt06_049_generals_secret_plan' ||
+    effect.kind === 'bt08_039_rotc_king_scout' ||
+    effect.kind === 'bt05_074_free_summon_cost4' ||
     ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
       sourceBound(effect) ? 0 :
       effect.kind === 'destroy_avatar' && effect.target === 'event_subject' && targetInstanceIds.length === 0 ? 0 :
       effect.kind === 'bounce_from_magic_zone' && targetInstanceIds.length === 0 ? 0 :
-      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt11_057_shining_world' || effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
+      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt11_057_shining_world' || effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'cc01_019_silent_lieutenant_lock' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
   const supportsPendingHellChoice = clause.effects.length === 1 &&
     (clause.effects[0].kind === 'recover_from_hell' || clause.effects[0].kind === 'summon_from_hell' || clause.effects[0].kind === 'hospital_recover_from_hell') &&
     targetInstanceIds.length === 0;
@@ -1607,7 +1664,8 @@ export function toEffectPlan(
     effect.kind === 'bt11_020_blaster_last_words' || effect.kind === 'bt11_021_trojan_summon' ||
     effect.kind === 'bt11_022_creeper_attack' || effect.kind === 'bt11_059_install_drive' ||
     effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt09_030_lapine_hell_activate' ||
-    effect.kind === 'bt09_031_lucene_copy_magic'
+    effect.kind === 'bt09_031_lucene_copy_magic' || effect.kind === 'bt06_049_generals_secret_plan' ||
+    effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'bt05_074_free_summon_cost4'
   );
   if ((!supportsPendingHellChoice && !allowFlexibleTargets && targetInstanceIds.length !== requiredBindings) || new Set(targetInstanceIds).size !== targetInstanceIds.length) return null;
   if (requiredBindings > 0 && !supportsPendingHellChoice) {

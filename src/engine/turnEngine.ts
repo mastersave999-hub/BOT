@@ -167,11 +167,24 @@ export function executeDrawPhase(inputState: GameState): GameState {
       currentPhase: 'MAIN',
       players: { ...nextState.players, [currentTurnPlayerId]: {
         ...updatedPlayer,
-        avatarZone: updatedPlayer.avatarZone.map(avatar =>
+        avatarZone: updatedPlayer.avatarZone.map(avatar => {
           // "น้ำซุปชาบู" (CC01-048 / KD03-018): a suppressed Avatar does not wake "ทุกกรณี".
-          avatar.readySuppressTurn !== undefined && avatar.readySuppressTurn >= nextState.turnNumber
-            ? avatar
-            : { ...avatar, isRested: false }),
+          const suppressed = avatar.readySuppressTurn !== undefined && avatar.readySuppressTurn >= nextState.turnNumber;
+          // "หมวดเงียบ ทหารรับจ้าง" (CC01-019): locked Avatar cannot wake while any locker remains on Avatar Zone.
+          const activeLocks = (avatar.wakeLockedByInstanceIds ?? []).filter(lockId =>
+            nextState.playerOrder.some(pid => nextState.players[pid]?.avatarZone.some(a => a.instanceId === lockId))
+          );
+          if (suppressed || activeLocks.length > 0) {
+            return activeLocks.length === (avatar.wakeLockedByInstanceIds?.length ?? 0)
+              ? avatar
+              : { ...avatar, wakeLockedByInstanceIds: activeLocks.length ? activeLocks : undefined };
+          }
+          return {
+            ...avatar,
+            isRested: false,
+            ...(avatar.wakeLockedByInstanceIds ? { wakeLockedByInstanceIds: undefined } : {})
+          };
+        }),
         pendingLifeEffects: []
       } },
       eventLog: [
@@ -302,21 +315,59 @@ export function finishEndPhaseTurn(state: GameState): GameState {
           const nextBlanked = avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber <= state.turnNumber
             ? undefined
             : avatar.abilitiesBlankedUntilTurnNumber;
-          if (wakeModifier && !suppressed) {
+          const nextMagicImmune = avatar.immuneToOpponentMagicUntilTurnNumber !== undefined && avatar.immuneToOpponentMagicUntilTurnNumber <= state.turnNumber
+            ? undefined
+            : avatar.immuneToOpponentMagicUntilTurnNumber;
+          const wakeLocked = (avatar.wakeLockedByInstanceIds ?? []).some(lockId =>
+            nextState.playerOrder.some(pid => nextState.players[pid]?.avatarZone.some(a => a.instanceId === lockId))
+          );
+          if (wakeModifier && !suppressed && !wakeLocked) {
             return {
               ...avatar,
               isRested: false,
               abilitiesBlankedUntilTurnNumber: nextBlanked,
+              immuneToOpponentMagicUntilTurnNumber: nextMagicImmune,
               ...(expiredSuppress ? { readySuppressTurn: undefined } : {})
             };
           }
           return {
             ...avatar,
             abilitiesBlankedUntilTurnNumber: nextBlanked,
+            immuneToOpponentMagicUntilTurnNumber: nextMagicImmune,
             ...(expiredSuppress ? { readySuppressTurn: undefined } : {})
           };
         })
       } } };
+    }
+    // "มวยทะเลลลลลล" (ODY1-083): stays on Land Magic Zone for 4 turns, then moves to owner's Hell.
+    if (
+      nextState.landMagicZone &&
+      (nextState.landMagicZone.card.printId === 'ODY1-083' || /จะอยู่บนสนามได้แค่\s*4\s*เทิร์น/.test(nextState.landMagicZone.card.mainEffect ?? ''))
+    ) {
+      const land = nextState.landMagicZone;
+      const placedTurn = land.placedOnLandTurn ?? state.turnNumber;
+      if (state.turnNumber - placedTurn + 1 >= 4) {
+        const ownerId = land.originalOwnerId ?? land.ownerId;
+        const owner = nextState.players[ownerId];
+        if (owner) {
+          nextState = {
+            ...nextState,
+            landMagicZone: null,
+            players: {
+              ...nextState.players,
+              [ownerId]: {
+                ...owner,
+                hell: [...owner.hell, { ...land, placedOnLandTurn: undefined }]
+              }
+            }
+          };
+        }
+      } else if (land.placedOnLandTurn === undefined) {
+        nextState = {
+          ...nextState,
+          landMagicZone: { ...land, placedOnLandTurn: placedTurn }
+        };
+      }
     }
     // Expire one-shot keyword grants whose printed duration ("จนจบเทิร์นถัดไป
     // ของฝ่ายตรงข้าม") ended with this turn, plus turn-scoped "โรงบาล" locks.

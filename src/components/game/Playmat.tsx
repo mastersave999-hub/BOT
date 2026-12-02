@@ -2388,7 +2388,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       } else if (subtype === 'Modification') {
         const currentActor = nextState.players[action.actorId];
         const targetAvatar = currentActor?.avatarZone.find(a => a.instanceId === action.targetAvatarId);
-        if (!currentActor || !targetAvatar || !checkModificationEquip(action.sourceCard.card, targetAvatar.card).legal) {
+        if (!currentActor || !targetAvatar || !checkModificationEquip(action.sourceCard.card, targetAvatar.card, targetAvatar).legal) {
           nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
           nextState = appendLogs(nextState, [`${action.sourceCard.card.name}: ไม่มี Avatar เป้าหมายที่สวมใส่ได้ — ส่งการ์ดลงนรก`], 'EQUIP', action.actorId);
           setGameState(nextState);
@@ -3658,7 +3658,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           hand: me.hand.filter(c => c.instanceId !== liveHandCard.instanceId),
           usedMagicTypesThisTurn: nextUsedMagicTypes
         };
-        const legality = checkModificationEquip(liveHandCard.card, avatar.card);
+        const legality = checkModificationEquip(liveHandCard.card, avatar.card, avatar);
         if (!legality.legal) {
           const requestedOwnerId = liveHandCard.originalOwnerId ?? liveHandCard.ownerId;
           const ownerId = gameState.players[requestedOwnerId] ? requestedOwnerId : meId;

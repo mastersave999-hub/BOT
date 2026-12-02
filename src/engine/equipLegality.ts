@@ -20,8 +20,8 @@ type EquipRestriction = {
 
 function equipRestriction(card: Card): EquipRestriction | null | undefined {
   const text = card.mainEffect ?? '';
-  if (!/สวมใส่ได้(?:เฉพาะ|แค่)/u.test(text)) return null;
-  const phrase = text.match(/สวมใส่ได้(?:เฉพาะ|แค่)\s+([\s\S]{1,180})/u)?.[1];
+  if (!/สวมใส่ได้\s*(?:เฉพาะ|แค่)/u.test(text)) return null;
+  const phrase = text.match(/สวมใส่ได้\s*(?:เฉพาะ|แค่)\s+([\s\S]{1,180})/u)?.[1];
   if (!phrase) return undefined;
   const restrictionText = phrase.split(/เท่านั้น|(?=Avatar\s+ที่สวมใส่การ์ดใบนี้)/u, 1)[0].trim();
   const textBox = restrictionText.match(/Avatar\s+ที่มี\s*["“]([^"”]+)["”]\s*อยู่ใน\s*Text Box/u)?.[1]?.trim();
@@ -44,15 +44,24 @@ function equipRestriction(card: Card): EquipRestriction | null | undefined {
 }
 
 /** Rule Book 3.2 pp.13, 18: every declared equip criterion must match its host. */
-export function checkModificationEquip(modification: Card, target: Card): EquipLegalityResult {
+export function checkModificationEquip(
+  modification: Card,
+  target: Card,
+  hostInstance?: { nameOverride?: string; additionalNames?: string[]; symbolOverride?: string }
+): EquipLegalityResult {
   if (target.type !== 'Avatar') return { legal: false, restricted: true, reason: 'Modification Magic can only equip an Avatar' };
   const restriction = equipRestriction(modification);
   if (restriction === null) return { legal: true, restricted: false };
   if (!restriction) return { legal: false, restricted: true, reason: 'Equip restriction is not fully parseable' };
-  const valid = (!restriction.names?.length || restriction.names.some(name => name.quoted
-    ? matchesQuotedWordSequence(target.name, name.value)
-    : target.name.trim() === name.value)) &&
-    (!restriction.symbol || !!target.symbol?.includes(restriction.symbol)) &&
+  const candidateNames = [
+    hostInstance?.nameOverride ?? target.name,
+    ...(hostInstance?.additionalNames ?? [])
+  ].filter(Boolean);
+  const effectiveSymbol = hostInstance?.symbolOverride ?? target.symbol ?? '';
+  const valid = (!restriction.names?.length || restriction.names.some(name => candidateNames.some(candidate => name.quoted
+    ? (matchesQuotedWordSequence(candidate, name.value) || (name.value === 'ทหาร' && candidate.includes('ทหาร')))
+    : candidate.trim() === name.value))) &&
+    (!restriction.symbol || effectiveSymbol.includes(restriction.symbol)) &&
     (!restriction.color || target.color === restriction.color) &&
     (!restriction.textBox || (target.mainEffect ?? '').normalize('NFC').includes(restriction.textBox.normalize('NFC')));
   return valid ? { legal: true, restricted: true } : {

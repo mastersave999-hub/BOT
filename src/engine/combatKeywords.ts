@@ -248,15 +248,50 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
   const found = findAvatar(state, attackerId);
   if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex]) return null;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return null;
+  // "มวยทะเลลลลลล" (ODY1-083): each player may declare at most 1 Avatar attack per turn.
+  const isSeaBoxingActive = state.landMagicZone &&
+    (state.landMagicZone.card.printId === 'ODY1-083' || /ต่างฝ่ายต่างสั่ง\s*Avatar\s*โจมตีได้แค่\s*1\s*ตัวต่อเทิร์น/.test(state.landMagicZone.card.mainEffect ?? ''));
+  if (isSeaBoxingActive) {
+    const events = state.gameEvents ?? [];
+    let lastTurnStartIdx = -1;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].event.type === 'TURN_STARTED') {
+        lastTurnStartIdx = i;
+        break;
+      }
+    }
+    const alreadyAttackedThisTurn = events.slice(lastTurnStartIdx + 1).some(
+      entry => entry.event.type === 'ATTACK_DECLARED' && entry.event.playerId === found.playerId
+    );
+    if (alreadyAttackedThisTurn) return null;
+  }
   if (target && validateAttackTarget(state, attackerId, target)) return null;
   const player = state.players[found.playerId];
+  const hasBt06056 = found.avatar.attachedInstances.some(att =>
+    att.card.type === 'Magic' && att.card.subtype === 'Modification' &&
+    (att.card.printId === 'BT06-056' || /POWER\s*\+\s*5\s*จนจบการต่อสู้\s*หลังจากนั้นทำลาย\s*Avatar\s*ที่สวมใส่/.test(att.card.mainEffect ?? ''))
+  );
   const avatarZone = player.avatarZone.map(avatar => avatar.instanceId === attackerId
     // The suppression must block our NEXT wake (our next turn's Draw Phase),
     // so it is stamped with that turn number, not the attack turn.
-    ? { ...avatar, isRested: true, ...applyAttackReadySuppress(avatar, state.turnNumber + state.playerOrder.length) } : avatar);
+    ? {
+        ...avatar,
+        isRested: true,
+        ...applyAttackReadySuppress(avatar, state.turnNumber + state.playerOrder.length),
+        ...(hasBt06056
+          ? {
+              layerModifiers: [
+                ...avatar.layerModifiers,
+                { layer: 1 as const, powerMod: 5, sourceCardId: `bt06-056:${avatar.instanceId}`, expiresAt: 'END_OF_BATTLE' as const }
+              ]
+            }
+          : {})
+      }
+    : avatar);
   const targetId = target
     ? target.type === 'LIFE' ? `${target.playerId}:LIFE` : target.instanceId
     : `${attackerId}:PENDING`;
+  const attackerAfterBuff = avatarZone.find(a => a.instanceId === attackerId) ?? found.avatar;
   const next: GameState = {
     ...state,
     players: { ...state.players, [player.id]: { ...player, avatarZone } },
@@ -271,7 +306,7 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
           }
         : { targetType: 'PENDING' as const, isDirectEggKick: false }),
       step: 1,
-      snapshotPower: calculateSnapshotPower(found.avatar),
+      snapshotPower: calculateSnapshotPower(attackerAfterBuff),
       unityHelpers: [],
       ...(hasAttackBlockReactMagic(found.avatar, state.turnNumber) ? { blockOpponentReactMagic: true } : {})
     }
@@ -934,6 +969,30 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
           }
         };
         logs.push(`${survivingAttacker.card.name}: เปลี่ยนเป็นสภาพตื่นจากผลของ กระบองแสง คทาวุธ`);
+      }
+    }
+  }
+
+  // "เท่ระเบิด !!!!" (BT06-056): after attacking with +5 POWER, destroy the equipped Avatar.
+  if (!destroyedAttacker) {
+    const survivingAttacker = findAvatar(next, currentAttacker.instanceId)?.avatar;
+    const equippedBt06056 = survivingAttacker?.attachedInstances.some(att =>
+      att.card.type === 'Magic' && att.card.subtype === 'Modification' &&
+      (att.card.printId === 'BT06-056' || /POWER\s*\+\s*5\s*จนจบการต่อสู้\s*หลังจากนั้นทำลาย\s*Avatar\s*ที่สวมใส่/.test(att.card.mainEffect ?? ''))
+    );
+    if (survivingAttacker && equippedBt06056) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: survivingAttacker.instanceId,
+        actorId: attackerPlayerId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(survivingAttacker),
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      if (moved.ok) {
+        next = moved.state;
+        destroyedAttacker = true;
+        logs.push(`เท่ระเบิด !!!!: ทำลาย "${survivingAttacker.card.name}" หลังจบการต่อสู้`);
       }
     }
   }
