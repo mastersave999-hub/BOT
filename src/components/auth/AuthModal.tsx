@@ -1,8 +1,24 @@
 'use client'
 
 import React, { useState } from 'react'
-import { useSignIn, useSignUp } from '@clerk/nextjs'
+import { useClerk, useSignIn, useSignUp } from '@clerk/nextjs'
 import { ArrowLeft, ArrowRight, LoaderCircle, User, X } from 'lucide-react'
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), ms)
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        window.clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
+}
 
 interface AuthModalProps {
   isOpen: boolean
@@ -13,6 +29,7 @@ interface AuthModalProps {
 type VerificationFlow = 'sign-in' | 'sign-up' | null
 
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthenticated }) => {
+  const clerk = useClerk()
   const { signIn } = useSignIn()
   const { signUp } = useSignUp()
   const [isRegisterMode, setIsRegisterMode] = useState(false)
@@ -48,40 +65,49 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
 
   const handlePasswordSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!signIn || !signUp) {
-      setMessage('ระบบบัญชีกำลังเชื่อมต่อ กรุณารอสักครู่หรือรีเฟรชหน้าเว็บ')
+    if (!clerk.loaded || !signIn || !signUp) {
+      setMessage('ไม่สามารถเชื่อมต่อระบบบัญชีได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตหรือรีเฟรชหน้าเว็บแล้วลองใหม่')
       return
     }
     setMessage(null)
     setIsSubmitting(true)
+    const timeoutMsg = 'การเชื่อมต่อระบบบัญชีใช้เวลานานเกินไป กรุณาลองใหม่อีกครั้ง'
 
     try {
       if (isRegisterMode) {
-        const result = await signUp.password({
-          emailAddress: email.trim(),
-          username: username.trim(),
-          password,
-        })
+        const result = await withTimeout(
+          signUp.password({
+            emailAddress: email.trim(),
+            username: username.trim(),
+            password,
+          }),
+          15000,
+          timeoutMsg,
+        )
         if (result.error) throw result.error
 
         if (signUp.status === 'complete') {
-          const finalized = await signUp.finalize()
+          const finalized = await withTimeout(signUp.finalize(), 15000, timeoutMsg)
           if (finalized.error) throw finalized.error
           completeAuthentication()
           return
         }
 
-        const verification = await signUp.verifications.sendEmailCode()
+        const verification = await withTimeout(signUp.verifications.sendEmailCode(), 15000, timeoutMsg)
         if (verification.error) throw verification.error
         setVerificationFlow('sign-up')
         return
       }
 
-      const result = await signIn.password({ identifier: loginIdentifier.trim(), password })
+      const result = await withTimeout(
+        signIn.password({ identifier: loginIdentifier.trim(), password }),
+        15000,
+        timeoutMsg,
+      )
       if (result.error) throw result.error
 
       if (signIn.status === 'complete') {
-        const finalized = await signIn.finalize()
+        const finalized = await withTimeout(signIn.finalize(), 15000, timeoutMsg)
         if (finalized.error) throw finalized.error
         completeAuthentication()
         return
@@ -94,7 +120,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
           return
         }
 
-        const verification = await signIn.mfa.sendEmailCode()
+        const verification = await withTimeout(signIn.mfa.sendEmailCode(), 15000, timeoutMsg)
         if (verification.error) throw verification.error
         setVerificationFlow('sign-in')
         return
@@ -110,29 +136,42 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
 
   const handleVerificationSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (!clerk.loaded || !signIn || !signUp) {
+      setMessage('ไม่สามารถเชื่อมต่อระบบบัญชีได้ในขณะนี้ กรุณารีเฟรชหน้าเว็บแล้วลองใหม่')
+      return
+    }
     setMessage(null)
     setIsSubmitting(true)
+    const timeoutMsg = 'การยืนยันรหัสใช้เวลานานเกินไป กรุณาลองใหม่อีกครั้ง'
 
     try {
       if (verificationFlow === 'sign-up') {
-        const result = await signUp.verifications.verifyEmailCode({ code: verificationCode.trim() })
+        const result = await withTimeout(
+          signUp.verifications.verifyEmailCode({ code: verificationCode.trim() }),
+          15000,
+          timeoutMsg,
+        )
         if (result.error) throw result.error
         if (signUp.status !== 'complete') {
           setMessage('การยืนยันยังไม่เสร็จสมบูรณ์ กรุณาลองอีกครั้ง')
           return
         }
 
-        const finalized = await signUp.finalize()
+        const finalized = await withTimeout(signUp.finalize(), 15000, timeoutMsg)
         if (finalized.error) throw finalized.error
       } else {
-        const result = await signIn.mfa.verifyEmailCode({ code: verificationCode.trim() })
+        const result = await withTimeout(
+          signIn.mfa.verifyEmailCode({ code: verificationCode.trim() }),
+          15000,
+          timeoutMsg,
+        )
         if (result.error) throw result.error
         if (signIn.status !== 'complete') {
           setMessage('การยืนยันยังไม่เสร็จสมบูรณ์ กรุณาลองอีกครั้ง')
           return
         }
 
-        const finalized = await signIn.finalize()
+        const finalized = await withTimeout(signIn.finalize(), 15000, timeoutMsg)
         if (finalized.error) throw finalized.error
       }
 
@@ -145,12 +184,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
   }
 
   const handleResendCode = async () => {
+    if (!clerk.loaded || !signIn || !signUp) {
+      setMessage('ไม่สามารถเชื่อมต่อระบบบัญชีได้ในขณะนี้ กรุณารีเฟรชหน้าเว็บแล้วลองใหม่')
+      return
+    }
     setMessage(null)
     setIsSubmitting(true)
+    const timeoutMsg = 'การส่งรหัสยืนยันใช้เวลานานเกินไป กรุณาลองใหม่อีกครั้ง'
     try {
       const result = verificationFlow === 'sign-up'
-        ? await signUp.verifications.sendEmailCode()
-        : await signIn.mfa.sendEmailCode()
+        ? await withTimeout(signUp.verifications.sendEmailCode(), 15000, timeoutMsg)
+        : await withTimeout(signIn.mfa.sendEmailCode(), 15000, timeoutMsg)
       if (result.error) throw result.error
       setMessage('ส่งรหัสยืนยันใหม่แล้ว')
     } catch (error) {

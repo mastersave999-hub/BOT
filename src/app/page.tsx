@@ -242,7 +242,10 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
 
   const handleOpenAuth = async () => {
     if (isSignedIn && !user) {
-      await clerk.signOut().catch(() => {});
+      await Promise.race([
+        clerk.signOut().catch(() => {}),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+      ]);
     }
     setIsAuthOpen(true);
   };
