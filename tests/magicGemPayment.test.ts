@@ -119,16 +119,18 @@ describe('Systemic Magic GEM normalization audit (all 558 Magic records)', () =>
       expect(clean.gem, `${clean.printId} gem`).toBe(authoritativeGem);
       expect(clean.cost, `${clean.printId} cost`).toBe(0);
 
-      // Magic gemColor must come strictly from raw.gemColor (never inferred from raw.color),
-      // except for the 2 verified official artwork errata where upstream JSON omits/truncates GEM color.
-      const expectedGemColor = clean.printId === 'BT10-066'
-        ? 'ม่วง'
+      // Magic gemColor comes from verified artwork errata (gem_color_errata.json) or raw.gemColor,
+      // never inferred from raw.color.
+      const gemErrata = JSON.parse(readFileSync('gem_color_errata.json', 'utf8')) as Record<string, { gemColor?: string; gemColors?: string[] }>;
+      const errata = gemErrata[clean.printId];
+      const expectedGemColor = errata?.gemColor
+        ? errata.gemColor
         : raw.gemColor?.trim()
           ? raw.gemColor.trim()
           : (authoritativeGem > 0 ? 'ไร้สี' : null);
       expect(clean.gemColor, `${clean.printId} gemColor`).toBe(expectedGemColor);
-      if (clean.printId === 'BT12-073') {
-        expect(clean.gemColors).toEqual(['แดง', 'ฟ้า']);
+      if (errata?.gemColors) {
+        expect(clean.gemColors).toEqual(errata.gemColors);
       }
     }
 

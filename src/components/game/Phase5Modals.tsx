@@ -17,7 +17,7 @@ import { parseCardText } from '../../engine/cardTextAdapter';
 import { getColorlessGemInstanceIds, getEffectiveCost, getRemainingAvatarSlots, getSummonSlotCount } from '../../engine/gameRules';
 import {
   getGemPaymentCardUnavailableReason,
-  resolveEffectiveGemColor,
+  resolveEffectiveGemColors,
   validateGemPayment
 } from '../../engine/gemPayment';
 import type { LegalActivatedAbility } from '../../engine/legalActions';
@@ -1348,9 +1348,12 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                 const unavailableReason = getGemPaymentCardUnavailableReason(card, selectedBlueAvatar, {
                   colorlessGemInstanceIds: survivalColorlessIds
                 });
-                const gemColorLabel = resolveEffectiveGemColor(card, {
+                const gemColors = resolveEffectiveGemColors(card, {
                   colorlessGemInstanceIds: survivalColorlessIds
                 });
+                const gemColorLabel = gemColors.length === 1 && gemColors[0] === 'ไร้สี'
+                  ? 'ไร้สี'
+                  : `สี${gemColors.join('/')}`;
                 const canToggle = isSelected || !unavailableReason;
                 return (
                   <button
@@ -1370,7 +1373,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                   >
                     <span className="font-bold">{card.card.name}</span>
                     <span className="text-[9px] text-slate-400 block">
-                      {card.card.type} · GEM {card.card.gem ?? 0} ({gemColorLabel === 'ไร้สี' ? 'ไร้สี' : `สี${gemColorLabel}`})
+                      {card.card.type} · GEM {card.card.gem ?? 0} ({gemColorLabel})
                     </span>
                     {unavailableReason && (
                       <span className="text-[9px] text-rose-300 block">{unavailableReason}</span>

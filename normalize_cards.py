@@ -22,13 +22,10 @@ def get_official_card_image_url(print_id, rare):
     m = f"{print_id}-{rare}" if (rare and (rare in special_rares or p in special_sets)) else print_id
     return f"{base_path}/{m}.png"
 
-# Official artwork-verified GEM errata for upstream JSON omissions/single-color schema limits:
-# - BT10-066 (cdn.bottcg.com/cards/BT10-066.png): printed 2 Purple GEMs (raw JSON has gemColor: null).
-# - BT12-073 (cdn.bottcg.com/cards/thankyoupnes/BT12-073.png): printed dual-color 1 Red + 1 Blue GEM.
-OFFICIAL_PRINTED_GEM_ERRATA = {
-    'BT10-066': {'gemColor': 'ม่วง'},
-    'BT12-073': {'gemColor': 'แดง', 'gemColors': ['แดง', 'ฟ้า']},
-}
+# Official artwork-verified printed GEM colors for cards where upstream cards_raw.json
+# omitted `gemColor` (pre-BT10 sets) or has dual-color GEMs not representable in a single string.
+with open('gem_color_errata.json', 'r', encoding='utf-8') as f:
+    OFFICIAL_PRINTED_GEM_ERRATA = json.load(f)
 
 normalized = []
 for c in cards:

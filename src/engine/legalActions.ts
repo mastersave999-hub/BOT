@@ -493,10 +493,10 @@ export function deriveLegalActivatedAbilities(
 
   for (let abilityIndex = 0; abilityIndex < activatedClauses.length; abilityIndex += 1) {
     const clause = activatedClauses[abilityIndex];
-    const isHandActivation = /^\s*สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
-    const isHellActivation = /^\s*สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source);
-    const isDarkDimensionActivation = /^\s*สั่งใช้\s+จากมิติมืด/.test(clause.source);
-    const isMagicZoneActivation = /^\s*สั่งใช้\s+จาก\s*Magic Zone/.test(clause.source);
+    const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
+    const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source);
+    const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
+    const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก\s*Magic Zone/.test(clause.source);
     if (sourceZone === 'hand' && !isHandActivation) continue;
     if (sourceZone !== 'hand' && isHandActivation) continue;
     if (sourceZone === 'hell' && !isHellActivation) continue;

@@ -98,7 +98,7 @@ export function analyzeDeckBalance(mainDeck: Card[], lifeDeck: Card[]): DeckAnal
     if (gem > 0) {
       const gemColorKeys = card.gemColors?.length
         ? card.gemColors
-        : [card.gemColor?.trim() || (card.type === 'Magic' ? 'ไร้สี' : colorKey)];
+        : [card.gemColor?.trim() || 'ไร้สี'];
       for (const gc of gemColorKeys) {
         const gemEntry = colorMap.get(gc) ?? { color: gc, total: 0, gemProviders: 0, costDemands: 0 };
         gemEntry.gemProviders++;

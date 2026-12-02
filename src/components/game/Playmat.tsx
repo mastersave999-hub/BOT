@@ -873,7 +873,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (!inspectedCard) return null;
     const active = findActiveFieldSource(gameState, inspectedCard.instanceId);
     if (active) return active.instance;
-    return me?.hand.find(c => c.instanceId === inspectedCard.instanceId) ?? inspectedCard;
+    return (
+      me?.hand.find(c => c.instanceId === inspectedCard.instanceId) ??
+      me?.hell.find(c => c.instanceId === inspectedCard.instanceId) ??
+      me?.darkDimension.find(c => c.instanceId === inspectedCard.instanceId) ??
+      inspectedCard
+    );
   }, [gameState, inspectedCard, me]);
 
   const inspectedFieldSource = useMemo(() => {
@@ -4891,12 +4896,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                         {readyConstructAbility && (
                           <button
                             type="button"
+                            onPointerDown={e => e.stopPropagation()}
                             onClick={e => {
                               e.stopPropagation();
                               startActivateEngineAbility(cons, readyConstructAbility);
                             }}
                             title={readyConstructAbility.label}
-                            className="absolute -top-2 right-0 z-30 inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-[8px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
+                            className="absolute -top-2 right-0 z-30 inline-flex min-h-[22px] items-center gap-0.5 rounded bg-amber-500 px-2 py-0.5 text-[9px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
                           >
                             <Zap className="h-2.5 w-2.5" />
                             สั่งใช้
@@ -5054,7 +5060,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       };
                       if (occupant) {
                         const readyAvatarAbility =
-                          !pendingSummonSlot && !pendingAbility && isMyTurn && gameState.currentPhase === 'MAIN'
+                          !pendingSummonSlot && !pendingAbility
                             ? deriveLegalActivatedAbilities(gameState, meId, occupant, 'avatarZone').find(a => a.canActivate)
                             : undefined;
                         return (
@@ -5074,12 +5080,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                             {readyAvatarAbility && (
                               <button
                                 type="button"
+                                onPointerDown={e => e.stopPropagation()}
                                 onClick={e => {
                                   e.stopPropagation();
                                   startActivateEngineAbility(occupant, readyAvatarAbility);
                                 }}
                                 title={readyAvatarAbility.label}
-                                className="absolute -top-2 right-0 z-30 inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-[8px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
+                                className="absolute -top-2 right-0 z-30 inline-flex min-h-[22px] items-center gap-0.5 rounded bg-amber-500 px-2 py-0.5 text-[9px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
                               >
                                 <Zap className="h-2.5 w-2.5" />
                                 สั่งใช้

@@ -1,0 +1,999 @@
+{
+  "BT10-066": {
+    "gemColor": "ม่วง"
+  },
+  "BT12-073": {
+    "gemColor": "แดง",
+    "gemColors": [
+      "แดง",
+      "ฟ้า"
+    ]
+  },
+  "BT03-001": {
+    "gemColor": "แดง"
+  },
+  "BT03-006": {
+    "gemColor": "แดง"
+  },
+  "BT03-012": {
+    "gemColor": "ฟ้า"
+  },
+  "BT03-015": {
+    "gemColor": "ฟ้า"
+  },
+  "BT03-036": {
+    "gemColor": "แดง"
+  },
+  "BT03-039": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-007": {
+    "gemColor": "แดง"
+  },
+  "BT04-008": {
+    "gemColor": "แดง"
+  },
+  "BT04-011": {
+    "gemColor": "ฟ้า"
+  },
+  "BT04-012": {
+    "gemColor": "ฟ้า"
+  },
+  "BT04-015": {
+    "gemColor": "ฟ้า"
+  },
+  "BT04-018": {
+    "gemColor": "ฟ้า"
+  },
+  "BT04-020": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-021": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-022": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-023": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-028": {
+    "gemColor": "เขียว"
+  },
+  "BT04-031": {
+    "gemColor": "เขียว"
+  },
+  "BT04-032": {
+    "gemColor": "เขียว"
+  },
+  "BT04-036": {
+    "gemColor": "แดง"
+  },
+  "BT04-038": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-047": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-049": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-052": {
+    "gemColor": "เขียว"
+  },
+  "BT04-053": {
+    "gemColor": "แดง"
+  },
+  "BT04-055": {
+    "gemColor": "เขียว"
+  },
+  "BT04-056": {
+    "gemColor": "เขียว"
+  },
+  "BT04-057": {
+    "gemColor": "ม่วง"
+  },
+  "BT04-059": {
+    "gemColor": "ฟ้า"
+  },
+  "BT05-007": {
+    "gemColor": "แดง"
+  },
+  "BT05-008": {
+    "gemColor": "แดง"
+  },
+  "BT05-009": {
+    "gemColor": "แดง"
+  },
+  "BT05-010": {
+    "gemColor": "แดง"
+  },
+  "BT05-017": {
+    "gemColor": "ฟ้า"
+  },
+  "BT05-019": {
+    "gemColor": "ฟ้า"
+  },
+  "BT05-020": {
+    "gemColor": "ฟ้า"
+  },
+  "BT05-024": {
+    "gemColor": "ม่วง"
+  },
+  "BT05-025": {
+    "gemColor": "ม่วง"
+  },
+  "BT05-026": {
+    "gemColor": "ม่วง"
+  },
+  "BT05-027": {
+    "gemColor": "ม่วง"
+  },
+  "BT05-035": {
+    "gemColor": "เขียว"
+  },
+  "BT05-036": {
+    "gemColor": "เขียว"
+  },
+  "BT05-038": {
+    "gemColor": "เขียว"
+  },
+  "BT05-039": {
+    "gemColor": "เขียว"
+  },
+  "BT05-042": {
+    "gemColor": "เขียว"
+  },
+  "BT05-045": {
+    "gemColor": "แดง"
+  },
+  "BT05-046": {
+    "gemColor": "ฟ้า"
+  },
+  "BT05-051": {
+    "gemColor": "ฟ้า"
+  },
+  "BT05-053": {
+    "gemColor": "ม่วง"
+  },
+  "BT05-054": {
+    "gemColor": "เขียว"
+  },
+  "BT05-055": {
+    "gemColor": "เขียว"
+  },
+  "BT05-067": {
+    "gemColor": "เขียว"
+  },
+  "BT05-070": {
+    "gemColor": "แดง"
+  },
+  "BT06-002": {
+    "gemColor": "แดง"
+  },
+  "BT06-003": {
+    "gemColor": "แดง"
+  },
+  "BT06-009": {
+    "gemColor": "แดง"
+  },
+  "BT06-013": {
+    "gemColor": "ฟ้า"
+  },
+  "BT06-015": {
+    "gemColor": "ฟ้า"
+  },
+  "BT06-016": {
+    "gemColor": "ฟ้า"
+  },
+  "BT06-020": {
+    "gemColor": "ฟ้า"
+  },
+  "BT06-023": {
+    "gemColor": "ม่วง"
+  },
+  "BT06-027": {
+    "gemColor": "ม่วง"
+  },
+  "BT06-028": {
+    "gemColor": "ม่วง"
+  },
+  "BT06-029": {
+    "gemColor": "ม่วง"
+  },
+  "BT06-032": {
+    "gemColor": "เขียว"
+  },
+  "BT06-036": {
+    "gemColor": "เขียว"
+  },
+  "BT06-038": {
+    "gemColor": "เขียว"
+  },
+  "BT06-042": {
+    "gemColor": "ฟ้า"
+  },
+  "BT06-049": {
+    "gemColor": "เขียว"
+  },
+  "BT06-052": {
+    "gemColor": "ม่วง"
+  },
+  "BT06-054": {
+    "gemColor": "แดง"
+  },
+  "BT06-056": {
+    "gemColor": "เขียว"
+  },
+  "BT06-062": {
+    "gemColor": "แดง"
+  },
+  "BT06-063": {
+    "gemColor": "ม่วง"
+  },
+  "BT06-069": {
+    "gemColor": "เขียว"
+  },
+  "BT07-002": {
+    "gemColor": "แดง"
+  },
+  "BT07-003": {
+    "gemColor": "แดง"
+  },
+  "BT07-006": {
+    "gemColor": "แดง"
+  },
+  "BT07-012": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-013": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-014": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-015": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-016": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-017": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-018": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-019": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-020": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-021": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-024": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-025": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-026": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-029": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-030": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-031": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-037": {
+    "gemColor": "เขียว"
+  },
+  "BT07-038": {
+    "gemColor": "เขียว"
+  },
+  "BT07-039": {
+    "gemColor": "เขียว"
+  },
+  "BT07-044": {
+    "gemColor": "แดง"
+  },
+  "BT07-045": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-046": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-047": {
+    "gemColor": "เขียว"
+  },
+  "BT07-050": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-051": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-052": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-053": {
+    "gemColor": "เขียว"
+  },
+  "BT07-060": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-062": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-063": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-064": {
+    "gemColor": "เขียว"
+  },
+  "BT07-068": {
+    "gemColor": "ฟ้า"
+  },
+  "BT07-072": {
+    "gemColor": "ม่วง"
+  },
+  "BT07-073": {
+    "gemColor": "เขียว"
+  },
+  "BT08-001": {
+    "gemColor": "แดง"
+  },
+  "BT08-002": {
+    "gemColor": "แดง"
+  },
+  "BT08-003": {
+    "gemColor": "แดง"
+  },
+  "BT08-004": {
+    "gemColor": "แดง"
+  },
+  "BT08-007": {
+    "gemColor": "แดง"
+  },
+  "BT08-011": {
+    "gemColor": "แดง"
+  },
+  "BT08-013": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-014": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-015": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-019": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-022": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-024": {
+    "gemColor": "ม่วง"
+  },
+  "BT08-025": {
+    "gemColor": "ม่วง"
+  },
+  "BT08-026": {
+    "gemColor": "ม่วง"
+  },
+  "BT08-027": {
+    "gemColor": "ม่วง"
+  },
+  "BT08-031": {
+    "gemColor": "เขียว"
+  },
+  "BT08-033": {
+    "gemColor": "เขียว"
+  },
+  "BT08-037": {
+    "gemColor": "เขียว"
+  },
+  "BT08-041": {
+    "gemColor": "เขียว"
+  },
+  "BT08-042": {
+    "gemColor": "เขียว"
+  },
+  "BT08-043": {
+    "gemColor": "เขียว"
+  },
+  "BT08-045": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-046": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-051": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-052": {
+    "gemColor": "เขียว"
+  },
+  "BT08-053": {
+    "gemColor": "ม่วง"
+  },
+  "BT08-058": {
+    "gemColor": "ฟ้า"
+  },
+  "BT08-062": {
+    "gemColor": "เขียว"
+  },
+  "BT08-064": {
+    "gemColor": "ม่วง"
+  },
+  "BT09-001": {
+    "gemColor": "แดง"
+  },
+  "BT09-005": {
+    "gemColor": "แดง"
+  },
+  "BT09-012": {
+    "gemColor": "ฟ้า"
+  },
+  "BT09-013": {
+    "gemColor": "ฟ้า"
+  },
+  "BT09-014": {
+    "gemColor": "ฟ้า"
+  },
+  "BT09-015": {
+    "gemColor": "ฟ้า"
+  },
+  "BT09-018": {
+    "gemColor": "ฟ้า"
+  },
+  "BT09-020": {
+    "gemColor": "ฟ้า"
+  },
+  "BT09-025": {
+    "gemColor": "ม่วง"
+  },
+  "BT09-036": {
+    "gemColor": "เขียว"
+  },
+  "BT09-037": {
+    "gemColor": "เขียว"
+  },
+  "BT09-038": {
+    "gemColor": "เขียว"
+  },
+  "BT09-039": {
+    "gemColor": "เขียว"
+  },
+  "BT09-041": {
+    "gemColor": "เขียว"
+  },
+  "BT09-042": {
+    "gemColor": "เขียว"
+  },
+  "BT09-043": {
+    "gemColor": "เขียว"
+  },
+  "BT09-044": {
+    "gemColor": "เขียว"
+  },
+  "BT09-045": {
+    "gemColor": "แดง"
+  },
+  "BT09-046": {
+    "gemColor": "ฟ้า"
+  },
+  "BT09-048": {
+    "gemColor": "เขียว"
+  },
+  "BT09-049": {
+    "gemColor": "แดง"
+  },
+  "BT09-059": {
+    "gemColor": "เขียว"
+  },
+  "BT09-060": {
+    "gemColor": "เขียว"
+  },
+  "BT09-071": {
+    "gemColor": "เขียว"
+  },
+  "BT09-075": {
+    "gemColor": "เขียว"
+  },
+  "BT10-012": {
+    "gemColor": "แดง"
+  },
+  "BT10-014": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-016": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-017": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-018": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-019": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-021": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-022": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-025": {
+    "gemColor": "ม่วง"
+  },
+  "BT10-026": {
+    "gemColor": "ม่วง"
+  },
+  "BT10-031": {
+    "gemColor": "ม่วง"
+  },
+  "BT10-033": {
+    "gemColor": "ม่วง"
+  },
+  "BT10-037": {
+    "gemColor": "ม่วง"
+  },
+  "BT10-039": {
+    "gemColor": "เขียว"
+  },
+  "BT10-040": {
+    "gemColor": "เขียว"
+  },
+  "BT10-041": {
+    "gemColor": "เขียว"
+  },
+  "BT10-042": {
+    "gemColor": "เขียว"
+  },
+  "BT10-044": {
+    "gemColor": "เขียว"
+  },
+  "BT10-051": {
+    "gemColor": "แดง"
+  },
+  "BT10-052": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-054": {
+    "gemColor": "ม่วง"
+  },
+  "BT10-058": {
+    "gemColor": "ฟ้า"
+  },
+  "BT10-061": {
+    "gemColor": "แดง"
+  },
+  "BT10-063": {
+    "gemColor": "เขียว"
+  },
+  "BT10-068": {
+    "gemColor": "เขียว"
+  },
+  "BT12-010": {
+    "gemColor": "แดง",
+    "gemColors": [
+      "แดง",
+      "ฟ้า"
+    ]
+  },
+  "BT12-040": {
+    "gemColor": "เขียว",
+    "gemColors": [
+      "เขียว",
+      "ม่วง"
+    ]
+  },
+  "BT12-075": {
+    "gemColor": "แดง",
+    "gemColors": [
+      "แดง",
+      "ฟ้า"
+    ]
+  },
+  "CC01-001": {
+    "gemColor": "แดง"
+  },
+  "CC01-002": {
+    "gemColor": "แดง"
+  },
+  "CC01-003": {
+    "gemColor": "แดง"
+  },
+  "CC01-004": {
+    "gemColor": "แดง"
+  },
+  "CC01-005": {
+    "gemColor": "แดง"
+  },
+  "CC01-006": {
+    "gemColor": "ฟ้า"
+  },
+  "CC01-009": {
+    "gemColor": "ฟ้า"
+  },
+  "CC01-010": {
+    "gemColor": "ฟ้า"
+  },
+  "CC01-011": {
+    "gemColor": "ม่วง"
+  },
+  "CC01-015": {
+    "gemColor": "ม่วง"
+  },
+  "CC01-019": {
+    "gemColor": "เขียว"
+  },
+  "CC01-040": {
+    "gemColor": "ม่วง"
+  },
+  "CC01-042": {
+    "gemColor": "แดง"
+  },
+  "CC01-044": {
+    "gemColor": "เขียว"
+  },
+  "CC01-049": {
+    "gemColor": "แดง"
+  },
+  "CC01-050": {
+    "gemColor": "ฟ้า"
+  },
+  "CC02-004": {
+    "gemColor": "แดง"
+  },
+  "CC02-005": {
+    "gemColor": "แดง"
+  },
+  "CC02-010": {
+    "gemColor": "ฟ้า"
+  },
+  "CC02-015": {
+    "gemColor": "ม่วง"
+  },
+  "CC02-019": {
+    "gemColor": "เขียว"
+  },
+  "CC02-020": {
+    "gemColor": "เขียว"
+  },
+  "CC02-025": {
+    "gemColor": "แดง"
+  },
+  "CC02-031": {
+    "gemColor": "ฟ้า"
+  },
+  "CC02-036": {
+    "gemColor": "ม่วง"
+  },
+  "CC02-039": {
+    "gemColor": "เขียว"
+  },
+  "CC02-040": {
+    "gemColor": "เขียว"
+  },
+  "KD01-002": {
+    "gemColor": "แดง"
+  },
+  "KD01-003": {
+    "gemColor": "แดง"
+  },
+  "KD01-004": {
+    "gemColor": "แดง"
+  },
+  "KD01-005": {
+    "gemColor": "แดง"
+  },
+  "KD01-007": {
+    "gemColor": "แดง"
+  },
+  "KD04-001": {
+    "gemColor": "แดง"
+  },
+  "KD04-004": {
+    "gemColor": "แดง"
+  },
+  "KD04-005": {
+    "gemColor": "แดง"
+  },
+  "KD04-008": {
+    "gemColor": "แดง"
+  },
+  "KD04-010": {
+    "gemColor": "แดง"
+  },
+  "KD04-012": {
+    "gemColor": "แดง"
+  },
+  "KD04-014": {
+    "gemColor": "แดง"
+  },
+  "KD04-016": {
+    "gemColor": "แดง"
+  },
+  "KD04-017": {
+    "gemColor": "แดง"
+  },
+  "PRMO-015": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-033": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-036": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-047": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-049": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-058": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-060": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-061": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-062": {
+    "gemColor": "แดง"
+  },
+  "PRMO-063": {
+    "gemColor": "แดง"
+  },
+  "PRMO-069": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-070": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-071": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-072": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-074": {
+    "gemColor": "แดง"
+  },
+  "PRMO-086": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-089": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-090": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-093": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-103": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-108": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-111": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-113": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-114": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-115": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-116": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-117": {
+    "gemColor": "แดง"
+  },
+  "PRMO-123": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-124": {
+    "gemColor": "แดง"
+  },
+  "PRMO-127": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-137": {
+    "gemColor": "ม่วง"
+  },
+  "PRMO-140": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-141": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-142": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-149": {
+    "gemColor": "ฟ้า"
+  },
+  "PRMO-151": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-154-A": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-154-B": {
+    "gemColor": "เขียว"
+  },
+  "PRMO-155": {
+    "gemColor": "เขียว"
+  },
+  "RM01-004": {
+    "gemColor": "แดง"
+  },
+  "RM01-005": {
+    "gemColor": "แดง"
+  },
+  "RM01-009": {
+    "gemColor": "แดง"
+  },
+  "RM01-010": {
+    "gemColor": "แดง"
+  },
+  "RM01-011": {
+    "gemColor": "แดง"
+  },
+  "RM01-015": {
+    "gemColor": "ฟ้า"
+  },
+  "RM01-019": {
+    "gemColor": "ฟ้า"
+  },
+  "RM01-020": {
+    "gemColor": "ฟ้า"
+  },
+  "RM01-022": {
+    "gemColor": "ฟ้า"
+  },
+  "RM01-024": {
+    "gemColor": "ม่วง"
+  },
+  "RM01-027": {
+    "gemColor": "ม่วง"
+  },
+  "RM01-028": {
+    "gemColor": "ม่วง"
+  },
+  "RM01-029": {
+    "gemColor": "ม่วง"
+  },
+  "RM01-031": {
+    "gemColor": "ม่วง"
+  },
+  "RM01-032": {
+    "gemColor": "เขียว"
+  },
+  "RM01-033": {
+    "gemColor": "เขียว"
+  },
+  "RM01-035": {
+    "gemColor": "เขียว"
+  },
+  "RM01-039": {
+    "gemColor": "เขียว"
+  },
+  "RM01-040": {
+    "gemColor": "เขียว"
+  },
+  "RM01-042": {
+    "gemColor": "เขียว"
+  },
+  "RM01-043": {
+    "gemColor": "เขียว"
+  },
+  "RM01-046": {
+    "gemColor": "ม่วง"
+  },
+  "RM01-050": {
+    "gemColor": "ฟ้า"
+  },
+  "RM01-054": {
+    "gemColor": "แดง"
+  },
+  "RM01-058": {
+    "gemColor": "แดง"
+  },
+  "SD04-008": {
+    "gemColor": "เขียว"
+  },
+  "SD04-012": {
+    "gemColor": "แดง"
+  },
+  "SD05-007": {
+    "gemColor": "ฟ้า"
+  },
+  "SD05-008": {
+    "gemColor": "ฟ้า"
+  },
+  "SD05-009": {
+    "gemColor": "ฟ้า"
+  },
+  "SD05-011": {
+    "gemColor": "ฟ้า"
+  },
+  "SD05-012": {
+    "gemColor": "ฟ้า"
+  },
+  "SD05-013": {
+    "gemColor": "ฟ้า"
+  },
+  "SD06-001": {
+    "gemColor": "แดง"
+  },
+  "SD06-005": {
+    "gemColor": "แดง"
+  },
+  "SD06-007": {
+    "gemColor": "แดง"
+  },
+  "SD06-011": {
+    "gemColor": "แดง"
+  },
+  "SD06-012": {
+    "gemColor": "แดง"
+  },
+  "SD06-013": {
+    "gemColor": "แดง"
+  },
+  "SD08-003": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-005": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-006": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-007": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-008": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-010": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-011": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-014": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-015": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-017": {
+    "gemColor": "ฟ้า"
+  },
+  "SD08-020": {
+    "gemColor": "ฟ้า"
+  },
+  "SD09-004": {
+    "gemColor": "เขียว"
+  }
+}

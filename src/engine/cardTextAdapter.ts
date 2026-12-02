@@ -1779,9 +1779,9 @@ export function activateRegisteredCardTextAbility(
     : parseCardText(source.card).clauses.filter(c => c.timing.mode === 'ACTIVATED');
   const clause = parsedAbilities[abilityIndex];
   if (!clause) return { ok: false, state, logs: [], reason: 'Activated ability is not registered on source card' };
-  const isHandActivation = /^\s*สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
-  const isHellActivation = /^\s*สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source);
-  const isDarkDimensionActivation = /^\s*สั่งใช้\s+จากมิติมืด/.test(clause.source);
+  const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
+  const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source);
+  const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
   if (fromHand && !isHandActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };
   if (!fromHand && isHandActivation) return { ok: false, state, logs: [], reason: 'Hand-activated ability can only be used from hand' };
   if (fromHell && !isHellActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };

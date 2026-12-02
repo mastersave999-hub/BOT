@@ -271,31 +271,32 @@ export function isCanonicalReactMagic(card: Card): boolean {
   );
 }
 
-type CanonicalMagicRecord = Pick<Card, 'name' | 'cost' | 'gem' | 'gemColor'> & { gemColors?: string[] };
-let canonicalMagicByKey: Map<string, CanonicalMagicRecord> | null = null;
-let canonicalMagicById: Map<string, CanonicalMagicRecord> | null = null;
+type CanonicalCardRecord = Pick<Card, 'name' | 'type' | 'cost' | 'gem' | 'gemColor'> & { gemColors?: string[] };
+let canonicalCardByKey: Map<string, CanonicalCardRecord> | null = null;
+let canonicalCardById: Map<string, CanonicalCardRecord> | null = null;
 
-function getCanonicalMagicRecord(card: Card): CanonicalMagicRecord | undefined {
-  if (!canonicalMagicByKey || !canonicalMagicById) {
-    canonicalMagicByKey = new Map();
-    canonicalMagicById = new Map();
+function getCanonicalCardRecord(card: Card): CanonicalCardRecord | undefined {
+  if (!canonicalCardByKey || !canonicalCardById) {
+    canonicalCardByKey = new Map();
+    canonicalCardById = new Map();
     for (const raw of canonicalCatalogData as Array<Partial<Card>>) {
-      if (raw.type !== 'Magic' || !raw.printId || !raw.name) continue;
-      const entry = {
+      if (!raw.printId || !raw.name || !raw.type || raw.type === 'Life') continue;
+      const entry: CanonicalCardRecord = {
         name: raw.name,
+        type: raw.type,
         cost: raw.cost ?? 0,
         gem: raw.gem ?? 0,
         gemColor: raw.gemColor ?? null,
         ...(raw.gemColors?.length ? { gemColors: raw.gemColors } : {})
       };
-      canonicalMagicByKey.set(`${raw.printId}|${raw.rarity ?? ''}`, entry);
-      if (!canonicalMagicById.has(raw.printId)) {
-        canonicalMagicById.set(raw.printId, entry);
+      canonicalCardByKey.set(`${raw.printId}|${raw.rarity ?? ''}`, entry);
+      if (!canonicalCardById.has(raw.printId)) {
+        canonicalCardById.set(raw.printId, entry);
       }
     }
   }
-  const exact = canonicalMagicByKey.get(`${card.printId}|${card.rarity ?? ''}`) ?? canonicalMagicById.get(card.printId);
-  return exact && exact.name === card.name ? exact : undefined;
+  const exact = canonicalCardByKey.get(`${card.printId}|${card.rarity ?? ''}`) ?? canonicalCardById.get(card.printId);
+  return exact && exact.name === card.name && exact.type === card.type ? exact : undefined;
 }
 
 export function normalizeCanonicalCard(card: Card): Card {
@@ -303,17 +304,20 @@ export function normalizeCanonicalCard(card: Card): Card {
   if (isCanonicalReactMagic(next) && next.subtype !== 'React') {
     next = { ...next, subtype: 'React' };
   }
-  if (next.type === 'Magic') {
-    const canonical = getCanonicalMagicRecord(next);
+  if (next.type === 'Magic' || next.type === 'Avatar' || next.type === 'Construct') {
+    const canonical = getCanonicalCardRecord(next);
     const sameGemColors =
       (next.gemColors?.join(',') ?? '') === (canonical?.gemColors?.join(',') ?? '');
     if (
       canonical &&
-      (next.gem !== canonical.gem || next.cost !== canonical.cost || (next.gemColor ?? null) !== (canonical.gemColor ?? null) || !sameGemColors)
+      (next.gem !== canonical.gem ||
+        (next.type === 'Magic' && next.cost !== canonical.cost) ||
+        (next.gemColor ?? null) !== (canonical.gemColor ?? null) ||
+        !sameGemColors)
     ) {
       next = {
         ...next,
-        cost: canonical.cost,
+        ...(next.type === 'Magic' ? { cost: canonical.cost } : {}),
         gem: canonical.gem,
         gemColor: canonical.gemColor,
         ...(canonical.gemColors?.length ? { gemColors: canonical.gemColors } : { gemColors: undefined })
