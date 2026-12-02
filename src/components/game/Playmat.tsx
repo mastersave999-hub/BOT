@@ -24,6 +24,7 @@ import {
   getReactionEligibility,
   isReactionWindowStructurallyValid,
   isNormalMagicTreatedAsReact,
+  openAvatarSummonedWindowForNewAvatars,
   openReactionWindow,
   passReactionPriority,
   sendResolvedMagicToHell,
@@ -1852,7 +1853,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
       if (outcome.outcome === 'EXECUTED') {
         const cleaned = finalizeMagicIfDone(outcome.state, source, aiOptions?.finalizeMagicCast);
-        setGameState(appendLogs(recomputeContinuousAuras(cleaned), outcome.logs, logType));
+        const logged = appendLogs(recomputeContinuousAuras(cleaned), outcome.logs, logType);
+        setGameState(openAvatarSummonedWindowForNewAvatars(liveState, logged));
         showNotification(`AI แก้ผล "${source.card.name}" สำเร็จ`);
         return;
       }
@@ -1989,7 +1991,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           showNotification(`สั่งใช้ความสามารถ "${source.card.name}" — เปิด Reaction Window`);
           return;
         }
-        setGameState(appendLogs(outcome.state, outcome.logs, logType));
+        const logged = appendLogs(outcome.state, outcome.logs, logType);
+        setGameState(openAvatarSummonedWindowForNewAvatars(gameState, logged));
         showNotification(`สั่งใช้ความสามารถ "${source.card.name}" สำเร็จ`);
       }
     });
@@ -2083,7 +2086,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
     if (outcome.handledPrompt) return;
-    setGameState(outcome.state);
+    setGameState(openAvatarSummonedWindowForNewAvatars(gameState, outcome.state));
     showNotification(`สั่งใช้ความสามารถ "${cardLabel}" สำเร็จ`);
   };
 
@@ -2136,7 +2139,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }).then(outcome => {
       if (outcome.outcome === 'EXECUTED') {
         const cleaned = finalizeMagicIfDone(outcome.state, prompt.sourceCard, prompt.finalizeMagicCast);
-        setGameState(appendLogs(recomputeContinuousAuras(cleaned), [...(prompt.preLogs ?? []), ...outcome.logs], prompt.logType));
+        const logged = appendLogs(recomputeContinuousAuras(cleaned), [...(prompt.preLogs ?? []), ...outcome.logs], prompt.logType);
+        setGameState(openAvatarSummonedWindowForNewAvatars(liveBase, logged));
         showNotification(`AI แก้ผล "${prompt.sourceCard.card.name}" สำเร็จ`);
         return;
       }
@@ -2711,7 +2715,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return;
       }
     }
-    setGameState(nextState);
+    setGameState(openAvatarSummonedWindowForNewAvatars(state, nextState));
   };
 
   const handleReactionPass = () => {
@@ -2738,7 +2742,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       showNotification('Chain resolved — ดำเนินการเดิมต่อ');
       return;
     }
-    setGameState(loggedState);
+    setGameState(openAvatarSummonedWindowForNewAvatars(gameState, loggedState));
   };
 
   const handleReactionCard = (handCard: CardInstance) => {
@@ -2943,7 +2947,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         nextState = appendLogs(recomputeContinuousAuras(jutiRes.state), jutiRes.logs, 'ABILITY', actorId);
       }
     }
-    setGameState(nextState);
+    setGameState(openAvatarSummonedWindowForNewAvatars(gameState, nextState));
     setSubmittedChoiceRevision(null);
     if (resolved.winnerId) setWinnerName(nextState.players[resolved.winnerId]?.name ?? resolved.winnerId);
   };
@@ -3014,7 +3018,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         if (nextState.pendingDeckChoice || nextState.pendingHellChoice || nextState.pendingModalChoice) break;
       }
     }
-    setGameState(nextState);
+    setGameState(openAvatarSummonedWindowForNewAvatars(gameState, nextState));
     setSubmittedChoiceRevision(null);
   };
 
@@ -3646,7 +3650,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           nextState = finalizeResolvedMagic(nextState, meId, handCard);
         }
         noteManualResolutionFromLogs(handCard, res.logs, nextState);
-        setGameState(nextState);
+        setGameState(openAvatarSummonedWindowForNewAvatars(gameState, nextState));
         showNotification(res.logs[0] || `ร่าย "${handCard.card.name}" สำเร็จ!`);
         return;
       }
@@ -3918,7 +3922,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         // Rulebook "Normal Magic": resolved Magic leaves the Magic Zone for Hell.
         nextState = finalizeResolvedMagic(nextState, meId, pendingAbility.sourceCard);
       }
-      setGameState(nextState);
+      setGameState(openAvatarSummonedWindowForNewAvatars(gameState, nextState));
       setPendingAbility(null);
       noteManualResolutionFromLogs(pendingAbility.sourceCard, res.logs, nextState);
       showNotification(res.logs[0] || 'เปิดใช้งานความสามารถสำเร็จ!');

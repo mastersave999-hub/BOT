@@ -597,7 +597,12 @@ export function openReactionWindow(
   const turnOwnerId = state.playerOrder[state.currentTurnPlayerIndex];
   if (!turnOwnerId) return state;
   // AVATAR_WOULD_BE_DESTROYED may be triggered by an opponent's React Magic (e.g. อุบัติเหตุ!!!).
-  if (trigger.type !== 'AVATAR_WOULD_BE_DESTROYED' && turnOwnerId !== trigger.actorId) return state;
+  // AVATAR_SUMMONED may also be triggered by an opponent's React Magic / off-turn summon (e.g. ชายจากอนาคต).
+  if (
+    trigger.type !== 'AVATAR_WOULD_BE_DESTROYED' &&
+    trigger.type !== 'AVATAR_SUMMONED' &&
+    turnOwnerId !== trigger.actorId
+  ) return state;
 
   const actorIndex = state.playerOrder.indexOf(trigger.actorId);
   const opponentPriorityOrder = [
@@ -633,6 +638,45 @@ export function openReactionWindow(
   }
 
   return { ...state, reactionSequence: nextSequence, reactionWindow: provisional };
+}
+
+/**
+ * Detects Avatars that newly entered any surviving player's `avatarZone`
+ * between `prevState` and `nextState` (via Hell/Deck/Hand/Token/React/Ability
+ * summons) and opens an `AVATAR_SUMMONED` Reaction Window if any player holds
+ * an eligible response (e.g. SD01-017 อุบัติเหตุ!!!).
+ */
+export function openAvatarSummonedWindowForNewAvatars(
+  prevState: GameState,
+  nextState: GameState
+): GameState {
+  if (
+    nextState.reactionWindow ||
+    nextState.pendingDeckChoice ||
+    nextState.pendingHellChoice ||
+    nextState.pendingModalChoice ||
+    nextState.pendingDeckSearchVerification ||
+    nextState.pendingEndPhaseDiscardPlayerId
+  ) {
+    return nextState;
+  }
+  for (const playerId of nextState.playerOrder) {
+    const prevIds = new Set((prevState.players[playerId]?.avatarZone ?? []).map(c => c.instanceId));
+    const newlySummoned = (nextState.players[playerId]?.avatarZone ?? []).filter(c => !prevIds.has(c.instanceId));
+    for (const summoned of newlySummoned) {
+      const windowState = openReactionWindow(nextState, {
+        type: 'AVATAR_SUMMONED',
+        actorId: playerId,
+        targetInstanceId: summoned.instanceId,
+        targetCardName: summoned.card.name,
+        sourceCardName: summoned.card.name
+      });
+      if (windowState !== nextState) {
+        return windowState;
+      }
+    }
+  }
+  return nextState;
 }
 
 // Rule Book 3.2 pp.12,18–19: responses enter a LIFO chain and priority restarts with the next player (Opponent first).

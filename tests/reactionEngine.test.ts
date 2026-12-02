@@ -4,6 +4,7 @@ import {
   closeReactionWindowAfterResponse,
   getEligibleReactionCards,
   getReactionEligibility,
+  openAvatarSummonedWindowForNewAvatars,
   openReactionWindow,
   passReactionPriority,
   queueReactionCard,
@@ -394,5 +395,92 @@ describe('reaction window engine', () => {
     expect(synced.reactionWindow?.pendingAction?.sourceCard.instanceId).toBe('summoned-1');
     expect(closeReactionWindowAfterResponse(synced).reactionWindow).toBeUndefined();
     expect(synced.reactionWindow).toBeDefined();
+  });
+
+  it('opens AVATAR_SUMMONED reaction window for SD01-017 when an effect summons a new Avatar and destroys it on resolve', () => {
+    const accident = makeInstance(
+      makeCard({
+        printId: 'SD01-017',
+        name: 'อุบัติเหตุ!!!',
+        type: 'Magic',
+        subtype: 'React',
+        gem: 1,
+        mainEffect: 'เมื่อมี Avatar อัญเชิญลงมาบนสนาม : ทำลาย Avatar ตัวนั้น'
+      }),
+      'player-2',
+      'sd01-017-1'
+    );
+    const prevState = makeState([accident]);
+    const summonedAvatar = makeInstance(
+      makeCard({ printId: 'AV-NEW', name: 'อวาตาร์จากนรก', type: 'Avatar', subtype: null, power: 5 }),
+      'player-1',
+      'new-avatar-1'
+    );
+    const nextState: GameState = {
+      ...prevState,
+      players: {
+        ...prevState.players,
+        'player-1': {
+          ...prevState.players['player-1'],
+          avatarZone: [summonedAvatar]
+        }
+      }
+    };
+
+    const opened = openAvatarSummonedWindowForNewAvatars(prevState, nextState);
+    expect(opened.reactionWindow?.trigger.type).toBe('AVATAR_SUMMONED');
+    expect(opened.reactionWindow?.trigger.targetInstanceId).toBe('new-avatar-1');
+    expect(opened.reactionWindow?.priorityPlayerId).toBe('player-2');
+
+    const queued = queueReactionCard(opened, 'player-2', 'sd01-017-1', 'new-avatar-1');
+    expect(queued.ok).toBe(true);
+    if (!queued.ok) return;
+    const p1Pass = passReactionPriority(queued.state, 'player-1');
+    expect(p1Pass.ok).toBe(true);
+    if (!p1Pass.ok) return;
+    const resolved = passReactionPriority(p1Pass.state, 'player-2');
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+
+    expect(resolved.state.players['player-1'].avatarZone).toHaveLength(0);
+    expect(resolved.state.players['player-1'].hell.map(c => c.instanceId)).toContain('new-avatar-1');
+  });
+
+  it('opens AVATAR_SUMMONED reaction window even when an opponent summons an Avatar during your turn', () => {
+    const accident = makeInstance(
+      makeCard({
+        printId: 'SD01-017',
+        name: 'อุบัติเหตุ!!!',
+        type: 'Magic',
+        subtype: 'React',
+        gem: 1,
+        mainEffect: 'เมื่อมี Avatar อัญเชิญลงมาบนสนาม : ทำลาย Avatar ตัวนั้น'
+      }),
+      'player-1',
+      'p1-accident'
+    );
+    const prevState = makeState();
+    prevState.players['player-1'].hand = [accident];
+    // player-1 is turn owner, player-2 summons an Avatar via React Magic on player-1's turn
+    const offTurnAvatar = makeInstance(
+      makeCard({ printId: 'AV-OFF', name: 'นักสู้ฉุกเฉิน', type: 'Avatar', subtype: null, power: 4 }),
+      'player-2',
+      'off-turn-avatar'
+    );
+    const nextState: GameState = {
+      ...prevState,
+      players: {
+        ...prevState.players,
+        'player-2': {
+          ...prevState.players['player-2'],
+          avatarZone: [offTurnAvatar]
+        }
+      }
+    };
+
+    const opened = openAvatarSummonedWindowForNewAvatars(prevState, nextState);
+    expect(opened.reactionWindow?.trigger.type).toBe('AVATAR_SUMMONED');
+    expect(opened.reactionWindow?.trigger.actorId).toBe('player-2');
+    expect(opened.reactionWindow?.priorityPlayerId).toBe('player-1');
   });
 });

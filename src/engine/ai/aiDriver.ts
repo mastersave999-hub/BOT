@@ -29,6 +29,7 @@ import {
   finalizeResolvedMagic,
   getEligibleReactionCards,
   isRuleTextProtected,
+  openAvatarSummonedWindowForNewAvatars,
   openReactionWindow,
   passReactionPriority,
   queueReactionCard,
@@ -1339,7 +1340,8 @@ export function applyHandAction(
         logs.push(...jutiRes.logs);
       }
     }
-    return { state: appendEventLog(nextState, logs, 'ABILITY', aiPlayerId), logs };
+    const logged = appendEventLog(nextState, logs, 'ABILITY', aiPlayerId);
+    return { state: openAvatarSummonedWindowForNewAvatars(state, logged), logs };
   }
 
   if (handCard.card.type === 'Avatar' && kind === 'SUMMON') {
@@ -1550,7 +1552,7 @@ export function applyHandAction(
     ) {
       nextState = finalizeResolvedMagic(nextState, aiPlayerId, handCard);
     }
-    return { state: nextState, logs: [`ร่าย Magic "${handCard.card.name}"`, ...result.logs] };
+    return { state: openAvatarSummonedWindowForNewAvatars(state, nextState), logs: [`ร่าย Magic "${handCard.card.name}"`, ...result.logs] };
   }
 
   return null;
@@ -1680,9 +1682,12 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
       const logs = [`${ai.name} สั่งใช้ความสามารถของ "${card.card.name}" (${ability.label})`];
       const deckOut = detectTransitionDeckOut(state, appendEventLog(recomputed, logs, 'ABILITY', aiPlayerId));
       const aiEliminated = deckOut.eliminatedIds.includes(aiPlayerId);
+      const finalState = deckOut.winnerId || aiEliminated
+        ? deckOut.state
+        : openAvatarSummonedWindowForNewAvatars(state, deckOut.state);
       return {
         kind: deckOut.winnerId || aiEliminated ? 'DONE' : 'APPLIED',
-        state: deckOut.state,
+        state: finalState,
         logs,
         winnerId: deckOut.winnerId
       };
