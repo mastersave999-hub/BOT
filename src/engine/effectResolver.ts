@@ -80,7 +80,8 @@ export type EffectDefinition =
   | { kind: 'modify_power'; targetId: string; amount: number; layer?: 1 | 2 | 4; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE'; permanent?: boolean }
   | { kind: 'schedule_avatar_destruction'; targetId: string; playerId: string }
   | { kind: 'set_power'; targetId: string; value: number; layer: 1 | 2 | 4; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE' }
-  | { kind: 'change_symbol'; targetId: string; symbol: string; layer: 1 | 2; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE' }
+  | { kind: 'change_symbol'; targetId: string; symbol: string; layer: 1 | 2; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE'; nullify?: boolean }
+  | { kind: 'change_name'; targetId: string; name: string; layer: 1 | 2; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE'; permanent?: boolean }
   | { kind: 'flip_life'; playerId: string; face: 'up' | 'down'; count: number; allowWhileCritical?: boolean; random?: boolean }
   | { kind: 'search_to_hand'; playerId: string; instanceIds: string[]; name: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'; cardType: string; shuffle: boolean }
   | { kind: 'search_deck_or_hell_to_hand'; playerId: string; name: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'; cardType: string; count: number }
@@ -502,7 +503,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     return { ...state, players: { ...state.players, [found.playerId]: { ...player, avatarZone } } };
   },
   change_symbol: ({ state, plan, effect }) => {
-    if (effect.kind !== 'change_symbol' || !effect.symbol.trim()) return null;
+    if (effect.kind !== 'change_symbol' || (!effect.nullify && !effect.symbol.trim())) return null;
     const found = findAvatar(state, effect.targetId);
     if (!found) return null;
     const targeting = preventTargeting(state, plan.actorId, effect.targetId);
@@ -511,9 +512,31 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const avatarZone = player.avatarZone.map(avatar => avatar.instanceId !== effect.targetId ? avatar : {
       ...avatar,
       layerModifiers: [...avatar.layerModifiers, {
-        layer: effect.layer, powerMod: 0, symbolMod: effect.symbol,
+        layer: effect.layer,
+        powerMod: 0,
+        ...(effect.nullify ? { symbolNullified: true } : { symbolMod: effect.symbol }),
         sourceCardId: `effect-symbol-${effect.targetId}-${state.eventLog.length}`,
         expiresAt: effect.expiresAt ?? 'END_OF_TURN'
+      }]
+    });
+    return recomputeContinuousEffects({ ...state, players: { ...state.players, [found.playerId]: { ...player, avatarZone } } });
+  },
+  change_name: ({ state, plan, effect }) => {
+    if (effect.kind !== 'change_name' || !effect.name.trim()) return null;
+    const found = findAvatar(state, effect.targetId);
+    if (!found) return null;
+    const targeting = preventTargeting(state, plan.actorId, effect.targetId);
+    if (targeting.prevented) return targeting.state;
+    const player = state.players[found.playerId];
+    const avatarZone = player.avatarZone.map(avatar => avatar.instanceId !== effect.targetId ? avatar : {
+      ...avatar,
+      ...(effect.permanent ? { nameOverride: effect.name.trim() } : {}),
+      layerModifiers: [...avatar.layerModifiers, {
+        layer: effect.layer,
+        powerMod: 0,
+        nameMod: effect.name.trim(),
+        sourceCardId: `effect-name-${effect.targetId}-${state.eventLog.length}`,
+        ...(effect.permanent ? {} : { expiresAt: effect.expiresAt ?? 'END_OF_TURN' })
       }]
     });
     return recomputeContinuousEffects({ ...state, players: { ...state.players, [found.playerId]: { ...player, avatarZone } } });
@@ -537,14 +560,25 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         })()
       : eligible.slice(0, effect.count);
     const selectedIds = new Set(selected.map(card => card.instanceId));
-    const next = { ...state, players: { ...state.players, [effect.playerId]: {
-      ...player, lifeDeck: player.lifeDeck.map(card => selectedIds.has(card.instanceId)
-        ? { ...card, isFaceUp: effect.face === 'up' } : card)
-    } } };
-    return effect.face === 'up' ? appendGameEvents(next, selected.map((card, index) => ({
+    const nextLifeDeck = player.lifeDeck.map(card => selectedIds.has(card.instanceId)
+      ? { ...card, isFaceUp: effect.face === 'up' } : card);
+    const allFaceUp = nextLifeDeck.length > 0 && nextLifeDeck.every(card => card.isFaceUp);
+    const next = {
+      ...state,
+      players: {
+        ...state.players,
+        [effect.playerId]: {
+          ...player,
+          lifeDeck: nextLifeDeck,
+          isCritical: player.isCritical || allFaceUp
+        }
+      }
+    };
+    const withEvents = effect.face === 'up' ? appendGameEvents(next, selected.map((card, index) => ({
       type: 'LIFE_REVEALED' as const, instanceId: card.instanceId, playerId: effect.playerId,
       actorId: plan.actorId, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:life-revealed:${card.instanceId}:${index}`
     }))) : next;
+    return recomputeContinuousEffects(withEvents);
   },
   search_to_hand: ({ state, plan, effect }) => {
     if (effect.kind !== 'search_to_hand' || !state.players[effect.playerId] || !effect.instanceIds.length ||
@@ -983,19 +1017,17 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (targeting.prevented) return targeting.state;
     const controller = state.players[effect.controllerId];
     if (!controller) return null;
-    // Relocation is not destruction: move the Avatar between zones directly so
-    // DESTRUCTION shields are not consumed (Rule Book 3.2 Magic Zone relocation).
-    const withoutAvatar = {
-      ...state,
-      players: { ...state.players, [found.playerId]: {
-        ...state.players[found.playerId],
-        avatarZone: state.players[found.playerId].avatarZone.filter(avatar => avatar.instanceId !== effect.targetId)
-      } }
-    };
-    const targetPlayer = withoutAvatar.players[effect.controllerId];
-    return { ...withoutAvatar, players: { ...withoutAvatar.players, [effect.controllerId]: {
-      ...targetPlayer, magicZone: [...targetPlayer.magicZone, found.avatar]
-    } } };
+    // Relocation is not destruction: moveCardBetweenZones detects betweenAvatarAndMagicZone,
+    // preserves DESTRUCTION shields, drops attached Modifications to owner Hell, and sets controllerId.
+    const movement = moveCardBetweenZones(state, {
+      instanceId: effect.targetId,
+      actorId: plan.actorId,
+      destination: 'magicZone',
+      destinationPlayerId: effect.controllerId,
+      effectMove: true
+    });
+    if (!movement.ok) return null;
+    return recomputeContinuousEffects(movement.state);
   },
   schedule_delayed_summon: ({ state, effect }) => {
     if (effect.kind !== 'schedule_delayed_summon' || !effect.targetId) return null;

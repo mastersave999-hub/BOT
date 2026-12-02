@@ -153,7 +153,7 @@ describe('Unlock Full AI Effect Execution across BOT primitives, triggers, AUTO_
   });
 
   it('bumps compiler prompt version to v5 and teaches all new Thai-to-AST primitives including modal_choice', () => {
-    expect(EFFECT_COMPILER_PROMPT_VERSION).toBe('6');
+    expect(EFFECT_COMPILER_PROMPT_VERSION).toBe('7');
     expect(COMPILE_SYSTEM_PROMPT).toContain('banish_from_hell');
     expect(COMPILE_SYSTEM_PROMPT).toContain('search_deck');
     expect(COMPILE_SYSTEM_PROMPT).toContain('return_to_hand');

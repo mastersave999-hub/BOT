@@ -31,6 +31,7 @@ import {
   finalizeResolvedMagic
 } from '../../engine/reactionEngine';
 import { CardView } from './CardView';
+import { resolveDestructionReplacement } from '../../engine/replacement';
 import { CardDetailModal } from './CardDetailModal';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
 import { ReactionWindowBanner } from './ReactionWindowBanner';
@@ -3010,6 +3011,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     setGameState(result.state);
   };
 
+  const resolveDestructionReplacementChoice = (substituteInstanceId?: string) => {
+    const pending = gameState.pendingDestructionReplacement;
+    if (!pending || pending.decisionPlayerId !== meId) return;
+    const result = resolveDestructionReplacement(
+      gameState,
+      meId,
+      substituteInstanceId ? { choice: 'SUBSTITUTE', substituteInstanceId } : { choice: 'DECLINE' },
+      pending.expectedRevision
+    );
+    if (!result.ok) {
+      showNotification(result.reason ?? 'ไม่สามารถดำเนินการแทนการถูกทำลายได้');
+      return;
+    }
+    setGameState(result.state);
+    if (result.reason) showNotification(result.reason);
+  };
+
   // Phase 5: Deck/Hell choice resolution shared by the host command path and local play.
   const finishDeckChoice = (resolved: DeckOperationResult, actorId: string) => {
     if (!resolved.ok) {
@@ -4821,6 +4839,40 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           {abilities.map(ability => <button key={ability.id} type="button" onClick={() => resolveExitChoice(ability.id)} className="rounded bg-sky-300 px-3 py-1.5 font-bold text-slate-950">ใช้การป้องกัน</button>)}
           <button type="button" onClick={() => resolveExitChoice()} className="rounded border border-sky-200 px-3 py-1.5">ไม่ใช้ / ดำเนินการต่อ</button>
         </section>;
+      })()}
+
+      {gameState.pendingDestructionReplacement?.decisionPlayerId === meId && (() => {
+        const pending = gameState.pendingDestructionReplacement;
+        const target = Object.values(gameState.players).flatMap(player => player.avatarZone)
+          .find(card => card.instanceId === pending.targetCardId);
+        return (
+          <section
+            aria-label="Destruction replacement choice"
+            aria-live="polite"
+            className="z-30 flex flex-wrap items-center gap-2 border-b border-amber-400/50 bg-amber-950/95 px-3 py-2 text-xs text-amber-100"
+          >
+            <p className="mr-auto font-medium">
+              {target?.card.name ?? 'Avatar'} กำลังจะถูกทำลาย — เลือกการ์ดที่ต้องการให้ลงนรกแทน
+            </p>
+            {pending.candidates.map(candidate => (
+              <button
+                key={candidate.substituteInstanceId}
+                type="button"
+                onClick={() => resolveDestructionReplacementChoice(candidate.substituteInstanceId)}
+                className="rounded bg-amber-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-300"
+              >
+                {candidate.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => resolveDestructionReplacementChoice()}
+              className="rounded border border-amber-300/70 px-3 py-1.5 hover:bg-amber-900/60"
+            >
+              ไม่ใช้สิทธิ์ (ปล่อยถูกทำลาย)
+            </button>
+          </section>
+        );
       })()}
 
       {gameState.pendingEndPhaseDiscardPlayerId === meId && pendingEndPhaseDiscards !== null && (

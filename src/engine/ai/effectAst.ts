@@ -42,6 +42,7 @@ export const AI_EFFECT_KINDS = [
   'schedule_avatar_destruction',
   'set_power',
   'change_symbol',
+  'change_name',
   'change_control',
   'flip_life',
   'search_deck_to_hand',
@@ -179,7 +180,8 @@ const leafEffectVariants = [
   }),
   z.object({ kind: z.literal('schedule_avatar_destruction'), target: z.enum(['selected_avatar', 'source_avatar']), phase: z.literal('END') }),
   z.object({ kind: z.literal('set_power'), value: z.number().int().min(0).max(999), target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']), duration: durationSchema }),
-  z.object({ kind: z.literal('change_symbol'), symbol: z.string().min(1).max(60), target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']), duration: durationSchema }),
+  z.object({ kind: z.literal('change_symbol'), symbol: z.string().max(60).default(''), nullify: z.boolean().optional(), target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']), duration: durationSchema }),
+  z.object({ kind: z.literal('change_name'), newName: z.string().min(1).max(120), target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']), duration: durationSchema }),
   z.object({ kind: z.literal('change_control'), target: z.literal('selected_avatar'), duration: durationSchema }),
   z.object({
     kind: z.literal('flip_life'),

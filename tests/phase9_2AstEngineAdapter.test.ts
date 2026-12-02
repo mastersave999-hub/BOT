@@ -626,7 +626,7 @@ describe('Phase 9.2 regression guard', () => {
   it('exposes the full verified one-shot primitive set with zero schema-to-adapter gaps', () => {
     expect(SUPPORTED_ONE_SHOT_AST_KINDS).toEqual([
       'draw_self', 'draw_cards', 'modify_power', 'schedule_avatar_destruction',
-      'set_power', 'change_symbol', 'flip_life',
+      'set_power', 'change_symbol', 'change_name', 'flip_life',
       'destroy_avatar', 'bounce_avatar', 'banish_avatar',
       'destroy_construct', 'bounce_construct', 'banish_construct',
       'return_to_deck', 'sacrifice_avatar', 'scout_cards',

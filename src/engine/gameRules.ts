@@ -5,6 +5,7 @@ import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
 import { calculateEffectiveSymbol } from './layers';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
+import { findDestructionReplacementCandidates, findMandatoryDestructionRedirect } from './replacement';
 
 /**
  * Registered continuous Land Magic auras the engine fully implements. A Land Magic
@@ -246,6 +247,7 @@ export function validateMagicPlay(state: GameState, playerId: string, subtype: N
   if (state.playerOrder[state.currentTurnPlayerIndex] !== playerId) return 'Only the active player may play a Magic card';
   if (state.pendingEndPhaseDiscardPlayerId) return 'End Phase discard selection is pending';
   if (state.pendingExitPrevention) return 'Exit-prevention choice is pending';
+  if (state.pendingDestructionReplacement) return 'Destruction replacement choice is pending';
   if (state.pendingDeckChoice || state.pendingDeckSearchVerification) return 'A Deck operation choice is pending';
   if (state.pendingHellChoice) return 'A Hell recovery choice is pending';
   if (state.pendingModalChoice) return 'A Modal choice is pending';
@@ -314,7 +316,7 @@ export function validateGameState(state: GameState): string | null {
     }
   }
   if (state.ruleMode !== undefined && !['HYBRID', 'AUTO_STRICT'].includes(state.ruleMode)) return 'Invalid room rule mode';
-  if ([state.pendingDeckChoice, state.pendingHellChoice, state.pendingModalChoice, state.pendingDeckSearchVerification, state.pendingEndPhaseDiscardPlayerId, state.pendingExitPrevention, state.pendingManualOverride].filter(Boolean).length > 1) return 'Only one pending player choice is allowed';
+  if ([state.pendingDeckChoice, state.pendingHellChoice, state.pendingModalChoice, state.pendingDeckSearchVerification, state.pendingEndPhaseDiscardPlayerId, state.pendingExitPrevention, state.pendingDestructionReplacement, state.pendingManualOverride].filter(Boolean).length > 1) return 'Only one pending player choice is allowed';
   if (state.pendingManualOverride) {
     const pending = state.pendingManualOverride;
     const action = pending.action;
@@ -516,6 +518,8 @@ export interface ZoneMoveRequest {
   playerMandated?: boolean;
   /** Internal continuation after an exit window has already been resolved. */
   skipExitPrevention?: boolean;
+  /** Internal continuation after destruction replacement/redirect has already been resolved. */
+  skipReplacement?: boolean;
   /** Exact payment metadata for the summon trigger (Rule Book 3.2 p.7). */
   exactGemPaid?: boolean;
   /** Whether Cost was paid to summon this Avatar (e.g. BT02-012 "อัญเชิญลงสนามแบบจ่ายCost"). */
@@ -570,6 +574,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   if (invalid) return { ok: false, state, reason: invalid };
   if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
   if (state.pendingExitPrevention && !request.skipExitPrevention) return { ok: false, state, reason: 'Exit-prevention choice is pending' };
+  if (state.pendingDestructionReplacement && !request.skipReplacement) return { ok: false, state, reason: 'Destruction replacement choice is pending' };
   let card: CardInstance | undefined;
   let sourcePlayerId: string | undefined;
   let sourceZone: PlayerZone | undefined;
@@ -619,6 +624,42 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
           expectedRevision: revision, usedActivatedPrevention: false
         };
         return { ok: true, state: { ...state, stateRevision: revision, pendingExitPrevention: pending }, reason: 'Exit-prevention choice is pending' };
+      }
+    }
+    if (!request.skipReplacement && request.destination === 'hell' && sourceZone === 'avatarZone' && sourcePlayerId) {
+      const redirect = findMandatoryDestructionRedirect(state, card);
+      if (redirect) {
+        return moveCardBetweenZones(state, {
+          ...request,
+          destination: redirect.destination,
+          destinationPlayerId: redirect.destinationPlayerId,
+          skipExitPrevention: true,
+          skipReplacement: true
+        });
+      }
+      const candidates = findDestructionReplacementCandidates(state, card, sourcePlayerId);
+      if (candidates.length > 0) {
+        const revision = (state.stateRevision ?? 0) + 1;
+        return {
+          ok: true,
+          state: {
+            ...state,
+            stateRevision: revision,
+            pendingDestructionReplacement: {
+              targetCardId: card.instanceId,
+              targetOwnerId: getOriginalOwnerId(card),
+              decisionPlayerId: card.controllerId,
+              actorId: request.actorId,
+              destination: 'hell',
+              destinationPlayerId: request.destinationPlayerId,
+              effectMove: request.effectMove,
+              cause: exitCause,
+              candidates,
+              expectedRevision: revision
+            }
+          },
+          reason: 'Destruction replacement choice is pending'
+        };
       }
     }
   }

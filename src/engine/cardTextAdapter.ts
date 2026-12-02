@@ -424,7 +424,7 @@ export function parseContinuousPowerEffects(source: string): ContinuousPowerEffe
   // Avatar {symbol X} ด้วย") and count-driven POWER auras ("เพิ่ม POWER ตามจำนวน …")
   // are continuous board effects the aura engine recomputes live.
   const symbolAddMatch = source.match(/นับเป็น\s*Avatar\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*ด้วย/);
-  const perFaceUpLife = source.match(/เพ[ิื]่ม\s*POWER\s+ตามจำนวน\s*LIFE Card\s*ฝ่ายเรา\s*ที่ถูกหงายอยู่\s*ใบละ\s*(\d+)/);
+  const perFaceUpLife = source.match(/(?:เพ[ิื]่ม\s*POWER|POWER\s*จะ?เพ[ิื]่ม(?:ขึ้น)?)\s*ตามจำนวน\s*LIFE Card\s*(?:ฝ่ายเรา|ฝ่ายตรงข้าม|ของทั้ง\s*2\s*ฝ่าย|ของทั้งสองฝ่าย)\s*ที่(?:ถูก)?หงายอยู่\s*ใบละ\s*(\d+)/);
   const perSymbolCount = source.match(/เพ[ิื]่ม\s*POWER\s+ตามจำนวน\s*Avatar\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*บน Avatar Zone\s*ใบละ\s*(\d+)/);
   const perFieldNamedCount = source.match(/จะ?เพิ่ม(?:ขึ้น)?ตามจำนวน\s*Avatar\s*["“]([^"”]+)["”]\s*ในสนามฝ่ายเรา\s*ใบละ\s*(\d+)/);
   // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"พี่หน่วง\"" gates the aura on a named ally.
@@ -460,7 +460,14 @@ export function parseContinuousPowerEffects(source: string): ContinuousPowerEffe
       ...(grantKeyword ? { grantKeyword } : {}),
       ...(grantKeywords ? { grantKeywords } : {}),
       ...(symbolAddMatch ? { symbolAdd: symbolAddMatch[1].trim() } : {}),
-      ...(perFaceUpLife ? { perFaceUpLifePower: Number(perFaceUpLife[1]) } : {}),
+      ...(perFaceUpLife ? {
+        perFaceUpLifePower: Number(perFaceUpLife[1]),
+        ...(/(?:ทั้ง\s*2\s*ฝ่าย|ทั้งสองฝ่าย)/.test(source)
+          ? { perFaceUpLifeScope: 'both' as const }
+          : /ฝ่ายตรงข้าม/.test(source)
+            ? { perFaceUpLifeScope: 'opponent' as const }
+            : {})
+      } : {}),
       ...(perSymbolCount ? { perSymbolCountPower: { symbol: perSymbolCount[1].trim(), amount: Number(perSymbolCount[2]) } } : {}),
       ...(perFieldNamedCount ? { perFieldNamedCountPower: { name: perFieldNamedCount[1].trim(), amount: Number(perFieldNamedCount[2]) } } : {}),
       ...(targetSymbols.length > 1 ? { targetSymbols: [...new Set(targetSymbols)] }

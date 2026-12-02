@@ -11,9 +11,12 @@ export function calculateSnapshotPower(avatar: CardInstance): number {
 export function calculateEffectiveSymbol(avatar: CardInstance): string | null {
   const baseSymbol = avatar.symbolOverride ?? avatar.card.symbol ?? null;
   const modifiers = [...avatar.layerModifiers]
-    .filter(modifier => modifier.symbolMod !== undefined)
+    .filter(modifier => modifier.symbolMod !== undefined || modifier.symbolNullified)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  const overridden = modifiers.reduce((symbol, modifier) => modifier.symbolMod ?? symbol, baseSymbol);
+  const overridden = modifiers.reduce<string | null>(
+    (symbol, modifier) => (modifier.symbolNullified ? null : (modifier.symbolMod ?? symbol)),
+    baseSymbol
+  );
   // "ตั๊กแตนพันธ์ุ X" (BT03-032) & "ลาพิเน่ โพลีกอน" (BT09-030): additional Symbols
   // granted by layer modifiers or printed # Rule Text.
   const printedSymbolAdds = [
@@ -45,9 +48,16 @@ export function calculateEffectiveColor(avatar: CardInstance): string {
   return modifiers.reduce((color, modifier) => modifier.colorMod ?? color, avatar.card.color ?? 'ไร้สี');
 }
 
-/** All effective names of a card instance (primary nameOverride/printed name + printed # aliases + continuous additionalNames). */
+/** All effective names of a card instance (primary nameOverride/nameMod/printed name + printed # aliases + continuous additionalNames). */
 export function getEffectiveNames(card: CardInstance): string[] {
-  const primary = card.nameOverride ?? card.card.name;
+  const nameModifiers = [...card.layerModifiers]
+    .filter(modifier => modifier.nameMod !== undefined)
+    .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
+  const modifiedName = nameModifiers.reduce<string | undefined>(
+    (current, modifier) => modifier.nameMod ?? current,
+    undefined
+  );
+  const primary = modifiedName ?? card.nameOverride ?? card.card.name;
   const extras = card.additionalNames ?? [];
   const mainEffect = card.card.mainEffect ?? '';
   const printedAliases = [

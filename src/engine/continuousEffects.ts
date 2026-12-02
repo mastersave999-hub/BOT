@@ -130,8 +130,13 @@ function dynamicPowerMod(
   state: GameState, sources: CardInstance[], source: CardInstance, effect: ContinuousPowerEffect
 ): number {
   if (effect.perFaceUpLifePower !== undefined) {
-    const controller = state.players[source.controllerId];
-    const faceUpLife = controller?.lifeDeck.filter(card => card.isFaceUp).length ?? 0;
+    const scope = effect.perFaceUpLifeScope ?? 'self';
+    const faceUpLife = state.playerOrder.reduce((sum, pid) => {
+      const isSelf = pid === source.controllerId;
+      if (scope === 'self' && !isSelf) return sum;
+      if (scope === 'opponent' && isSelf) return sum;
+      return sum + (state.players[pid]?.lifeDeck.filter(card => card.isFaceUp).length ?? 0);
+    }, 0);
     return effect.perFaceUpLifePower * faceUpLife;
   }
   if (effect.perSymbolCountPower !== undefined) {

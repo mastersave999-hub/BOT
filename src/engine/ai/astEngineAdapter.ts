@@ -47,6 +47,7 @@ export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'schedule_avatar_destruction',
   'set_power',
   'change_symbol',
+  'change_name',
   'flip_life',
   'destroy_avatar',
   'bounce_avatar',
@@ -669,7 +670,8 @@ function compileEffectStep(
     }
     case 'modify_power':
     case 'set_power':
-    case 'change_symbol': {
+    case 'change_symbol':
+    case 'change_name': {
       const makeStatEffect = (targetId: string): EffectDefinition => {
         if (effect.kind === 'modify_power') {
           return effect.duration === 'PERMANENT'
@@ -685,8 +687,14 @@ function compileEffectStep(
             expiresAt: expiresAtFor(effect.duration)
           };
         }
+        if (effect.kind === 'change_name') {
+          return effect.duration === 'PERMANENT'
+            ? { kind: 'change_name', targetId, name: effect.newName, layer: 1, permanent: true }
+            : { kind: 'change_name', targetId, name: effect.newName, layer: 1, expiresAt: expiresAtFor(effect.duration) };
+        }
         return {
           kind: 'change_symbol', targetId, symbol: effect.symbol,
+          ...(effect.nullify ? { nullify: true } : {}),
           layer: 1, expiresAt: expiresAtFor(effect.duration)
         };
       };
@@ -2776,8 +2784,8 @@ function inspectSingleClauseBody(
     if (
       ('target' in effect && typeof effect.target === 'string' && isAoeAvatarTarget(effect.target)) &&
       (effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' ||
-       effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' ||
-       effect.kind === 'set_avatar_rest' || effect.kind === 'grant_keyword')
+       effect.kind === 'change_name' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' ||
+       effect.kind === 'banish_avatar' || effect.kind === 'set_avatar_rest' || effect.kind === 'grant_keyword')
     ) {
       const aoeTargets = resolveAoeAvatarTargets(state, actorId, effect.target, selectorCandidates);
       if (aoeTargets.length === 0) {
@@ -2792,9 +2800,10 @@ function inspectSingleClauseBody(
 
     const needsSelectedAvatar =
       ((effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' ||
-        effect.kind === 'grant_keyword' || effect.kind === 'set_avatar_rest' || effect.kind === 'sacrifice_avatar' ||
-        effect.kind === 'schedule_avatar_destruction' || effect.kind === 'relocate_to_magic_zone' ||
-        effect.kind === 'grant_destruction_shield' || effect.kind === 'grant_control_change_immunity') &&
+        effect.kind === 'change_name' || effect.kind === 'grant_keyword' || effect.kind === 'set_avatar_rest' ||
+        effect.kind === 'sacrifice_avatar' || effect.kind === 'schedule_avatar_destruction' ||
+        effect.kind === 'relocate_to_magic_zone' || effect.kind === 'grant_destruction_shield' ||
+        effect.kind === 'grant_control_change_immunity') &&
         effect.target === 'selected_avatar') ||
       ((effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar') &&
         effect.target === 'selected_avatar') ||

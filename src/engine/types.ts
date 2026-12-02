@@ -76,6 +76,8 @@ export interface ContinuousPowerEffect {
   symbolAdd?: string;
   /** ต่อเนื่อง "เพิ่ม POWER ตามจำนวน LIFE Card ฝ่ายเรา ที่ถูกหงายอยู่ ใบละ N". */
   perFaceUpLifePower?: number;
+  /** Scope of LIFE Cards counted by perFaceUpLifePower (defaults to 'self'). */
+  perFaceUpLifeScope?: 'self' | 'opponent' | 'both';
   /** ต่อเนื่อง "เพิ่ม POWER ตามจำนวน Avatar {symbol X} บน Avatar Zone ใบละ N". */
   perSymbolCountPower?: { symbol: string; amount: number };
   /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\"": aura only while that ally is present. */
@@ -176,11 +178,19 @@ export interface CardInstance {
   placedOnMagicZoneTurn?: number;
   /** Turn number when this Land Magic was placed on the Land Magic Zone ("มวยทะเลลลลลล" ODY1-083). */
   placedOnLandTurn?: number;
+  /** P0.1: Redirect destination when destroyed (e.g. มะม่วง -> Magic Zone instead of Hell). */
+  destructionRedirect?: {
+    destination: 'magicZone' | 'darkDimension' | 'hand';
+    destinationController: 'self' | 'owner';
+    expiresAt?: EffectDuration;
+  };
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
     powerSet?: number;
+    nameMod?: string;
     symbolMod?: string;
+    symbolNullified?: boolean;
     /** "นับเป็น Avatar {symbol X} ด้วย": additional Symbol appended after overrides. */
     symbolAdd?: string;
     /** Temporary or continuous Color override (e.g. BT11-019 "ถูกเปลี่ยนเป็น Avatar สีม่วง จนจบการต่อสู้นั้น"). */
@@ -370,6 +380,28 @@ export interface PendingExitPrevention {
   cause: 'EFFECT' | 'COMBAT' | 'PLAYER_ACTION' | 'OTHER';
   expectedRevision: number;
   usedActivatedPrevention: boolean;
+}
+
+export interface DestructionReplacementCandidate {
+  substituteInstanceId: string;
+  sourceZone: 'avatarZone' | 'constructZone' | 'attached';
+  hostInstanceId?: string;
+  label: string;
+  action: 'SEND_SUBSTITUTE_TO_HELL' | 'REDIRECT_TARGET';
+  redirectDestination?: 'magicZone' | 'hand' | 'darkDimension';
+}
+
+export interface PendingDestructionReplacement {
+  targetCardId: string;
+  targetOwnerId: string;
+  decisionPlayerId: string;
+  actorId: string;
+  destination: 'hell';
+  destinationPlayerId?: string;
+  effectMove?: boolean;
+  cause: 'EFFECT' | 'COMBAT';
+  candidates: DestructionReplacementCandidate[];
+  expectedRevision: number;
 }
 
 export interface PendingDeckSearchVerification {
@@ -562,6 +594,7 @@ export interface GameState {
   /** Revision captured when End Phase discard selection opens; commands must match it. */
   pendingEndPhaseDiscardRevision?: number;
   pendingExitPrevention?: PendingExitPrevention;
+  pendingDestructionReplacement?: PendingDestructionReplacement;
   /** Private Deck operation choice; card identities are projected only to authorized viewers. */
   pendingDeckChoice?: PendingDeckChoice;
   /** Private Hell recovery choice; card identities are projected only to authorized viewers. */

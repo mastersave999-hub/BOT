@@ -75,6 +75,7 @@ function blockedByPendingModal(state: GameState): boolean {
   return !!(
     state.pendingEndPhaseDiscardPlayerId ||
     state.pendingExitPrevention ||
+    state.pendingDestructionReplacement ||
     state.pendingDeckChoice ||
     state.pendingDeckSearchVerification ||
     state.pendingHellChoice ||

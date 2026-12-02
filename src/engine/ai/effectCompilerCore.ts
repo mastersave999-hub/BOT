@@ -24,7 +24,7 @@ import { requestGeminiText } from './geminiClient';
  */
 
 /** Bumped whenever COMPILE_SYSTEM_PROMPT or COMPILE_RESPONSE_SCHEMA changes. */
-export const EFFECT_COMPILER_PROMPT_VERSION = '6';
+export const EFFECT_COMPILER_PROMPT_VERSION = '7';
 
 const nameRefSchema = {
   type: 'OBJECT',
@@ -122,6 +122,8 @@ const leafEffectProperties = {
   },
   duration: { type: 'STRING', enum: ['END_OF_BATTLE', 'END_OF_TURN', 'NEXT_DRAW_PHASE', 'PERMANENT'] },
   symbol: { type: 'STRING' },
+  nullify: { type: 'BOOLEAN' },
+  newName: { type: 'STRING' },
   color: { type: 'STRING' },
   keyword: { type: 'STRING' },
   cardType: { type: 'STRING', enum: ['Avatar', 'Construct', 'Magic', 'ANY'] },
@@ -301,7 +303,8 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
    - จับนอน/เปลี่ยนเป็นสภาพตื่น: "set_avatar_rest" (target:"selected_avatar"|"source_avatar"|"all_opponent_avatars"|"all_own_avatars", rested:true/false)
    - ทำให้ความสามารถไร้ผล: "blank_avatar_abilities" (target:"selected_avatar"|"all_field")
    - แย่ง/เปลี่ยนการควบคุม Avatar: "change_control" (target:"selected_avatar", duration:"END_OF_TURN"|"PERMANENT")
-   - เปลี่ยน Symbol: "change_symbol" (symbol, target, duration)
+   - เปลี่ยน/ลบ Symbol: "change_symbol" (symbol, target, duration หรือ nullify:true เมื่อ "ลบ Symbol")
+   - เปลี่ยนชื่อ Avatar: "change_name" (newName, target, duration) เช่น เปลี่ยนชื่อเป็น "ขี้"
    - มอบ Keyword ("ลูกฮึด", "สามัคคี", "เตะไข่", "ทะลวง", "อมตะ", "โล่มนุษย์", "แทงหลัง"): "grant_keyword" (keyword, target)
    - เงื่อนไข "ถ้า..."/"หาก...": ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น avatar_name, avatar_symbol, avatar_color, hell_count, zone_count, construct_name, critical, face_up_life (ทุก condition ต้องมี controller:"self"|"opponent")
    - "เลือกปฏิบัติ :" ที่มี 1), 2): ใช้ kind="modal_choice" พร้อม promptLabel, options (อาเรย์ของตัวเลือก แต่ละตัวเลือกเป็นอาเรย์ของ clause ที่ sourceText คัดลอกตรงตัวอักษร) และ executeAllIf (ถ้ามี)
