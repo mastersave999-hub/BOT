@@ -540,6 +540,10 @@ export interface PendingHellChoice {
   gemAtLeast?: number;
   costAtLeast?: number;
   costAtMost?: number;
+  /** Optional total Cost cap across all selected cards (e.g. CC02-011 Option 1: total Cost <= 8). */
+  totalCostAtMost?: number;
+  /** When true, candidateInstanceIds may come from any player's Hell (e.g. CC02-011). */
+  allPlayersHell?: boolean;
   excludeOnlyOne?: boolean;
   destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone' | 'magicZone' | 'attach_to_avatar';
   /** Host Avatar instanceId on playerId's Avatar Zone when destination === 'attach_to_avatar'. */

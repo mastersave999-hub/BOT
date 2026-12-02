@@ -379,7 +379,17 @@ export const MulliganModal: React.FC<MulliganModalProps> = ({ hand, submitted = 
 export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state, submitted, onConfirm }) => {
   const [selected, setSelected] = useState<string[]>([]);
   useEffect(() => setSelected([]), [pending.expectedRevision]);
-  const candidates = findInstances(state, pending.playerId, 'hell', pending.candidateInstanceIds);
+  const candidateEntries = pending.candidateInstanceIds.map(id => {
+    if (pending.allPlayersHell) {
+      for (const pid of state.playerOrder) {
+        const found = state.players[pid]?.hell.find(c => c.instanceId === id);
+        if (found) return { instanceId: id, card: found.card, ownerName: state.players[pid]?.name ?? pid };
+      }
+      return null;
+    }
+    const found = state.players[pending.playerId]?.hell.find(c => c.instanceId === id);
+    return found ? { instanceId: id, card: found.card, ownerName: state.players[pending.playerId]?.name ?? pending.playerId } : null;
+  }).filter((entry): entry is { instanceId: string; card: Card; ownerName: string } => entry !== null);
   const attachHost = pending.destination === 'attach_to_avatar' && pending.attachHostInstanceId
     ? state.players[pending.playerId]?.avatarZone.find(a => a.instanceId === pending.attachHostInstanceId)
     : undefined;
@@ -392,22 +402,34 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
       : pending.destination === 'banish' ? 'เนรเทศออกนอกเกม (มิติมืด)'
         : pending.destination === 'deck_top' ? 'วางกลับด้านบนสุดของ Deck'
           : 'วางกลับด้านล่างสุดของ Deck';
-  const canConfirm = !submitted && selected.length >= pending.minSelect && selected.length <= pending.maxSelect;
+  const totalSelectedCost = selected.reduce((sum, id) => {
+    const entry = candidateEntries.find(e => e.instanceId === id);
+    return sum + (entry?.card.cost ?? 0);
+  }, 0);
+  const withinCostCap = pending.totalCostAtMost === undefined || totalSelectedCost <= pending.totalCostAtMost;
+  const canConfirm = !submitted && selected.length >= pending.minSelect && selected.length <= pending.maxSelect && withinCostCap;
 
   return (
     <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
       <div role="dialog" aria-modal="true" aria-labelledby="hell-choice-title" className="rounded-2xl border border-red-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85vh] overflow-y-auto shadow-2xl">
         <div className="flex items-center justify-between border-b border-red-500/20 pb-2">
           <h3 id="hell-choice-title" className="font-bold text-sm text-red-400">
-            เลือกจากนรก ({pending.effectKind === 'summon_from_hell' ? 'อัญเชิญจากนรก' : pending.effectKind === 'banish_from_hell' ? 'เนรเทศจากนรก' : pending.effectKind === 'equip_from_hell_to_self' ? 'สวมใส่จากนรก' : 'นำกลับจากนรก'}) — {pending.minSelect} ใบ
+            เลือกจากนรก ({pending.effectKind === 'summon_from_hell' ? 'อัญเชิญจากนรก' : pending.effectKind === 'banish_from_hell' ? 'เนรเทศจากนรก' : pending.effectKind === 'equip_from_hell_to_self' ? 'สวมใส่จากนรก' : 'นำกลับจากนรก'}) — {pending.minSelect === pending.maxSelect ? `${pending.minSelect} ใบ` : `${pending.minSelect}–${pending.maxSelect} ใบ`}
           </h3>
         </div>
-        <p className="text-[11px] text-slate-400">{destinationLabel}</p>
+        <p className="text-[11px] text-slate-400">
+          {destinationLabel}
+          {pending.totalCostAtMost !== undefined && (
+            <span className={`ml-2 font-bold ${withinCostCap ? 'text-amber-300' : 'text-red-400'}`}>
+              (Cost รวม {totalSelectedCost}/{pending.totalCostAtMost})
+            </span>
+          )}
+        </p>
         <div className="grid grid-cols-1 gap-1.5">
-          {candidates.map((card, index) => {
-            const instanceId = pending.candidateInstanceIds[index];
+          {candidateEntries.map(({ instanceId, card, ownerName }) => {
             const isSelected = selected.includes(instanceId);
-            const canToggle = isSelected || (!submitted && selected.length < pending.maxSelect);
+            const wouldExceedCost = !isSelected && pending.totalCostAtMost !== undefined && totalSelectedCost + (card.cost ?? 0) > pending.totalCostAtMost;
+            const canToggle = isSelected || (!submitted && selected.length < pending.maxSelect && !wouldExceedCost);
             return (
               <button
                 key={instanceId}
@@ -421,11 +443,13 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
                   <ClassificationBadge card={card} size="sm" />
                   <span className="font-bold truncate">{card.name}</span>
                 </span>
-                <span className="text-[9px] text-slate-400">{card.type} · POWER {card.power} · {card.printId}</span>
+                <span className="text-[9px] text-slate-400">
+                  {pending.allPlayersHell ? `${ownerName} · ` : ''}{card.type} · Cost {card.cost} · POWER {card.power} · {card.printId}
+                </span>
               </button>
             );
           })}
-          {candidates.length === 0 && <p className="text-xs text-slate-500 text-center py-4">ไม่มีการ์ดที่เลือกได้ในนรก</p>}
+          {candidateEntries.length === 0 && <p className="text-xs text-slate-500 text-center py-4">ไม่มีการ์ดที่เลือกได้ในนรก</p>}
         </div>
         <button
           type="button"

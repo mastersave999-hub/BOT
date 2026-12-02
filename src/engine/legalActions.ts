@@ -1122,6 +1122,10 @@ export function deriveLegalActivatedAbilities(
     }
 
     if (primaryEffect.kind === 'equip_self_from_hell') {
+      if (player.usedMagicTypesThisTurn.has('Modification')) {
+        results.push(buildBlocked('ใช้ Modification Magic ไปแล้วในเทิร์นนี้'));
+        continue;
+      }
       const hosts = player.avatarZone.filter(avatar => {
         const name = avatar.nameOverride ?? avatar.card.name;
         const rules = parseCardNameRules(avatar.card);

@@ -2258,7 +2258,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (source.avatar.layerModifiers.some(mod => mod.sourceCardId.startsWith(`bt08-010:${source.avatar.instanceId}:`))) {
       return state;
     }
-    const modId = `${effect.sourceInstanceId}:battle-color:${state.gameEvents?.length ?? 0}`;
+    const modId = `bt08-010:${source.avatar.instanceId}:battle-color:${state.gameEvents?.length ?? 0}`;
     return {
       ...state,
       players: {
@@ -2530,7 +2530,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (opponent.avatar.layerModifiers.some(mod => mod.sourceCardId.startsWith(`bt11-019:${effect.sourceInstanceId}:`))) {
       return state;
     }
-    const modId = `${effect.sourceInstanceId}:color-mod:${state.gameEvents?.length ?? 0}`;
+    const modId = `bt11-019:${effect.sourceInstanceId}:color-mod:${state.gameEvents?.length ?? 0}`;
     return {
       ...state,
       players: {

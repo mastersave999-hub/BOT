@@ -5421,10 +5421,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                         performAvatarSummon(choice.handCard, choice.discardIds, choice.paidCost, slot);
                       };
                       if (occupant) {
-                        const readyAvatarAbility =
+                        const readyAvatarAbilities =
                           !pendingSummonSlot && !pendingAbility
-                            ? deriveLegalActivatedAbilities(gameState, meId, occupant, 'avatarZone').find(a => a.canActivate)
-                            : undefined;
+                            ? deriveLegalActivatedAbilities(gameState, meId, occupant, 'avatarZone').filter(a => a.canActivate)
+                            : [];
                         return (
                           <div key={slot} className="relative flex flex-col items-center">
                             <CardView
@@ -5439,19 +5439,25 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                             <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-slate-950/80 px-0.5 text-[7px] font-bold leading-tight text-amber-300/80">
                               {slot}
                             </span>
-                            {readyAvatarAbility && (
+                            {readyAvatarAbilities.length > 0 && (
                               <button
                                 type="button"
                                 onPointerDown={e => e.stopPropagation()}
                                 onClick={e => {
                                   e.stopPropagation();
-                                  startActivateEngineAbility(occupant, readyAvatarAbility);
+                                  if (readyAvatarAbilities.length === 1) {
+                                    startActivateEngineAbility(occupant, readyAvatarAbilities[0]);
+                                  } else {
+                                    setInspectedCard(occupant);
+                                  }
                                 }}
-                                title={readyAvatarAbility.label}
+                                title={readyAvatarAbilities.length === 1
+                                  ? readyAvatarAbilities[0].label
+                                  : `มี ${readyAvatarAbilities.length} ความสามารถสั่งใช้ — แตะเพื่อเลือก`}
                                 className="absolute -top-2 right-0 z-30 inline-flex min-h-[22px] items-center gap-0.5 rounded bg-amber-500 px-2 py-0.5 text-[9px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
                               >
                                 <Zap className="h-2.5 w-2.5" />
-                                สั่งใช้
+                                {readyAvatarAbilities.length > 1 ? `สั่งใช้ (${readyAvatarAbilities.length})` : 'สั่งใช้'}
                               </button>
                             )}
                             {selectedAttackerId === occupant.instanceId && (

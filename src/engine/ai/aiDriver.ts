@@ -419,14 +419,26 @@ function resolveHellChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
     return { kind: 'WAITING', state, logs: [], reason: 'Hell choice is not authorized for the AI' };
   }
   const owner = state.players[pending.playerId];
+  const lookupPool = pending.allPlayersHell
+    ? state.playerOrder.flatMap(pid => state.players[pid]?.hell ?? [])
+    : [...(owner?.hell ?? []), ...(owner?.darkDimension ?? [])];
   const candidates = pending.candidateInstanceIds
-    .map(instanceId => owner?.hell.find(card => card.instanceId === instanceId) ??
-      owner?.darkDimension.find(card => card.instanceId === instanceId))
+    .map(instanceId => lookupPool.find(card => card.instanceId === instanceId))
     .filter((card): card is CardInstance => !!card)
     .sort((a, b) => hellChoiceCandidateScore(b, pending.cardType) - hellChoiceCandidateScore(a, pending.cardType));
   const goodCount = candidates.filter(card => hellChoiceCandidateScore(card, pending.cardType) > 0).length;
   const selectCount = Math.min(pending.maxSelect, Math.max(pending.minSelect, goodCount));
-  const selected = candidates.slice(0, Math.max(0, selectCount)).map(card => card.instanceId);
+  const selected: string[] = [];
+  let runningCost = 0;
+  for (const card of candidates) {
+    if (selected.length >= selectCount) break;
+    const c = card.card.cost ?? 0;
+    if (pending.totalCostAtMost !== undefined && runningCost + c > pending.totalCostAtMost) {
+      if (selected.length >= pending.minSelect) continue;
+    }
+    selected.push(card.instanceId);
+    runningCost += c;
+  }
   const result = resolveHellChoice(state, aiPlayerId, selected, pending.expectedRevision,
     pending.commandId ?? `ai-hell-choice:${pending.expectedRevision}:${aiPlayerId}`);
   if (!result.ok) {

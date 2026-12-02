@@ -123,8 +123,17 @@ export function resolveHellChoice(
       stateRevision: expectedRevision + 1
     };
     const moveOrder = pending.destination === 'deck_top' ? [...selectedInstanceIds].reverse() : selectedInstanceIds;
+    let totalCost = 0;
     for (const instanceId of moveOrder) {
-      const card = next.players[pending.playerId].hell.find(item => item.instanceId === instanceId);
+      let card: CardInstance | undefined;
+      if (pending.allPlayersHell) {
+        for (const pid of next.playerOrder) {
+          card = next.players[pid]?.hell.find(item => item.instanceId === instanceId);
+          if (card) break;
+        }
+      } else {
+        card = next.players[pending.playerId].hell.find(item => item.instanceId === instanceId);
+      }
       if (!card || (pending.cardType === 'ANY' ? card.card.type === 'Life' : card.card.type !== pending.cardType) ||
         (pending.magicSubtype && card.card.subtype !== pending.magicSubtype) ||
         (pending.symbol && !card.card.symbol?.includes(pending.symbol)) ||
@@ -135,6 +144,8 @@ export function resolveHellChoice(
         (pending.excludeOnlyOne && card.card.isOnlyOne) ||
         (pending.excludeExactName && card.card.name.trim() === pending.excludeExactName.trim()) ||
         (pending.names?.length && !pending.names.some(name => matchesName(card, name)))) return null;
+      totalCost += card.card.cost ?? 0;
+      if (pending.totalCostAtMost !== undefined && totalCost > pending.totalCostAtMost) return null;
       if (pending.destination === 'attach_to_avatar') {
         const ownerPlayer = next.players[pending.playerId];
         const host = ownerPlayer?.avatarZone.find(avatar => avatar.instanceId === pending.attachHostInstanceId);
