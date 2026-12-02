@@ -9,6 +9,7 @@ import {
   moveCardBetweenZones,
   validateMagicPlay
 } from '../gameRules';
+import { resolveDestructionReplacement } from '../replacement';
 import {
   getGemPaymentCardUnavailableReason,
   validateGemPayment
@@ -1899,6 +1900,9 @@ export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
   if (state.pendingExitPrevention && !state.pendingExitPrevention.usedActivatedPrevention) {
     return state.pendingExitPrevention.preventionPlayerId === aiPlayerId;
   }
+  if (state.pendingDestructionReplacement) {
+    return state.pendingDestructionReplacement.decisionPlayerId === aiPlayerId;
+  }
   if (state.reactionWindow) {
     return state.reactionWindow.priorityPlayerId === aiPlayerId && !state.reactionWindow.pendingReaction;
   }
@@ -1953,6 +1957,40 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
       return { kind: 'WAITING', state, logs: [], reason: result.reason };
     }
     const logs = [`${ai.name} ไม่ใช้การ์ดป้องกันการออกจากสนาม`];
+    return { kind: 'APPLIED', state: appendEventLog(result.state, logs, 'REACTION', aiPlayerId), logs };
+  }
+  if (state.pendingDestructionReplacement && state.pendingDestructionReplacement.decisionPlayerId !== aiPlayerId) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Destruction replacement choice is pending for the opponent' };
+  }
+  if (state.pendingDestructionReplacement?.decisionPlayerId === aiPlayerId) {
+    const pending = state.pendingDestructionReplacement;
+    const targetAvatar = ai.avatarZone.find(a => a.instanceId === pending.targetCardId);
+    const targetPower = targetAvatar ? calculateNetPower(targetAvatar) : 0;
+    const bestCandidate = [...pending.candidates].sort((a, b) => {
+      if (a.sourceZone === 'attached' && b.sourceZone !== 'attached') return -1;
+      if (b.sourceZone === 'attached' && a.sourceZone !== 'attached') return 1;
+      const aCard = a.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === a.substituteInstanceId) : undefined;
+      const bCard = b.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === b.substituteInstanceId) : undefined;
+      return (aCard ? calculateNetPower(aCard) : 0) - (bCard ? calculateNetPower(bCard) : 0);
+    })[0];
+    const subAvatar = bestCandidate?.sourceZone === 'avatarZone'
+      ? ai.avatarZone.find(c => c.instanceId === bestCandidate.substituteInstanceId)
+      : undefined;
+    const useSubstitute =
+      !!bestCandidate &&
+      (bestCandidate.sourceZone !== 'avatarZone' || (subAvatar ? calculateNetPower(subAvatar) : 0) <= targetPower);
+    const result = resolveDestructionReplacement(
+      state,
+      aiPlayerId,
+      useSubstitute
+        ? { choice: 'SUBSTITUTE', substituteInstanceId: bestCandidate.substituteInstanceId }
+        : { choice: 'DECLINE' },
+      pending.expectedRevision
+    );
+    if (!result.ok) {
+      return { kind: 'WAITING', state, logs: [], reason: result.reason };
+    }
+    const logs = [useSubstitute ? `${ai.name} เลือก ${bestCandidate.label}` : `${ai.name} ไม่ใช้สิทธิ์ตายแทน`];
     return { kind: 'APPLIED', state: appendEventLog(result.state, logs, 'REACTION', aiPlayerId), logs };
   }
   if (state.reactionWindow) {

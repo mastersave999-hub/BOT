@@ -298,9 +298,9 @@ function isLegalMulliganSync(previous: GameState, incoming: GameState, senderPla
   if (!previous.pendingMulliganPlayerId || previous.pendingMulliganPlayerId !== senderPlayerId) return false;
   if (
     previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingModalChoice ||
-    previous.pendingDeckSearchVerification || previous.pendingExitPrevention || previous.reactionWindow ||
+    previous.pendingDeckSearchVerification || previous.pendingExitPrevention || previous.pendingDestructionReplacement || previous.reactionWindow ||
     incoming.pendingEndPhaseDiscardPlayerId || incoming.pendingDeckChoice || incoming.pendingHellChoice || incoming.pendingModalChoice ||
-    incoming.pendingDeckSearchVerification || incoming.pendingExitPrevention || incoming.reactionWindow ||
+    incoming.pendingDeckSearchVerification || incoming.pendingExitPrevention || incoming.pendingDestructionReplacement || incoming.reactionWindow ||
     incoming.pendingManualOverride
   ) {
     return false;
@@ -389,7 +389,7 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     return false;
   }
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];
-  if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingModalChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention) return false;
+  if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingModalChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention || previous.pendingDestructionReplacement) return false;
   const outgoingPlayer = previous.players[activePlayerId];
   const incomingOutgoingPlayer = incoming.players[activePlayerId];
   const completedDrawPhase = previous.currentPhase === 'DRAW' && incoming.currentPhase === 'MAIN' &&
@@ -515,6 +515,14 @@ export interface ExitPreventionCommand {
   sourceCardId?: string;
 }
 
+export interface DestructionReplacementCommand {
+  kind: 'USE_DESTRUCTION_REPLACEMENT' | 'DECLINE_DESTRUCTION_REPLACEMENT';
+  playerId: string;
+  commandId: string;
+  expectedRevision: number;
+  substituteInstanceId?: string;
+}
+
 export interface DeckChoiceCommand {
   playerId: string;
   commandId: string;
@@ -562,6 +570,23 @@ export function isExitPreventionCommandCurrent(
     (command.kind === 'DECLINE_EXIT_PREVENTION'
       ? !pending.usedActivatedPrevention && command.sourceCardId === undefined
       : command.kind === 'USE_EXIT_PREVENTION' && !pending.usedActivatedPrevention && typeof command.sourceCardId === 'string' && command.sourceCardId.length > 0);
+}
+
+export function isDestructionReplacementCommandCurrent(
+  state: GameState,
+  command: DestructionReplacementCommand,
+  authenticatedPlayerId: string
+): boolean {
+  const pending = state.pendingDestructionReplacement;
+  return !!pending && command.playerId === authenticatedPlayerId && command.playerId === pending.decisionPlayerId &&
+    command.commandId.length > 0 && command.commandId.length <= 128 && Number.isSafeInteger(command.expectedRevision) &&
+    command.expectedRevision === state.stateRevision && command.expectedRevision === pending.expectedRevision &&
+    !(state.processedCommandIds ?? []).includes(command.commandId) &&
+    (command.kind === 'DECLINE_DESTRUCTION_REPLACEMENT'
+      ? command.substituteInstanceId === undefined
+      : command.kind === 'USE_DESTRUCTION_REPLACEMENT' &&
+        typeof command.substituteInstanceId === 'string' &&
+        pending.candidates.some(c => c.substituteInstanceId === command.substituteInstanceId));
 }
 
 export function isEndPhaseDiscardCommandCurrent(
@@ -681,7 +706,7 @@ export function isManualOverrideCommandCurrent(
       (Array.isArray(command.actions) && command.actions.length >= 1 && command.actions.length <= 8 &&
         command.actions.every(step => !!step && typeof step === 'object'));
     return !state.pendingManualOverride && !state.pendingDeckChoice && !state.pendingHellChoice && !state.pendingModalChoice &&
-      !state.pendingDeckSearchVerification && !state.pendingEndPhaseDiscardPlayerId && !state.pendingExitPrevention &&
+      !state.pendingDeckSearchVerification && !state.pendingEndPhaseDiscardPlayerId && !state.pendingExitPrevention && !state.pendingDestructionReplacement &&
       !state.reactionWindow &&
       command.expectedRevision === state.stateRevision &&
       state.playerOrder[state.currentTurnPlayerIndex] === command.playerId &&
@@ -708,6 +733,7 @@ export type NetMessage =
   | { type: 'REACTION_COMMAND'; command: ReactionCommand }
   | { type: 'END_PHASE_DISCARD'; command: EndPhaseDiscardCommand }
   | { type: 'EXIT_PREVENTION_COMMAND'; command: ExitPreventionCommand }
+  | { type: 'DESTRUCTION_REPLACEMENT_COMMAND'; command: DestructionReplacementCommand }
   | { type: 'DECK_CHOICE_COMMAND'; command: DeckChoiceCommand }
   | { type: 'HELL_CHOICE_COMMAND'; command: HellChoiceCommand }
   | { type: 'MODAL_CHOICE_COMMAND'; command: ModalChoiceCommand }
@@ -830,6 +856,17 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
         (command.sourceCardId !== undefined && typeof command.sourceCardId !== 'string') ||
         (command.kind === 'USE_EXIT_PREVENTION' && (typeof command.sourceCardId !== 'string' || command.sourceCardId.length === 0)) ||
         (command.kind === 'DECLINE_EXIT_PREVENTION' && command.sourceCardId !== undefined)) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'DESTRUCTION_REPLACEMENT_COMMAND') {
+      if (!message.command || typeof message.command !== 'object' || Array.isArray(message.command)) return null;
+      const command = message.command as Record<string, unknown>;
+      if ((command.kind !== 'USE_DESTRUCTION_REPLACEMENT' && command.kind !== 'DECLINE_DESTRUCTION_REPLACEMENT') ||
+        typeof command.playerId !== 'string' || typeof command.commandId !== 'string' || command.commandId.length === 0 || command.commandId.length > 128 ||
+        !Number.isSafeInteger(command.expectedRevision) || (command.expectedRevision as number) < 0 ||
+        (command.substituteInstanceId !== undefined && typeof command.substituteInstanceId !== 'string') ||
+        (command.kind === 'USE_DESTRUCTION_REPLACEMENT' && (typeof command.substituteInstanceId !== 'string' || command.substituteInstanceId.length === 0)) ||
+        (command.kind === 'DECLINE_DESTRUCTION_REPLACEMENT' && command.substituteInstanceId !== undefined)) return null;
       return decoded as NetMessage;
     }
     if (message.type === 'DECK_CHOICE_COMMAND' || message.type === 'HELL_CHOICE_COMMAND') {

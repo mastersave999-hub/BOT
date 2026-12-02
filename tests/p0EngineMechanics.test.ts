@@ -8,6 +8,14 @@ import { calculateEffectiveSymbol, calculateNetPower, getEffectiveNames } from '
 import { abortCombatIfParticipantsMissing } from '../src/engine/combatEngine.js';
 import { executeAstOneShot } from '../src/engine/ai/astEngineAdapter.js';
 import type { AiEffectAst } from '../src/engine/ai/effectAst.js';
+import { shouldAiAct, runAiTurnStep } from '../src/engine/ai/aiDriver.js';
+import {
+  decodeNetMessage,
+  encodeNetMessage,
+  isDestructionReplacementCommandCurrent,
+  type DestructionReplacementCommand
+} from '../src/engine/multiplayer.js';
+import { buildCacheKey, currentCacheVersionContext, EFFECT_CACHE_PROMPT_VERSION } from '../src/engine/ai/effectCache.js';
 
 function makeCard(overrides: Partial<Card> & { name: string }): Card {
   return {
@@ -326,5 +334,90 @@ describe('P0.4: Card Identity Mutation (change_name & nullify symbol)', () => {
       expect(getEffectiveNames(mutated)).toEqual(['ขี้']);
       expect(calculateEffectiveSymbol(mutated)).toBeNull();
     }
+  });
+});
+
+describe('P0 Safeguards: AI Bot, Multiplayer Command & Prompt v7 Cache Invalidation', () => {
+  it('AI Bot resolves pendingDestructionReplacement autonomously without soft-locking', () => {
+    const idol = makeInstance(makeCard({ name: 'ไอดอลสาว', power: 5 }), 'p2-idol', 'p2');
+    const ota = makeInstance(
+      makeCard({
+        name: 'โอตะผู้ภักดี',
+        power: 1,
+        mainEffect: 'เมื่อ Avatar "ไอดอล" ฝ่ายเรา จะถูกทำลาย สามารถนำการ์ดใบนี้ลงนรกแทนได้'
+      }),
+      'p2-ota',
+      'p2'
+    );
+    const state = buildState({}, { avatarZone: [idol, ota] });
+    const pending = moveCardBetweenZones(state, {
+      instanceId: 'p2-idol',
+      actorId: 'p1',
+      destination: 'hell',
+      effectMove: true,
+      cause: 'EFFECT'
+    }).state;
+
+    expect(shouldAiAct(pending, 'p2')).toBe(true);
+    expect(shouldAiAct(pending, 'p1')).toBe(false);
+
+    const outcome = runAiTurnStep(pending, 'p2');
+    expect(outcome.kind).toBe('APPLIED');
+    expect(outcome.state.pendingDestructionReplacement).toBeUndefined();
+    expect(outcome.state.players.p2.avatarZone.map(c => c.instanceId)).toEqual(['p2-idol']);
+    expect(outcome.state.players.p2.hell.map(c => c.instanceId)).toEqual(['p2-ota']);
+  });
+
+  it('validates and decodes DESTRUCTION_REPLACEMENT_COMMAND for host-authoritative Multiplayer', () => {
+    const idol = makeInstance(makeCard({ name: 'ไอดอลสาว', power: 4 }), 'p2-idol', 'p2');
+    const ota = makeInstance(
+      makeCard({
+        name: 'โอตะผู้ภักดี',
+        power: 1,
+        mainEffect: 'เมื่อ Avatar "ไอดอล" ฝ่ายเรา จะถูกทำลาย สามารถนำการ์ดใบนี้ลงนรกแทนได้'
+      }),
+      'p2-ota',
+      'p2'
+    );
+    const pendingState = moveCardBetweenZones(buildState({}, { avatarZone: [idol, ota] }), {
+      instanceId: 'p2-idol',
+      actorId: 'p1',
+      destination: 'hell',
+      effectMove: true,
+      cause: 'EFFECT'
+    }).state;
+
+    const cmd: DestructionReplacementCommand = {
+      kind: 'USE_DESTRUCTION_REPLACEMENT',
+      playerId: 'p2',
+      commandId: 'cmd-replace-1',
+      expectedRevision: pendingState.pendingDestructionReplacement!.expectedRevision,
+      substituteInstanceId: 'p2-ota'
+    };
+
+    const decoded = decodeNetMessage(encodeNetMessage({ type: 'DESTRUCTION_REPLACEMENT_COMMAND', command: cmd }));
+    expect(decoded).not.toBeNull();
+    expect(isDestructionReplacementCommandCurrent(pendingState, cmd, 'p2')).toBe(true);
+    // Rejects wrong player or unknown substitute
+    expect(isDestructionReplacementCommandCurrent(pendingState, cmd, 'p1')).toBe(false);
+    expect(
+      isDestructionReplacementCommandCurrent(pendingState, { ...cmd, substituteInstanceId: 'non-existent' }, 'p2')
+    ).toBe(false);
+  });
+
+  it('invalidates v6 cached card compilations under Prompt v7 cache keys', () => {
+    expect(EFFECT_CACHE_PROMPT_VERSION).toBe('7');
+    const v7Key = buildCacheKey({
+      printId: 'POOP-KING',
+      mainEffect: 'เปลี่ยนชื่อ Avatar ฝ่ายตรงข้าม 1 ใบเป็น "ขี้"',
+      context: currentCacheVersionContext('gemini-3.8-flash')
+    });
+    const v6Key = buildCacheKey({
+      printId: 'POOP-KING',
+      mainEffect: 'เปลี่ยนชื่อ Avatar ฝ่ายตรงข้าม 1 ใบเป็น "ขี้"',
+      context: { ...currentCacheVersionContext('gemini-3.8-flash'), promptVersion: '6' }
+    });
+    expect(v7Key).toContain(':prompt7:');
+    expect(v7Key).not.toBe(v6Key);
   });
 });

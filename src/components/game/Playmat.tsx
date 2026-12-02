@@ -6,6 +6,7 @@ import {
   isReactionCommandCurrent,
   isEndPhaseDiscardCommandCurrent,
   isExitPreventionCommandCurrent,
+  isDestructionReplacementCommandCurrent,
   isDeckChoiceCommandCurrent,
   isHellChoiceCommandCurrent,
   isModalChoiceCommandCurrent,
@@ -1060,6 +1061,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         const result = msg.command.kind === 'USE_EXIT_PREVENTION'
           ? useExitPrevention(gameState, senderPlayerId, msg.command.sourceCardId!)
           : declineExitPrevention(gameState, senderPlayerId, msg.command.expectedRevision);
+        if (!result.ok) {
+          sendAuthoritativeResync();
+          return;
+        }
+        setGameState({ ...result.state, processedCommandIds: [...(gameState.processedCommandIds ?? []), msg.command.commandId].slice(-128) });
+        return;
+      }
+      if (msg.type === 'DESTRUCTION_REPLACEMENT_COMMAND') {
+        if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
+        if (!isDestructionReplacementCommandCurrent(gameState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync();
+          return;
+        }
+        const result = resolveDestructionReplacement(
+          gameState,
+          senderPlayerId,
+          msg.command.kind === 'USE_DESTRUCTION_REPLACEMENT'
+            ? { choice: 'SUBSTITUTE', substituteInstanceId: msg.command.substituteInstanceId! }
+            : { choice: 'DECLINE' },
+          msg.command.expectedRevision
+        );
         if (!result.ok) {
           sendAuthoritativeResync();
           return;
@@ -3014,6 +3036,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const resolveDestructionReplacementChoice = (substituteInstanceId?: string) => {
     const pending = gameState.pendingDestructionReplacement;
     if (!pending || pending.decisionPlayerId !== meId) return;
+    if (link && !isHost) {
+      link.send({
+        type: 'DESTRUCTION_REPLACEMENT_COMMAND',
+        command: {
+          kind: substituteInstanceId ? 'USE_DESTRUCTION_REPLACEMENT' : 'DECLINE_DESTRUCTION_REPLACEMENT',
+          playerId: meId,
+          commandId: globalThis.crypto.randomUUID(),
+          expectedRevision: pending.expectedRevision,
+          ...(substituteInstanceId ? { substituteInstanceId } : {})
+        }
+      });
+      return;
+    }
     const result = resolveDestructionReplacement(
       gameState,
       meId,
