@@ -126,7 +126,7 @@ function reactionTriggerForEvent(state: GameState, event: GameEvent): ReactionTr
       'controllerId' in event && typeof event.controllerId === 'string' ? event.controllerId : undefined;
   if (!actorId || !state.players[actorId]) return undefined;
   if (event.type === 'AVATAR_SUMMONED') return { type: 'AVATAR_SUMMONED', actorId, targetInstanceId: event.instanceId };
-  if (event.type === 'ATTACK_DECLARED') return { type: 'ATTACK_DECLARED', actorId, targetInstanceId: event.targetId };
+  if (event.type === 'ATTACK_DECLARED') return { type: 'ATTACK_DECLARED', actorId, sourceInstanceId: event.attackerId, targetInstanceId: event.targetId };
   if (event.type === 'ATTACK_TARGET_CONFIRMED') return { type: 'AVATAR_TARGETED', actorId, targetInstanceId: event.targetId };
   if (event.type === 'MAGIC_PLAYED') return { type: 'MAGIC_PLAYED', actorId, sourceInstanceId: event.instanceId };
   if (event.type === 'AVATAR_DESTROYED') return { type: 'AVATAR_DESTROYED', actorId, targetInstanceId: event.instanceId };

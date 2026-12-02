@@ -1096,7 +1096,8 @@ function findCardInstanceAnywhere(state: GameState, instanceId: string): { card:
       [p.avatarZone, 'Avatar Zone'],
       [p.constructZone, 'Construct Zone'],
       [p.magicZone, 'Magic Zone'],
-      [p.hell, 'นรก (Hell)']
+      [p.hell, 'นรก (Hell)'],
+      [p.darkDimension, 'มิติมืด (Dark Dimension)']
     ];
     for (const [list, label] of zones) {
       for (const item of list) {

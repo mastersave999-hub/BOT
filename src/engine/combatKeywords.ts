@@ -1,6 +1,6 @@
 import type { CardInstance, GameState } from './types';
 import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
-import { calculateNetPower, calculateSnapshotPower } from './layers';
+import { calculateEffectiveColor, calculateNetPower, calculateSnapshotPower } from './layers';
 import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
@@ -56,9 +56,23 @@ function hasBt05065WakeOnDestroy(avatar: CardInstance, turnNumber: number): bool
     /โจมตีและทำลาย\s*Avatar\s*ฝ่ายตรงข้ามสำเร็จ/.test(att.card.mainEffect ?? ''));
 }
 
+function hasBt11019Attached(avatar: CardInstance, turnNumber: number): boolean {
+  if (isCardAbilitiesBlanked(avatar, turnNumber)) return false;
+  return avatar.attachedInstances.some(att =>
+    att.card.printId === 'BT11-019' ||
+    /จะถูกเปลี่ยนเป็น\s*Avatar\s*สีม่วง\s*จนจบการต่อสู้นั้น/.test(att.card.mainEffect ?? '')
+  );
+}
+
+function isBt08010(avatar: CardInstance, turnNumber: number): boolean {
+  if (isCardAbilitiesBlanked(avatar, turnNumber)) return false;
+  return avatar.card.printId === 'BT08-010' ||
+    /เมื่อ\s*Avatar\s*ใบนี้\s*ต่อสู้กับ\s*Avatar\s*สีม่วง\s*:\s*POWER\s*\+3/.test(avatar.card.mainEffect ?? '');
+}
+
 /**
  * Rule Book 3.2 Battle Step 2: applies Avatar-vs-Avatar engagement triggers
- * (e.g. BT04-001 จอมหักกระดูก resetting opponent's POWER to base POWER).
+ * (BT04-001 จอมหักกระดูก power reset, BT11-019 มีมมิ purple color override, BT08-010 เซอร์นัท +3 vs purple).
  */
 export function applyCombatEngagementTriggers(state: GameState): GameState {
   const context = state.battleContext;
@@ -109,6 +123,89 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
     const freshAttacker = findAvatar(next, context.attackerInstanceId);
     if (freshAttacker) applyReset(defenderMatch.avatar, freshAttacker);
   }
+
+  // 1) BT11-019 มีมมิ นักเรียนดีเด่น (attached): turns opposing battling Avatar Purple until end of battle.
+  const applyMimmiPurple = (source: CardInstance, opponentMatch: { playerId: string; avatar: CardInstance }) => {
+    const sourceKey = `bt11-019:${source.instanceId}:${opponentMatch.avatar.instanceId}`;
+    if (opponentMatch.avatar.layerModifiers.some(mod => mod.sourceCardId === sourceKey || mod.sourceCardId.startsWith(`${source.instanceId}:color-mod:`))) return;
+    const oppPlayer = next.players[opponentMatch.playerId];
+    if (!oppPlayer) return;
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [opponentMatch.playerId]: {
+          ...oppPlayer,
+          avatarZone: oppPlayer.avatarZone.map(item =>
+            item.instanceId === opponentMatch.avatar.instanceId
+              ? {
+                  ...item,
+                  layerModifiers: [
+                    ...item.layerModifiers,
+                    { layer: 4 as const, powerMod: 0, colorMod: 'ม่วง', sourceCardId: sourceKey, expiresAt: 'END_OF_BATTLE' as const }
+                  ]
+                }
+              : item
+          )
+        }
+      }
+    };
+  };
+
+  const curAttacker1 = findAvatar(next, context.attackerInstanceId);
+  const curDefender1 = findAvatar(next, context.targetInstanceId);
+  if (curAttacker1 && curDefender1 && hasBt11019Attached(curAttacker1.avatar, next.turnNumber)) {
+    applyMimmiPurple(curAttacker1.avatar, curDefender1);
+  }
+  const curAttacker2 = findAvatar(next, context.attackerInstanceId);
+  const curDefender2 = findAvatar(next, context.targetInstanceId);
+  if (curAttacker2 && curDefender2 && hasBt11019Attached(curDefender2.avatar, next.turnNumber)) {
+    applyMimmiPurple(curDefender2.avatar, curAttacker2);
+  }
+
+  // 2) BT08-010 เซอร์นัท ดาบแห่งแสงอรุณ: +3 POWER until end of battle when battling a Purple Avatar.
+  const applySirNatVsPurple = (
+    sourceMatch: { playerId: string; avatar: CardInstance },
+    opponentMatch: { playerId: string; avatar: CardInstance }
+  ) => {
+    const sourceKey = `bt08-010:${sourceMatch.avatar.instanceId}:${opponentMatch.avatar.instanceId}`;
+    if (sourceMatch.avatar.layerModifiers.some(mod => mod.sourceCardId === sourceKey || mod.sourceCardId.startsWith(`${sourceMatch.avatar.instanceId}:battle-color:`))) return;
+    if (calculateEffectiveColor(opponentMatch.avatar) !== 'ม่วง') return;
+    const srcPlayer = next.players[sourceMatch.playerId];
+    if (!srcPlayer) return;
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [sourceMatch.playerId]: {
+          ...srcPlayer,
+          avatarZone: srcPlayer.avatarZone.map(item =>
+            item.instanceId === sourceMatch.avatar.instanceId
+              ? {
+                  ...item,
+                  layerModifiers: [
+                    ...item.layerModifiers,
+                    { layer: 4 as const, powerMod: 3, sourceCardId: sourceKey, expiresAt: 'END_OF_BATTLE' as const }
+                  ]
+                }
+              : item
+          )
+        }
+      }
+    };
+  };
+
+  const curAttacker3 = findAvatar(next, context.attackerInstanceId);
+  const curDefender3 = findAvatar(next, context.targetInstanceId);
+  if (curAttacker3 && curDefender3 && isBt08010(curAttacker3.avatar, next.turnNumber)) {
+    applySirNatVsPurple(curAttacker3, curDefender3);
+  }
+  const curAttacker4 = findAvatar(next, context.attackerInstanceId);
+  const curDefender4 = findAvatar(next, context.targetInstanceId);
+  if (curAttacker4 && curDefender4 && isBt08010(curDefender4.avatar, next.turnNumber)) {
+    applySirNatVsPurple(curDefender4, curAttacker4);
+  }
+
   return next;
 }
 

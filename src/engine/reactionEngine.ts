@@ -957,7 +957,13 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
     };
   }
 
-  const effectiveTargetId = entry.targetAvatarId ?? (entry.respondedTo.type === 'ATTACK_DECLARED' ? entry.respondedTo.sourceInstanceId : undefined);
+  const effectiveTargetId =
+    entry.targetAvatarId ??
+    (entry.respondedTo.type === 'ATTACK_DECLARED'
+      ? (entry.respondedTo.sourceInstanceId ?? state.battleContext?.attackerInstanceId)
+      : (entry.respondedTo.type === 'AVATAR_WOULD_BE_DESTROYED' || entry.respondedTo.type === 'AVATAR_SUMMONED')
+        ? entry.respondedTo.targetInstanceId
+        : undefined);
   const result = executeCardAbility(nextState, entry.playerId, entry.sourceCard, 'MAGIC_CAST', effectiveTargetId);
   return {
     state: finalizeResolvedMagic(result.state, entry.playerId, entry.sourceCard),

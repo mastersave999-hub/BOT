@@ -83,7 +83,7 @@ export function parseCardAbility(card: Card): AbilityParseResult {
   const hasJuti = eff.includes('จุติ');
   const hasLastWords = eff.includes('คำสั่งเสีย');
   const hasContinuous = eff.includes('ต่อเนื่อง');
-  const hasOnAttack = eff.includes('เมื่อ Avatar ใบนี้โจมตี') || eff.includes('เมื่อโจมตี') || eff.includes('เมื่อการ์ดใบนี้สั่งโจมตี');
+  const hasOnAttack = /เมื่อ\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*โจมตี|เมื่อโจมตี|เมื่อการ์ดใบนี้สั่งโจมตี/.test(eff);
   const hasOnTargeted = /เมื่อถูกโจมตี|เมื่อ\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*ถูกโจมตี|ตกเป็นเป้าหมายการโจมตี|เป็นเป้าหมายการโจมตี/.test(eff);
   const hasUnite = eff.includes('สามัคคี');
   const hasHumanShield = eff.includes('โล่มนุษย์');

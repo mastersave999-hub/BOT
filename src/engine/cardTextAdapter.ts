@@ -1859,7 +1859,12 @@ export function activateRegisteredCardTextAbility(
   const timingAllowed = explicitlyAnyTurn
     ? Boolean(state.reactionWindow)
     : explicitlyLifeAttacked
-      ? Boolean(state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === actorId)
+      ? Boolean(
+          (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === actorId) ||
+          (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
+            state.reactionWindow.trigger.actorId !== actorId &&
+            (!state.battleContext?.targetPlayerId || state.battleContext.targetPlayerId === actorId))
+        )
       : explicitlyOpponentTurn
         ? activePlayerId !== actorId
         : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === actorId

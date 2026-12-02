@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Card, CardInstance, GameState } from '../src/engine/types';
-import { executeCardAbility } from '../src/engine/abilityEngine';
+import { executeCardAbility, parseCardAbility } from '../src/engine/abilityEngine';
+import { confirmAttackTarget, declareAttack } from '../src/engine/combatKeywords';
 import { classifyCard } from '../src/engine/hybridMode';
 import {
   activateRegisteredCardTextAbility,
@@ -609,5 +610,101 @@ describe('นัท The emperor deck: Magic, Modification, React & Special Avata
     );
     const queued = queueReactionCard(opened, 'p2', 'p2-future');
     expect(queued.ok, queued.reason).toBe(true);
+  });
+
+  it('live combat & reaction integration: BT08-010+BT11-019 (attack & defend), BT10-008 hasOnAttack, BT11-003 negate cleanup, BT11-024 LIFE_ATTACK, BT01-040 chain save', () => {
+    // 1. BT10-008 parseCardAbility.hasOnAttack is true (handles Thai spacing "เมื่อ Avatar ใบนี้ โจมตี")
+    expect(parseCardAbility(deckCard('BT10-008')).hasOnAttack).toBe(true);
+
+    // 2. BT08-010 + BT11-019 live two-step combat: declareAttack (PENDING) -> confirmAttackTarget -> opponent turns Purple & BT08-010 gets +3 POWER!
+    let s1 = makeState();
+    s1.currentPhase = 'BATTLE';
+    const mimmi = instance('p1-mimmi-att', 'p1', deckCard('BT11-019'));
+    const sirNat = instance('p1-sirnat', 'p1', deckCard('BT08-010'), { attachedInstances: [mimmi] });
+    const greenEnemy = instance('p2-enemy', 'p2', deckCard('BT11-018')); // Not Purple originally
+    s1.players.p1.avatarZone.push(sirNat);
+    s1.players.p2.avatarZone.push(greenEnemy);
+    s1 = recomputeContinuousEffects(s1);
+
+    const declaredPending = declareAttack(s1, 'p1-sirnat');
+    expect(declaredPending).not.toBeNull();
+    const confirmed = confirmAttackTarget(declaredPending!, { type: 'AVATAR', playerId: 'p2', instanceId: 'p2-enemy' });
+    expect(confirmed.ok).toBe(true);
+    if (!confirmed.ok) return;
+    expect(calculateEffectiveColor(confirmed.state.players.p2.avatarZone[0])).toBe('ม่วง');
+    expect(calculateNetPower(confirmed.state.players.p1.avatarZone[0])).toBe((sirNat.card.power ?? 0) + 3);
+
+    // 3. BT11-003 negate cancels opponent RESOLVE_MAGIC, moves it from magicZone to Hell, emits ACTION_CANCELLED, and closes empty window
+    let s2 = makeState();
+    s2.currentTurnPlayerIndex = 1; // p2's turn
+    const leader = instance('p1-leader', 'p1', deckCard('BT11-003'), {
+      attachedInstances: [
+        instance('att-1', 'p1', deckCard('BT10-008')),
+        instance('att-2', 'p1', deckCard('BT11-002'))
+      ]
+    });
+    const oppMagic = instance('p2-draw', 'p2', deckCard('BT01-038'));
+    s2.players.p1.avatarZone.push(leader);
+    s2.players.p2.magicZone.push(oppMagic);
+    s2 = recomputeContinuousEffects(s2);
+    s2 = openReactionWindow(
+      s2,
+      { type: 'MAGIC_PLAYED', actorId: 'p2', sourceInstanceId: oppMagic.instanceId, sourceCardName: oppMagic.card.name },
+      { type: 'RESOLVE_MAGIC', actorId: 'p2', sourceCard: oppMagic },
+      { forceOpen: true }
+    );
+    const negated = activateRegisteredCardTextAbility(s2, leader.instanceId, 0, {
+      actorId: 'p1',
+      costInstanceIds: ['att-1', 'att-2']
+    });
+    expect(negated.ok, negated.reason).toBe(true);
+    expect(negated.state.reactionWindow).toBeUndefined();
+    expect(negated.state.players.p2.magicZone).toHaveLength(0);
+    expect(negated.state.players.p2.hell.some(c => c.instanceId === oppMagic.instanceId)).toBe(true);
+    expect(negated.state.gameEvents?.some(e => e.event.type === 'ACTION_CANCELLED' && e.event.targetInstanceId === oppMagic.instanceId)).toBe(true);
+
+    // 4. BT11-024 succeeds inside a LIFE_ATTACK Reaction Window
+    let s3 = makeState();
+    s3.currentTurnPlayerIndex = 1;
+    s3.currentPhase = 'BATTLE';
+    s3.players.p1.isCritical = true;
+    const penguin = instance('p1-pen', 'p1', deckCard('BT11-024'));
+    s3.players.p1.hand.push(penguin);
+    s3.reactionWindow = {
+      id: 'test-life-attack',
+      trigger: { type: 'LIFE_ATTACK', actorId: 'p2', sourceInstanceId: 'p2-atk' },
+      turnOwnerId: 'p2',
+      priorityPlayerId: 'p1',
+      passedPlayerIds: [],
+      priorityOrder: ['p1', 'p2'],
+      chain: [],
+      revision: 0
+    };
+    const penRes = activateRegisteredCardTextAbility(s3, penguin.instanceId, 0, { actorId: 'p1' });
+    expect(penRes.ok, penRes.reason).toBe(true);
+    expect(penRes.state.reactionWindow).toBeUndefined();
+    expect(penRes.state.currentTurnPlayerIndex).toBe(0);
+
+    // 5. BT01-040 queued on AVATAR_WOULD_BE_DESTROYED chain saves the Avatar from RESOLVE_EFFECT_DESTROY
+    let s4 = makeState();
+    const endangered = instance('p1-nat-save', 'p1', deckCard('BT10-008'));
+    const doctor = instance('p1-doc', 'p1', deckCard('BT01-040'));
+    s4.players.p1.avatarZone.push(endangered);
+    s4.players.p1.hand.push(doctor);
+    s4 = openReactionWindow(
+      s4,
+      { type: 'AVATAR_WOULD_BE_DESTROYED', actorId: 'p2', targetInstanceId: endangered.instanceId, targetCardName: endangered.card.name },
+      { type: 'RESOLVE_EFFECT_DESTROY', actorId: 'p2', targetAvatarId: endangered.instanceId, sourceCardType: 'Magic' }
+    );
+    const docQueued = queueReactionCard(s4, 'p1', doctor.instanceId);
+    expect(docQueued.ok).toBe(true);
+    if (!docQueued.ok) return;
+    const pA = passReactionPriority(docQueued.state, 'p2');
+    expect(pA.ok).toBe(true);
+    if (!pA.ok) return;
+    const pB = passReactionPriority(pA.state, 'p1');
+    expect(pB.ok).toBe(true);
+    if (!pB.ok) return;
+    expect(pB.state.players.p1.avatarZone.some(a => a.instanceId === endangered.instanceId)).toBe(true);
   });
 });

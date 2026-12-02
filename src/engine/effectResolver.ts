@@ -2040,6 +2040,9 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const source = findAvatar(state, effect.sourceInstanceId);
     if (!opponent || !source) return state;
     if (calculateEffectiveColor(opponent.avatar) !== effect.color) return state;
+    if (source.avatar.layerModifiers.some(mod => mod.sourceCardId.startsWith(`bt08-010:${source.avatar.instanceId}:`))) {
+      return state;
+    }
     const modId = `${effect.sourceInstanceId}:battle-color:${state.gameEvents?.length ?? 0}`;
     return {
       ...state,
@@ -2133,6 +2136,24 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       };
     }
     let nextWindow = state.reactionWindow;
+    const cancelEvents: import('./gameEvents').GameEvent[] = [];
+    const sendCancelledMagicToHell = (magicCard: CardInstance, controllerId: string) => {
+      const controller = players[controllerId];
+      if (controller) {
+        players[controllerId] = {
+          ...controller,
+          magicZone: controller.magicZone.filter(c => c.instanceId !== magicCard.instanceId)
+        };
+      }
+      const ownerId = getOriginalOwnerId(magicCard);
+      const owner = players[ownerId];
+      if (owner && !owner.hell.some(c => c.instanceId === magicCard.instanceId)) {
+        players[ownerId] = {
+          ...owner,
+          hell: [...owner.hell, { ...magicCard, isFaceUp: true, isRested: false, attachedInstances: [], layerModifiers: [] }]
+        };
+      }
+    };
     if (nextWindow) {
       const chain = [...(nextWindow.chain ?? [])];
       let cancelledEntry = false;
@@ -2141,11 +2162,26 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         if (entry.entryType === 'REACT_MAGIC') {
           if (entry.playerId !== effect.playerId) {
             chain.splice(i, 1);
+            sendCancelledMagicToHell(entry.sourceCard, entry.playerId);
+            cancelEvents.push({
+              type: 'ACTION_CANCELLED',
+              actorId: effect.playerId,
+              targetInstanceId: entry.sourceCard.instanceId,
+              targetKind: 'CHAIN_ENTRY',
+              eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt11-003-cancel:${entry.sourceCard.instanceId}`
+            });
             cancelledEntry = true;
             break;
           }
         } else if (!entry.cancelled && entry.controllerId !== effect.playerId) {
           chain[i] = { ...entry, cancelled: true };
+          cancelEvents.push({
+            type: 'ACTION_CANCELLED',
+            actorId: effect.playerId,
+            targetInstanceId: entry.sourceCardId,
+            targetKind: 'CHAIN_ENTRY',
+            eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt11-003-cancel:${entry.sourceCardId}`
+          });
           cancelledEntry = true;
           break;
         }
@@ -2153,12 +2189,48 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       if (cancelledEntry) {
         nextWindow = { ...nextWindow, chain };
       } else if (nextWindow.pendingReaction && nextWindow.pendingReaction.playerId !== effect.playerId) {
+        sendCancelledMagicToHell(nextWindow.pendingReaction.sourceCard, nextWindow.pendingReaction.playerId);
+        cancelEvents.push({
+          type: 'ACTION_CANCELLED',
+          actorId: effect.playerId,
+          targetInstanceId: nextWindow.pendingReaction.sourceCard.instanceId,
+          targetKind: 'MAGIC_PLAY',
+          eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt11-003-cancel:${nextWindow.pendingReaction.sourceCard.instanceId}`
+        });
         nextWindow = { ...nextWindow, pendingReaction: undefined, pendingAction: undefined };
       } else if (nextWindow.pendingAction && nextWindow.pendingAction.actorId !== effect.playerId) {
+        const pa = nextWindow.pendingAction;
+        if (pa.type === 'RESOLVE_MAGIC') {
+          sendCancelledMagicToHell(pa.sourceCard, pa.actorId);
+          cancelEvents.push({
+            type: 'ACTION_CANCELLED',
+            actorId: effect.playerId,
+            targetInstanceId: pa.sourceCard.instanceId,
+            targetKind: 'MAGIC_PLAY',
+            eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt11-003-cancel:${pa.sourceCard.instanceId}`
+          });
+        } else if ('sourceCard' in pa && pa.sourceCard) {
+          cancelEvents.push({
+            type: 'ACTION_CANCELLED',
+            actorId: effect.playerId,
+            targetInstanceId: pa.sourceCard.instanceId,
+            targetKind: 'ABILITY',
+            eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt11-003-cancel:${pa.sourceCard.instanceId}`
+          });
+        }
         nextWindow = { ...nextWindow, pendingAction: undefined };
       }
+      if (
+        nextWindow &&
+        (nextWindow.chain?.length ?? 0) === 0 &&
+        !nextWindow.pendingAction &&
+        !nextWindow.pendingReaction
+      ) {
+        nextWindow = undefined;
+      }
     }
-    return recomputeContinuousEffects({ ...state, players, reactionWindow: nextWindow });
+    const updated = recomputeContinuousEffects({ ...state, players, reactionWindow: nextWindow });
+    return cancelEvents.length ? appendGameEvents(updated, cancelEvents) : updated;
   },
   modify_power_per_named_avatar: ({ state, effect }) => {
     if (effect.kind !== 'modify_power_per_named_avatar') return null;
@@ -2240,6 +2312,9 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!opponentId) return state;
     const opponent = findAvatar(state, opponentId);
     if (!opponent) return state;
+    if (opponent.avatar.layerModifiers.some(mod => mod.sourceCardId.startsWith(`bt11-019:${effect.sourceInstanceId}:`))) {
+      return state;
+    }
     const modId = `${effect.sourceInstanceId}:color-mod:${state.gameEvents?.length ?? 0}`;
     return {
       ...state,
@@ -2268,7 +2343,10 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!isCritical) return null;
     const source = player.hand.find(card => card.instanceId === effect.sourceInstanceId);
     if (!source) return null;
-    const lifeAttacked = (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === effect.playerId) ||
+    const lifeAttacked =
+      (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === effect.playerId) ||
+      (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' && state.reactionWindow.trigger.actorId !== effect.playerId &&
+        (!state.battleContext?.targetPlayerId || state.battleContext.targetPlayerId === effect.playerId)) ||
       (state.reactionWindow?.trigger.type === 'ATTACK_DECLARED' && state.reactionWindow.trigger.actorId !== effect.playerId &&
         (!state.battleContext || state.battleContext.targetType === 'LIFE'));
     if (!lifeAttacked) return null;

@@ -2841,7 +2841,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       showNotification(resolved.reason ?? 'การเลือกการ์ดไม่สำเร็จ');
       return;
     }
-    const nextState = appendLogs(resolved.state, [`${gameState.players[actorId]?.name ?? actorId} เลือกการ์ดเสร็จสิ้น`], 'DECK_CHOICE', actorId);
+    const wasJutiDeckSummon = Boolean(gameState.pendingDeckChoice?.summonWithJuti);
+    const beforeAvatarIds = new Set((gameState.players[actorId]?.avatarZone ?? []).map(c => c.instanceId));
+    let nextState = recomputeContinuousAuras(resolved.state);
+    nextState = appendLogs(nextState, [`${gameState.players[actorId]?.name ?? actorId} เลือกการ์ดเสร็จสิ้น`], 'DECK_CHOICE', actorId);
+    const newlySummoned = (nextState.players[actorId]?.avatarZone ?? []).filter(c => !beforeAvatarIds.has(c.instanceId));
+    for (const summoned of newlySummoned) {
+      const parsed = parseCardAbility(summoned.card);
+      if ((wasJutiDeckSummon && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card)) {
+        const jutiRes = executeCardAbility(nextState, actorId, summoned, 'SUMMON_JUTI');
+        nextState = appendLogs(recomputeContinuousAuras(jutiRes.state), jutiRes.logs, 'ABILITY', actorId);
+      }
+    }
     setGameState(nextState);
     setSubmittedChoiceRevision(null);
     if (resolved.winnerId) setWinnerName(nextState.players[resolved.winnerId]?.name ?? resolved.winnerId);
@@ -2900,7 +2911,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       showNotification(('reason' in resolved ? resolved.reason : undefined) ?? 'การเลือกปฏิบัติไม่สำเร็จ');
       return;
     }
-    const nextState = appendLogs(resolved.state, [`${gameState.players[actorId]?.name ?? actorId} เลือกปฏิบัติเสร็จสิ้น`], 'ABILITY', actorId);
+    const wasCc02011Juti = gameState.pendingModalChoice?.kind === 'CC02_011';
+    const beforeAvatarIds = new Set((gameState.players[actorId]?.avatarZone ?? []).map(c => c.instanceId));
+    let nextState = recomputeContinuousAuras(resolved.state);
+    nextState = appendLogs(nextState, [`${gameState.players[actorId]?.name ?? actorId} เลือกปฏิบัติเสร็จสิ้น`], 'ABILITY', actorId);
+    const newlySummoned = (nextState.players[actorId]?.avatarZone ?? []).filter(c => !beforeAvatarIds.has(c.instanceId));
+    for (const summoned of newlySummoned) {
+      const parsed = parseCardAbility(summoned.card);
+      if ((wasCc02011Juti && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card)) {
+        const jutiRes = executeCardAbility(nextState, actorId, summoned, 'SUMMON_JUTI');
+        nextState = appendLogs(recomputeContinuousAuras(jutiRes.state), jutiRes.logs, 'ABILITY', actorId);
+        if (nextState.pendingDeckChoice || nextState.pendingHellChoice || nextState.pendingModalChoice) break;
+      }
+    }
     setGameState(nextState);
     setSubmittedChoiceRevision(null);
   };
