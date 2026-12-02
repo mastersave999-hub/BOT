@@ -154,6 +154,12 @@ import {
   setSoundPreferences,
 } from '../../engine/audio';
 import { CombatVfxLayer, FRIEND_EMOTE_PRESETS, type CombatVfxEvent, type FriendEmoteBubble } from './CombatVfxLayer';
+import {
+  PhaseTransitionOverlay,
+  PHASE_OVERLAY_DURATION_MS,
+  buildPhaseTransitionKey,
+  type PhaseTransitionEvent
+} from './PhaseTransitionOverlay';
 import { AttackVFX, strikeFromBattleEndedEvent, type AttackStrikeEvent } from './AttackVFX';
 import { RulebookModal } from './RulebookModal';
 import { useDialogA11y } from '../ui/useDialogA11y';
@@ -699,6 +705,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const prevEventLogCountRef = useRef<number>(initialState.eventLog.length);
   const prevGameEventSeqRef = useRef<number>(initialState.gameEvents?.at(-1)?.sequence ?? -1);
   const prevTurnKeyRef = useRef<string>(`${initialState.turnNumber}-${initialState.currentTurnPlayerIndex}`);
+  const prevPhaseKeyRef = useRef<string>(buildPhaseTransitionKey(initialState));
+  const [phaseTransition, setPhaseTransition] = useState<PhaseTransitionEvent | null>(null);
+  const phaseTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevReactionWindowIdRef = useRef<string | null>(initialState.reactionWindow?.id ?? null);
   const prevWinnerRef = useRef<string | null>(null);
   const [showEventLog, setShowEventLog] = useState<boolean>(false);
@@ -1521,6 +1530,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     prevEventLogCountRef.current = recomputed.eventLog.length;
     prevGameEventSeqRef.current = recomputed.gameEvents?.at(-1)?.sequence ?? -1;
     prevTurnKeyRef.current = `${recomputed.turnNumber}-${recomputed.currentTurnPlayerIndex}`;
+    prevPhaseKeyRef.current = buildPhaseTransitionKey(recomputed);
+    if (phaseTransitionTimerRef.current) {
+      clearTimeout(phaseTransitionTimerRef.current);
+      phaseTransitionTimerRef.current = null;
+    }
+    setPhaseTransition(null);
     prevReactionWindowIdRef.current = recomputed.reactionWindow?.id ?? null;
     prevWinnerRef.current = null;
     setAttackStrikes([]);
@@ -1756,6 +1771,55 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       prevWinnerRef.current = null;
     }
   }, [gameState, meId, me?.name, winnerName]);
+
+  // Cinematic Phase Transition Overlay (pure visual presentation, zero GameState mutation).
+  // Fires strictly when (matchId, turnNumber, activePlayerIndex, currentPhase) changes —
+  // works identically for Local, AI, and Multiplayer Host/Guest clients.
+  useEffect(() => {
+    const nextKey = buildPhaseTransitionKey(gameState);
+    if (nextKey === prevPhaseKeyRef.current) return;
+    prevPhaseKeyRef.current = nextKey;
+
+    if (winnerName || showOpeningRoll) return;
+    const activePlayerId = gameState.playerOrder[gameState.currentTurnPlayerIndex];
+    const activePlayer = activePlayerId ? gameState.players[activePlayerId] : undefined;
+    if (!activePlayer) return;
+
+    if (phaseTransitionTimerRef.current) {
+      clearTimeout(phaseTransitionTimerRef.current);
+    }
+    setPhaseTransition({
+      key: nextKey,
+      phase: gameState.currentPhase,
+      playerId: activePlayer.id,
+      playerName: activePlayer.name,
+      isMyTurn: activePlayer.id === meId,
+      turnNumber: gameState.turnNumber,
+      roundNumber: gameState.roundNumber
+    });
+    phaseTransitionTimerRef.current = setTimeout(() => {
+      phaseTransitionTimerRef.current = null;
+      setPhaseTransition(current => (current?.key === nextKey ? null : current));
+    }, PHASE_OVERLAY_DURATION_MS);
+  }, [
+    gameState.id,
+    gameState.turnNumber,
+    gameState.currentTurnPlayerIndex,
+    gameState.currentPhase,
+    gameState.roundNumber,
+    gameState.playerOrder,
+    gameState.players,
+    meId,
+    winnerName,
+    showOpeningRoll
+  ]);
+
+  useEffect(() => () => {
+    if (phaseTransitionTimerRef.current) {
+      clearTimeout(phaseTransitionTimerRef.current);
+      phaseTransitionTimerRef.current = null;
+    }
+  }, []);
 
   const leaveMatch = () => {
     link?.close();
@@ -6583,9 +6647,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           <CardBack className="h-full w-full rounded shadow-lg shadow-black/50" />
         </div>
       )}
-      {/* Non-blocking Combat VFX, Framer Motion Attack Strike VFX & Friend Emote Layer */}
+      {/* Non-blocking Combat VFX, Framer Motion Attack Strike VFX, Cinematic Phase Overlay & Friend Emote Layer */}
       <AttackVFX strikes={attackStrikes} />
       <CombatVfxLayer vfxQueue={vfxQueue} emoteBubbles={emoteBubbles} />
+      <PhaseTransitionOverlay transition={phaseTransition} />
 
       {/* Full In-App Rulebook v3.2 Modal */}
       <RulebookModal
