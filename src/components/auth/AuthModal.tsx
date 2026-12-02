@@ -28,8 +28,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
   if (!isOpen) return null
 
   const clearAttempt = () => {
-    void signIn.reset()
-    void signUp.reset()
+    void signIn?.reset()
+    void signUp?.reset()
     setVerificationFlow(null)
     setVerificationCode('')
     setMessage(null)
@@ -48,6 +48,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
 
   const handlePasswordSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (!signIn || !signUp) {
+      setMessage('ระบบบัญชีกำลังเชื่อมต่อ กรุณารอสักครู่หรือรีเฟรชหน้าเว็บ')
+      return
+    }
     setMessage(null)
     setIsSubmitting(true)
 

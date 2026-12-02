@@ -517,12 +517,12 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
       <span aria-hidden="true" className="bot-corner bot-corner-br" />
 
       {/* Slim top bar: account + utilities only */}
-      <header className="safe-top relative z-10 flex w-full items-center justify-between gap-2 px-3 pb-2 sm:px-6">
+      <header className="safe-top relative z-10 flex w-full flex-wrap items-center justify-between gap-2 px-3 pb-2 sm:px-6">
         <span className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-amber-400 sm:text-xs">
           <Flame className="h-3.5 w-3.5 fill-red-500 text-red-500" aria-hidden="true" />
           RULE BOOK VER. 3.2
         </span>
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
           <button
             type="button"
             onClick={() => setCurrentView('FRIENDS')}
