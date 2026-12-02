@@ -53,6 +53,7 @@ import {
   parseCardAbility,
   detectAvatarTriggerHints,
   avatarHasKeyword,
+  hasOnSummonAutoAbility,
   recomputeContinuousAuras,
   executeCardAbility
 } from '../../engine/abilityEngine';
@@ -895,6 +896,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (player.constructZone.some(c => c.instanceId === cardInstanceId)) return 'constructZone';
     if (player.magicZone.some(c => c.instanceId === cardInstanceId)) return 'magicZone';
     if (player.hand.some(c => c.instanceId === cardInstanceId)) return 'hand';
+    if (player.hell.some(c => c.instanceId === cardInstanceId)) return 'hell';
+    if (player.darkDimension.some(c => c.instanceId === cardInstanceId)) return 'darkDimension';
     return null;
   };
 
@@ -1962,16 +1965,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     const newlySummoned = (nextState.players[actorId]?.avatarZone ?? []).find(c => !beforeAvatarIds.has(c.instanceId));
     if (newlySummoned && actorId === meId) {
       const parsed = parseCardAbility(newlySummoned.card);
-      if (parsed.hasJuti) {
+      if (parsed.hasJuti || hasOnSummonAutoAbility(newlySummoned.card)) {
         if (parsed.needsTargetAvatar) {
           setGameState(nextState);
           setPendingAbility({
             sourceCard: newlySummoned,
             triggerType: 'SUMMON_JUTI',
             targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
-            prompt: `ความสามารถ จุติ ของ "${newlySummoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+            prompt: `ความสามารถเมื่ออัญเชิญของ "${newlySummoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
           });
-          showNotification(`เลือก Avatar เป้าหมายสำหรับ จุติ ของ "${newlySummoned.card.name}"`);
+          showNotification(`เลือก Avatar เป้าหมายสำหรับความสามารถของ "${newlySummoned.card.name}"`);
           return { ok: true, state: nextState, handledPrompt: true };
         }
         const jutiRes = executeCardAbility(nextState, actorId, newlySummoned, 'SUMMON_JUTI');
@@ -2296,14 +2299,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         });
         return;
       }
-      if (action.paidCost && parsed.hasJuti) {
+      if ((action.paidCost && parsed.hasJuti) || hasOnSummonAutoAbility(action.sourceCard.card)) {
         if (parsed.needsTargetAvatar && action.actorId === meId) {
           setGameState(nextState);
           setPendingAbility({
             sourceCard: action.sourceCard,
             triggerType: 'SUMMON_JUTI',
             targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
-            prompt: `ความสามารถ จุติ ของ "${action.sourceCard.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+            prompt: `ความสามารถเมื่ออัญเชิญของ "${action.sourceCard.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
           });
           return;
         }
@@ -3212,6 +3215,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       shouldAttemptAiResolution(summoned.card) &&
       ((paidCost && parsed.hasJuti) || summonHints.hasOnSummon || parsed.hasContinuous);
 
+    const hasSummonTrigger = (paidCost && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card);
     const summonWindow = openReactionWindow(
       nextState,
       {
@@ -3221,7 +3225,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         targetCardName: summoned.card.name,
         sourceCardName: summoned.card.name
       },
-      (paidCost && parsed.hasJuti) || hasAiSummonTrigger
+      hasSummonTrigger || hasAiSummonTrigger
         ? { type: 'SUMMON_JUTI', actorId: meId, sourceCard: summoned, paidCost }
         : undefined
     );
@@ -3241,17 +3245,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
 
-    // Trigger จุติ if paid Cost and card has จุติ
-    if (paidCost && parsed.hasJuti) {
+    // Trigger จุติ (when Cost paid) or automatic on-summon abilities (e.g. เมื่อการ์ดใบนี้ถูกอัญเชิญ)
+    if (hasSummonTrigger) {
       if (parsed.needsTargetAvatar) {
         setGameState(nextState);
         setPendingAbility({
           sourceCard: summoned,
           triggerType: 'SUMMON_JUTI',
           targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
-          prompt: `ความสามารถ จุติ ของ "${summoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+          prompt: `ความสามารถเมื่ออัญเชิญของ "${summoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
         });
-        showNotification(`เลือก Avatar เป้าหมายสำหรับ จุติ ของ "${summoned.card.name}"`);
+        showNotification(`เลือก Avatar เป้าหมายสำหรับความสามารถของ "${summoned.card.name}"`);
         return;
       } else {
         const res = executeCardAbility(nextState, meId, summoned, 'SUMMON_JUTI');
@@ -5964,33 +5968,56 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-[10px] text-slate-500">โซนสาธารณะสำหรับการ์ดที่ถูกนำออกจากเกม (Banish) ตาม Rule Book 3.2 — เรียงจากใบล่าสุด (บนสุด) → เก่าสุด (ล่างสุด)</p>
+            <p className="text-[10px] text-slate-500">โซนสาธารณะสำหรับการ์ดที่ถูกนำออกจากเกม (Banish) ตาม Rule Book 3.2 — แตะการ์ดเพื่อดูรายละเอียด หรือกดสั่งใช้จากมิติมืดเมื่อเงื่อนไขครบ</p>
             <div className="grid grid-cols-3 gap-2">
-              {pileTopToBottom(voidPlayer.darkDimension).map((c, idx) => (
-                <button
+              {pileTopToBottom(voidPlayer.darkDimension).map((c, idx) => {
+                const darkAbilities = voidPlayerId === meId
+                  ? deriveLegalActivatedAbilities(gameState, meId, c, 'darkDimension').filter(ab => ab.canActivate)
+                  : [];
+                return (
+                <div
                   key={`${c.instanceId}-${idx}`}
-                  type="button"
-                  onClick={() => setInspectedCard(c)}
-                  aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
-                  className="relative overflow-hidden rounded-lg border-2 border-slate-800 text-left transition hover:border-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  className="flex flex-col overflow-hidden rounded-lg border-2 border-slate-800 bg-slate-950/60 transition hover:border-amber-500"
                 >
-                  <img
-                    src={c.card.imageUrl}
-                    alt={c.card.name}
-                    crossOrigin="anonymous"
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                    className="h-24 w-full object-cover"
-                    onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
-                  />
-                  <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
-                    {c.card.name}
-                  </span>
-                  {idx === 0 && (
-                    <span className="absolute left-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">ใบล่าสุด</span>
-                  )}
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => setInspectedCard(c)}
+                    aria-label={`ดูรายละเอียดการ์ด ${c.card.name}`}
+                    className="relative w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  >
+                    <img
+                      src={c.card.imageUrl}
+                      alt={c.card.name}
+                      crossOrigin="anonymous"
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="h-24 w-full object-cover"
+                      onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                    />
+                    <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                      {c.card.name}
+                    </span>
+                    {idx === 0 && (
+                      <span className="absolute left-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">ใบล่าสุด</span>
+                    )}
+                  </button>
+                  {darkAbilities.map(ab => (
+                    <button
+                      key={`${c.instanceId}-dark-ab-${ab.abilityIndex}`}
+                      type="button"
+                      onClick={() => {
+                        setShowVoidModalPlayerId(null);
+                        startActivateEngineAbility(c, ab);
+                      }}
+                      className="w-full flex items-center justify-center gap-1 border-t border-fuchsia-400/40 bg-fuchsia-500/90 px-1.5 py-1 text-[9px] font-black text-slate-950 hover:bg-fuchsia-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      <span>สั่งใช้จากมิติมืด</span>
+                    </button>
+                  ))}
+                </div>
+                );
+              })}
               {voidPlayer.darkDimension.length === 0 && (
                 <div className="col-span-3 text-center py-6 text-slate-500 text-xs">ยังไม่มีการ์ดถูกเนรเทศไปมิติมืด</div>
               )}

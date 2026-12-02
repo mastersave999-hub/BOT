@@ -433,6 +433,11 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
   }
 }
 
+/** True for Avatar automatic on-summon abilities that do not require จุติ (e.g. "เมื่อการ์ดใบนี้ถูกอัญเชิญ"). */
+export function hasOnSummonAutoAbility(card: Card): boolean {
+  return card.type === 'Avatar' && /เมื่อ(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*ถูกอัญเชิญ/.test(card.mainEffect ?? '');
+}
+
 /**
  * Executes a card's triggered ability (e.g. จุติ, Magic Normal/React, คำสั่งเสีย, Life flip)
  * against the game state and an optional target Avatar instanceId.
@@ -456,7 +461,7 @@ export function executeCardAbility(
   // summon), which could apply effects before their legal timing.
   const triggerIsValid = (() => {
     switch (triggerType) {
-      case 'SUMMON_JUTI': return sourceCard.card.type === 'Avatar' && (parsed.hasJuti || /เมื่อ(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*ถูกอัญเชิญ/.test(sourceCard.card.mainEffect ?? ''));
+      case 'SUMMON_JUTI': return sourceCard.card.type === 'Avatar' && (parsed.hasJuti || hasOnSummonAutoAbility(sourceCard.card));
       case 'MAGIC_CAST': return sourceCard.card.type === 'Magic' &&
         (sourceCard.card.subtype === 'Normal' || sourceCard.card.subtype === 'React');
       case 'LAND_MAGIC': return sourceCard.card.type === 'Magic' && sourceCard.card.subtype === 'Land';

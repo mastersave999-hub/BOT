@@ -18,6 +18,7 @@ import {
   avatarHasKeyword,
   executeCardAbility,
   expireModifiersAt,
+  hasOnSummonAutoAbility,
   parseCardAbility,
   recomputeContinuousAuras,
   transferLayerFourModifiers
@@ -1362,6 +1363,7 @@ export function applyHandAction(
       ...costHookResult.logs
     ];
     const parsed = parseCardAbility(handCard.card);
+    const hasSummonTrigger = (paidCost && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card);
     const summonWindow = openReactionWindow(
       nextState,
       {
@@ -1371,14 +1373,14 @@ export function applyHandAction(
         targetCardName: summoned.card.name,
         sourceCardName: summoned.card.name
       },
-      paidCost && parsed.hasJuti
-        ? { type: 'SUMMON_JUTI', actorId: aiPlayerId, sourceCard: summoned, paidCost: true }
+      hasSummonTrigger
+        ? { type: 'SUMMON_JUTI', actorId: aiPlayerId, sourceCard: summoned, paidCost }
         : undefined
     );
     if (summonWindow !== nextState) {
       return { state: summonWindow, logs };
     }
-    if (paidCost && parsed.hasJuti && !nextState.pendingDeckChoice) {
+    if (hasSummonTrigger && !nextState.pendingDeckChoice) {
       const targetId = parsed.needsTargetAvatar ? chooseAbilityTarget(nextState, aiPlayerId, parsed) : undefined;
       const result = executeCardAbility(nextState, aiPlayerId, summoned, 'SUMMON_JUTI', targetId);
       nextState = appendEventLog(result.state, result.logs, 'ABILITY', aiPlayerId);
