@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { auth } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { FriendSummary, RoomInvite } from '../../../../engine/authTypes'
 import { getMongoDb } from '../../../../lib/mongodb'
+import { getAuthenticatedUserId } from '../../../../lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
 
@@ -46,10 +46,7 @@ const INVITE_TTL_MS = 10 * 60 * 1000
 
 export async function GET() {
   try {
-    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
-      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
-    }
-    const { userId } = await auth()
+    const userId = await getAuthenticatedUserId()
     if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
 
     const db = await getMongoDb()
@@ -76,10 +73,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
-      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
-    }
-    const { userId } = await auth()
+    const userId = await getAuthenticatedUserId()
     if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
 
     const body: unknown = await request.json().catch(() => null)
@@ -122,10 +116,7 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
-      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
-    }
-    const { userId } = await auth()
+    const userId = await getAuthenticatedUserId()
     if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
 
     const body: unknown = await request.json().catch(() => null)

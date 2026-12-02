@@ -63,18 +63,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
     onClose()
   }
 
+  const fallbackServerLogin = async (identifier: string, pwd: string) => {
+    const response = await withTimeout(
+      fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ identifier: identifier.trim(), password: pwd }),
+      }),
+      15000,
+      'การเชื่อมต่อเซิร์ฟเวอร์ใช้เวลานานเกินไป กรุณาลองใหม่อีกครั้ง',
+    )
+    const payload = await response.json().catch(() => null) as { message?: string } | null
+    if (!response.ok) {
+      throw new Error(payload?.message ?? 'เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบข้อมูลแล้วลองอีกครั้ง')
+    }
+    completeAuthentication()
+  }
+
   const handlePasswordSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!clerk.loaded || !signIn || !signUp) {
-      setMessage('ไม่สามารถเชื่อมต่อระบบบัญชีได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตหรือรีเฟรชหน้าเว็บแล้วลองใหม่')
-      return
-    }
     setMessage(null)
     setIsSubmitting(true)
     const timeoutMsg = 'การเชื่อมต่อระบบบัญชีใช้เวลานานเกินไป กรุณาลองใหม่อีกครั้ง'
 
     try {
       if (isRegisterMode) {
+        if (!clerk.loaded || !signUp) {
+          setMessage('ไม่สามารถเชื่อมต่อระบบสมัครสมาชิกได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่')
+          return
+        }
         const result = await withTimeout(
           signUp.password({
             emailAddress: email.trim(),
@@ -99,31 +117,45 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
         return
       }
 
-      const result = await withTimeout(
-        signIn.password({ identifier: loginIdentifier.trim(), password }),
-        15000,
-        timeoutMsg,
-      )
-      if (result.error) throw result.error
-
-      if (signIn.status === 'complete') {
-        const finalized = await withTimeout(signIn.finalize(), 15000, timeoutMsg)
-        if (finalized.error) throw finalized.error
-        completeAuthentication()
+      if (!clerk.loaded || !signIn) {
+        await fallbackServerLogin(loginIdentifier, password)
         return
       }
 
-      if (signIn.status === 'needs_second_factor' || signIn.status === 'needs_client_trust') {
-        const emailFactor = signIn.supportedSecondFactors.find((factor) => factor.strategy === 'email_code')
-        if (!emailFactor) {
-          setMessage('บัญชีนี้ต้องยืนยันตัวตนเพิ่มเติมด้วยวิธีที่ยังไม่รองรับ')
+      try {
+        const result = await withTimeout(
+          signIn.password({ identifier: loginIdentifier.trim(), password }),
+          15000,
+          timeoutMsg,
+        )
+        if (result.error) throw result.error
+
+        if (signIn.status === 'complete') {
+          const finalized = await withTimeout(signIn.finalize(), 15000, timeoutMsg)
+          if (finalized.error) throw finalized.error
+          completeAuthentication()
           return
         }
 
-        const verification = await withTimeout(signIn.mfa.sendEmailCode(), 15000, timeoutMsg)
-        if (verification.error) throw verification.error
-        setVerificationFlow('sign-in')
-        return
+        if (signIn.status === 'needs_second_factor' || signIn.status === 'needs_client_trust') {
+          const emailFactor = signIn.supportedSecondFactors.find((factor) => factor.strategy === 'email_code')
+          if (!emailFactor) {
+            await fallbackServerLogin(loginIdentifier, password)
+            return
+          }
+
+          const verification = await withTimeout(signIn.mfa.sendEmailCode(), 15000, timeoutMsg)
+          if (verification.error) throw verification.error
+          setVerificationFlow('sign-in')
+          return
+        }
+      } catch (clerkError) {
+        const msg = clerkError instanceof Error ? clerkError.message : ''
+        if (msg === timeoutMsg || clerkError instanceof TypeError) {
+          await fallbackServerLogin(loginIdentifier, password)
+          return
+        }
+        throw clerkError
       }
 
       setMessage('เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบชื่อผู้ใช้หรืออีเมล และรหัสผ่าน')

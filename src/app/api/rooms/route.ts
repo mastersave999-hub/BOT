@@ -1,7 +1,7 @@
-import { auth, currentUser } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getMongoDb } from '../../../lib/mongodb'
+import { getAuthenticatedUser, getAuthenticatedUserId } from '../../../lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,18 +36,15 @@ const ROOM_TTL_MS = 2 * 60 * 60 * 1000
 
 export async function POST(request: Request) {
   try {
-    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
-      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
-    }
-    const { userId } = await auth()
-    if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
+    const authed = await getAuthenticatedUser()
+    if (!authed) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
+    const { userId, identity } = authed
 
     const body: unknown = await request.json().catch(() => null)
     const parsed = registerRoomSchema.safeParse(body)
     if (!parsed.success) return jsonResponse({ message: 'รหัสห้องไม่ถูกต้อง' }, 400)
 
-    const identity = await currentUser()
-    const hostName = identity?.username || identity?.firstName || 'โฮสต์'
+    const hostName = identity.username || identity.firstName || 'โฮสต์'
     const rooms = (await getMongoDb()).collection<ActiveRoomDocument>('active_rooms')
     const now = Date.now()
     await rooms.updateOne(
@@ -67,10 +64,7 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
-      return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
-    }
-    const { userId } = await auth()
+    const userId = await getAuthenticatedUserId()
     if (!userId) return jsonResponse({ message: 'กรุณาเข้าสู่ระบบก่อน' }, 401)
 
     const body: unknown = await request.json().catch(() => null)

@@ -10,13 +10,13 @@ interface ProfileMenuProps {
 }
 
 export function ProfileMenu({ user, onLogout }: ProfileMenuProps) {
-  const { openUserProfile } = useClerk()
+  const clerk = useClerk()
 
   return (
     <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1">
       <button
         type="button"
-        onClick={() => openUserProfile()}
+        onClick={() => { if (clerk.loaded) clerk.openUserProfile() }}
         aria-label={`แก้ไขโปรไฟล์ ${user.username}`}
         className="flex items-center gap-1.5 text-xs font-semibold text-amber-400"
       >

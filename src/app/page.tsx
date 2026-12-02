@@ -143,6 +143,15 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
   const [resumableMatch, setResumableMatch] = useState<StoredLocalMatch | null>(null);
 
   const { isLoaded: isClerkLoaded, isSignedIn } = clerk;
+  const [clerkLoadTimedOut, setClerkLoadTimedOut] = useState(false);
+  useEffect(() => {
+    if (!clerkEnabled || isClerkLoaded) {
+      setClerkLoadTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setClerkLoadTimedOut(true), 2500);
+    return () => window.clearTimeout(timer);
+  }, [clerkEnabled, isClerkLoaded]);
   const {
     data: user = null,
     error: userError,
@@ -150,18 +159,9 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
     isValidating: isUserValidating,
     mutate: mutateUser,
   } = useSWR<UserAccount | null>(
-    isClerkLoaded && isSignedIn ? 'current-user' : null,
+    clerkEnabled && (isClerkLoaded || clerkLoadTimedOut) ? 'current-user' : null,
     getCurrentUser,
   );
-  const [clerkLoadTimedOut, setClerkLoadTimedOut] = useState(false);
-  useEffect(() => {
-    if (!clerkEnabled || isClerkLoaded) {
-      setClerkLoadTimedOut(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setClerkLoadTimedOut(true), 4000);
-    return () => window.clearTimeout(timer);
-  }, [clerkEnabled, isClerkLoaded]);
   const { data: friendsSnapshot } = useSWR<FriendsSnapshot, Error>(
     user && currentView !== 'GAME' ? FRIENDS_KEY : null,
     fetchFriends,
@@ -235,7 +235,13 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
   }, []);
 
   const handleLogout = async () => {
-    await clerk.signOut();
+    await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch(() => {});
+    if (isClerkLoaded) {
+      await Promise.race([
+        clerk.signOut().catch(() => {}),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+      ]);
+    }
     loadedDeckUserId.current = null;
     await mutateUser(null, { revalidate: false });
   };

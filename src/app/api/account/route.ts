@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { auth, currentUser } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { CardSchema } from '../../../engine/types'
 import type { SavedDeck, UserAccount } from '../../../engine/authTypes'
 import { getMongoDb } from '../../../lib/mongodb'
+import { getAuthenticatedUser } from '../../../lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,14 +36,9 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 async function getPlayerContext() {
-  if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
-    return null
-  }
-  const { userId } = await auth()
-  if (!userId) return null
-
-  const identity = await currentUser()
-  if (!identity) return null
+  const authed = await getAuthenticatedUser()
+  if (!authed) return null
+  const { userId, identity } = authed
 
   const email = identity.primaryEmailAddress?.emailAddress ?? ''
   const nameFromIdentity = identity.username ||
