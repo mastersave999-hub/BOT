@@ -26,9 +26,18 @@ export const dynamic = 'force-dynamic'
  * exact same prompt/schema (and therefore the same cache keys).
  */
 
-export const RESOLVE_CARD_TIMEOUT_MS = 5000
+export const RESOLVE_CARD_TIMEOUT_MS = 9000
 
 const MAX_PAYLOAD_CHARS = 4_000
+
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'] as const
+
+const MODEL_RETRYABLE_REASONS = new Set([
+  'GEMINI_HTTP_404',
+  'GEMINI_HTTP_400',
+  'GEMINI_HTTP_503',
+  'GEMINI_HTTP_500'
+])
 
 const bodySchema = z.strictObject({
   printId: z.string().min(1).max(40)
@@ -67,26 +76,46 @@ export async function POST(request: Request) {
 
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) return fallbackResponse('MISSING_API_KEY')
-  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
+  const primaryModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim()
+  const candidateModels = [...new Set([primaryModel, ...FALLBACK_MODELS])]
 
   const card = catalog.find(item => item.printId === printId)
   if (!card) return fallbackResponse('CARD_NOT_FOUND', 404)
   const effectText = cardEffectText(card.mainEffect)
   if (!effectText) return fallbackResponse('NO_EFFECT_TEXT')
 
-  const compileInput = {
+  let result = await compileCardEffect({
     apiKey,
-    model,
+    model: candidateModels[0],
     timeoutMs: RESOLVE_CARD_TIMEOUT_MS,
     printId,
     cardType: card.type,
     subtype: card.subtype ?? null,
     mainEffect: effectText
-  }
-  // One fast retry for transient network errors only (never for 429/HTTP/timeout).
-  let result = await compileCardEffect(compileInput)
+  })
+  // One fast retry for transient network errors only (never for 429/timeout).
   if (!result.ok && result.reason === 'NETWORK_ERROR') {
-    result = await compileCardEffect(compileInput)
+    result = await compileCardEffect({
+      apiKey,
+      model: candidateModels[0],
+      timeoutMs: RESOLVE_CARD_TIMEOUT_MS,
+      printId,
+      cardType: card.type,
+      subtype: card.subtype ?? null,
+      mainEffect: effectText
+    })
+  }
+  // If the configured model is retired/unavailable (404/400/503/500), try the next healthy model.
+  for (let i = 1; i < candidateModels.length && !result.ok && result.reason && MODEL_RETRYABLE_REASONS.has(result.reason); i += 1) {
+    result = await compileCardEffect({
+      apiKey,
+      model: candidateModels[i],
+      timeoutMs: RESOLVE_CARD_TIMEOUT_MS,
+      printId,
+      cardType: card.type,
+      subtype: card.subtype ?? null,
+      mainEffect: effectText
+    })
   }
   if (!result.ok || !result.compiled) return fallbackResponse(result.reason ?? 'UNKNOWN_ERROR', 200, result.detail)
 

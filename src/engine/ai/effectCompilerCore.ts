@@ -783,8 +783,8 @@ export async function compileCardEffect(input: CompileCardEffectInput): Promise<
     timeoutMs: input.timeoutMs
   });
 
-  // Resilience: if Gemini rejects the OpenAPI responseSchema with HTTP 400
-  // (e.g. schema complexity cap on a specific model), retry once in pure JSON mode.
+  // Resilience: if Gemini rejects the OpenAPI responseSchema (or thinkingConfig)
+  // with HTTP 400, retry once in minimal pure-JSON mode without responseSchema or thinkingLevel.
   if (!result.ok && result.reason === 'GEMINI_HTTP_400') {
     result = await requestGeminiText({
       apiKey: input.apiKey,
@@ -793,7 +793,6 @@ export async function compileCardEffect(input: CompileCardEffectInput): Promise<
       userPrompt,
       temperature: 0.1,
       maxOutputTokens: 2048,
-      thinkingLevel: 'low',
       timeoutMs: input.timeoutMs
     });
   }

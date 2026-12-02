@@ -49,8 +49,8 @@ import type { ExecutionMode } from './executionMode';
  * entry, so a future promotion to AUTO can reuse it without a re-compile.
  */
 
-/** Client-side bound on `/api/ai/resolve-card` (leaves headroom for server 5s call + 1 fast repair retry). */
-export const RUNTIME_RESOLVE_TIMEOUT_MS = 12000;
+/** Client-side bound on `/api/ai/resolve-card` (leaves headroom for server 9s call + fallback/repair). */
+export const RUNTIME_RESOLVE_TIMEOUT_MS = 20000;
 
 /**
  * Model id baked into runtime cache keys. It MUST match the route's default
