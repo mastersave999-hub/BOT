@@ -116,6 +116,9 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
     pendingModalChoice: state.pendingModalChoice && state.pendingModalChoice.authorizedViewerId !== viewerId
       ? { ...state.pendingModalChoice, hellTargetId: undefined, deckTargetId: undefined }
       : state.pendingModalChoice,
+    pendingTopDeckGuess: state.pendingTopDeckGuess && state.pendingTopDeckGuess.casterPlayerId !== viewerId
+      ? { ...state.pendingTopDeckGuess, onMatchEffects: [], onMissEffects: [] }
+      : state.pendingTopDeckGuess,
     pendingChoiceContinuation: state.pendingChoiceContinuation && state.pendingChoiceContinuation.actorId !== viewerId
       ? undefined
       : state.pendingChoiceContinuation,
@@ -365,6 +368,8 @@ function isLegalMulliganSync(previous: GameState, incoming: GameState, senderPla
 }
 
 export function isLegalGameStateSync(previous: GameState, incoming: GameState, senderPlayerId: string): boolean {
+  if (previous.winnerId) return false;
+  if (incoming.winnerId !== undefined && !incoming.players[incoming.winnerId]) return false;
   if (!isGameStateValidForSync(incoming) || incoming.id !== previous.id || incoming.mode !== previous.mode || incoming.ruleMode !== previous.ruleMode ||
     !isEliminationSafePlayerOrder(previous, incoming) ||
     Object.keys(incoming.players).sort().join('|') !== Object.keys(previous.players).sort().join('|') ||
@@ -389,7 +394,7 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     return false;
   }
   const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];
-  if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingModalChoice || previous.pendingDeckSearchVerification || previous.pendingExitPrevention || previous.pendingDestructionReplacement) return false;
+  if (!activePlayerId || senderPlayerId !== activePlayerId || previous.pendingEndPhaseDiscardPlayerId || previous.pendingDeckChoice || previous.pendingHellChoice || previous.pendingModalChoice || previous.pendingTopDeckGuess || previous.pendingDeckSearchVerification || previous.pendingExitPrevention || previous.pendingDestructionReplacement) return false;
   const outgoingPlayer = previous.players[activePlayerId];
   const incomingOutgoingPlayer = incoming.players[activePlayerId];
   const completedDrawPhase = previous.currentPhase === 'DRAW' && incoming.currentPhase === 'MAIN' &&
@@ -435,9 +440,11 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
   const deckChoicePending = incoming.pendingDeckChoice;
   const hellChoicePending = incoming.pendingHellChoice;
   const modalChoicePending = incoming.pendingModalChoice;
+  const topGuessPending = incoming.pendingTopDeckGuess;
   if (deckChoicePending && (deckChoicePending.actorId !== senderPlayerId || deckChoicePending.authorizedViewerId !== senderPlayerId)) return false;
   if (hellChoicePending && (hellChoicePending.actorId !== senderPlayerId || hellChoicePending.authorizedViewerId !== senderPlayerId)) return false;
   if (modalChoicePending && (modalChoicePending.actorId !== senderPlayerId || modalChoicePending.authorizedViewerId !== senderPlayerId || modalChoicePending.playerId !== senderPlayerId || !modalChoicePending.options.some(opt => opt.legal))) return false;
+  if (topGuessPending && (topGuessPending.actorId !== senderPlayerId || topGuessPending.casterPlayerId !== senderPlayerId || !Number.isSafeInteger(topGuessPending.expectedRevision) || !Array.isArray(topGuessPending.allowedGuesses) || topGuessPending.allowedGuesses.length === 0)) return false;
   const needsPlayedSource = (deckChoicePending && deckChoicePending.deckOwnerId !== senderPlayerId) ||
     (hellChoicePending && hellChoicePending.playerId !== senderPlayerId);
   if (needsPlayedSource) {
@@ -544,6 +551,13 @@ export interface ModalChoiceCommand {
   commandId: string;
   expectedRevision: number;
   selectedOptionIndex: number;
+}
+
+export interface TopDeckGuessCommand {
+  playerId: string;
+  commandId: string;
+  expectedRevision: number;
+  declaredGuess: import('./types').TopDeckGuessType;
 }
 
 export interface ManualOverrideCommand {
@@ -691,6 +705,21 @@ export function isModalChoiceCommandCurrent(
     pending.options.some(opt => opt.index === command.selectedOptionIndex && opt.legal);
 }
 
+/** Authenticates a zero-leak Top-Deck Guess command against the pending choice revision. */
+export function isTopDeckGuessCommandCurrent(
+  state: GameState,
+  command: TopDeckGuessCommand,
+  authenticatedPlayerId: string
+): boolean {
+  const pending = state.pendingTopDeckGuess;
+  return !!pending &&
+    !state.winnerId &&
+    validCommandMetadata(command, authenticatedPlayerId, state) &&
+    command.expectedRevision === pending.expectedRevision &&
+    command.playerId === pending.casterPlayerId &&
+    pending.allowedGuesses.includes(command.declaredGuess);
+}
+
 /** Authenticates a Hybrid manual override submit/approve/reject command. */
 export function isManualOverrideCommandCurrent(
   state: GameState,
@@ -705,7 +734,7 @@ export function isManualOverrideCommandCurrent(
     const payloadValid = (!!command.action && typeof command.action === 'object') ||
       (Array.isArray(command.actions) && command.actions.length >= 1 && command.actions.length <= 8 &&
         command.actions.every(step => !!step && typeof step === 'object'));
-    return !state.pendingManualOverride && !state.pendingDeckChoice && !state.pendingHellChoice && !state.pendingModalChoice &&
+    return !state.pendingManualOverride && !state.pendingDeckChoice && !state.pendingHellChoice && !state.pendingModalChoice && !state.pendingTopDeckGuess &&
       !state.pendingDeckSearchVerification && !state.pendingEndPhaseDiscardPlayerId && !state.pendingExitPrevention && !state.pendingDestructionReplacement &&
       !state.reactionWindow &&
       command.expectedRevision === state.stateRevision &&
@@ -737,6 +766,7 @@ export type NetMessage =
   | { type: 'DECK_CHOICE_COMMAND'; command: DeckChoiceCommand }
   | { type: 'HELL_CHOICE_COMMAND'; command: HellChoiceCommand }
   | { type: 'MODAL_CHOICE_COMMAND'; command: ModalChoiceCommand }
+  | { type: 'TOP_DECK_GUESS_COMMAND'; command: TopDeckGuessCommand }
   | { type: 'MANUAL_OVERRIDE_COMMAND'; command: ManualOverrideCommand }
   | { type: 'PING' }
   | { type: 'LEAVE' };
@@ -886,6 +916,14 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (typeof command.playerId !== 'string' || typeof command.commandId !== 'string' || command.commandId.length === 0 || command.commandId.length > 128 ||
         !Number.isSafeInteger(command.expectedRevision) || (command.expectedRevision as number) < 0 ||
         !Number.isSafeInteger(command.selectedOptionIndex) || (command.selectedOptionIndex as number) < 0) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'TOP_DECK_GUESS_COMMAND') {
+      if (!message.command || typeof message.command !== 'object' || Array.isArray(message.command)) return null;
+      const command = message.command as Record<string, unknown>;
+      if (typeof command.playerId !== 'string' || typeof command.commandId !== 'string' || command.commandId.length === 0 || command.commandId.length > 128 ||
+        !Number.isSafeInteger(command.expectedRevision) || (command.expectedRevision as number) < 0 ||
+        !['Avatar', 'Magic', 'Construct'].includes(command.declaredGuess as string)) return null;
       return decoded as NetMessage;
     }
     if (message.type === 'MANUAL_OVERRIDE_COMMAND') {

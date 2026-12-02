@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { Card } from '../../engine/types';
-import { validateDeck, DeckValidationResult } from '../../engine/deckValidator';
+import { validateDeck, getCardCopyLimit, DeckValidationResult } from '../../engine/deckValidator';
 import { ClassificationBadge, getCardClassification } from '../game/botTheme';
 import allCardsData from '../../../cards_clean.json';
 import starterDeckData from '../../engine/starterDeck.json';
@@ -218,9 +218,10 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       showToast('Main Deck ครบ 50 ใบแล้ว');
       return;
     }
+    const copyLimit = getCardCopyLimit(card);
     const sameNameCount = mainDeck.filter(c => c.name === card.name).length;
-    if (sameNameCount >= 4) {
-      showToast(`การ์ด "${card.name}" ใส่ได้สูงสุด 4 ใบ`);
+    if (sameNameCount >= copyLimit) {
+      showToast(`การ์ด "${card.name}" ใส่ได้สูงสุด ${copyLimit} ใบ`);
       return;
     }
     if (card.isOnlyOne && mainDeck.some(c => c.isOnlyOne)) {
@@ -233,7 +234,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     }
 
     setMainDeck(prev => [...prev, card]);
-    showToast(`เพิ่ม "${card.name}" เข้าเด็ค (${sameNameCount + 1}/4)`);
+    showToast(`เพิ่ม "${card.name}" เข้าเด็ค (${sameNameCount + 1}/${copyLimit})`);
   };
 
   // Remove One Copy from Main Deck
@@ -592,17 +593,22 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
 
                     {/* Add Buttons */}
                     <div className="pt-1 flex gap-1">
-                      <button
-                        onClick={() => handleAddToMain(card)}
-                        disabled={inMainCount >= 4 || mainDeck.length >= 50 || (card.isOnlyOne && mainDeck.some(c => c.isOnlyOne))}
-                        className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold transition flex items-center justify-center gap-0.5 ${
-                          inMainCount > 0
-                            ? 'bg-amber-500 text-slate-950 shadow'
-                            : 'bg-amber-600/30 hover:bg-amber-600/50 text-amber-300 border border-amber-500/40'
-                        } disabled:opacity-25 disabled:cursor-not-allowed`}
-                      >
-                        + Main ({inMainCount}/4)
-                      </button>
+                      {(() => {
+                        const copyLimit = getCardCopyLimit(card);
+                        return (
+                          <button
+                            onClick={() => handleAddToMain(card)}
+                            disabled={inMainCount >= copyLimit || mainDeck.length >= 50 || (card.isOnlyOne && mainDeck.some(c => c.isOnlyOne))}
+                            className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold transition flex items-center justify-center gap-0.5 ${
+                              inMainCount > 0
+                                ? 'bg-amber-500 text-slate-950 shadow'
+                                : 'bg-amber-600/30 hover:bg-amber-600/50 text-amber-300 border border-amber-500/40'
+                            } disabled:opacity-25 disabled:cursor-not-allowed`}
+                          >
+                            + Main ({inMainCount}/{copyLimit})
+                          </button>
+                        );
+                      })()}
                       <button
                         onClick={() => handleAddToLife(card)}
                         disabled={inLife || lifeDeck.length >= 5}
@@ -836,7 +842,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                         </span>
                         <button
                           onClick={() => handleAddToMain(card)}
-                          disabled={count >= 4 || mainDeck.length >= 50 || (card.isOnlyOne && count >= 1)}
+                          disabled={count >= getCardCopyLimit(card) || mainDeck.length >= 50 || (card.isOnlyOne && count >= 1)}
                           className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-25 disabled:cursor-not-allowed flex items-center justify-center transition"
                           title="เพิ่ม 1 ใบ"
                         >
@@ -886,7 +892,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                           </button>
                           <button
                             onClick={() => handleAddToMain(card)}
-                            disabled={count >= 4 || mainDeck.length >= 50 || (card.isOnlyOne && count >= 1)}
+                            disabled={count >= getCardCopyLimit(card) || mainDeck.length >= 50 || (card.isOnlyOne && count >= 1)}
                             className="flex-1 py-1 rounded bg-amber-500 text-slate-950 font-bold text-xs flex items-center justify-center disabled:opacity-25"
                           >
                             <Plus className="w-3 h-3" />

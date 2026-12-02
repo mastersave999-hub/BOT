@@ -2,7 +2,7 @@ import type { Card } from './types';
 import type { SavedAiDeck } from './localDeckPersistence';
 import { shuffled, type LocalMatchSide } from './localMatch';
 import { formatDeckToText, parseDeckText, type DeckTextParseResult } from './deckTextCodec';
-import { validateDeck } from './deckValidator';
+import { getCardCopyLimit, validateDeck } from './deckValidator';
 import { parseCardNameRules } from './cardTextAdapter';
 import { normalizeCanonicalCard } from './reactionEngine';
 
@@ -70,8 +70,9 @@ export function generateRandomLegalAiDeck(
       if (card.isOnlyOne && mainDeck.some(existing => existing.isOnlyOne)) return false;
       const rules = parseCardNameRules(card);
       const primaryNames = new Set([card.name, ...rules.additionalPrimaryNames]);
+      const copyLimit = getCardCopyLimit(card);
       for (const primaryName of primaryNames) {
-        if ((nameCounts.get(primaryName) ?? 0) >= 4) return false;
+        if ((nameCounts.get(primaryName) ?? 0) >= copyLimit) return false;
       }
       for (const alias of rules.secondaryNames) {
         const combined = (nameCounts.get(card.name) ?? 0) + (nameCounts.get(alias) ?? 0);

@@ -528,6 +528,18 @@ export function recomputeContinuousEffects(state: GameState): GameState {
           });
         }
       }
+      // BT09-002 เนอร์เกิ้ล เนียร์ สมาชิกลัทธิแห่หัว: +1 POWER to other "แห่หัว" Avatars normally, or +2 if summoned by พี่โปจิ.
+      if (card.card.printId === 'BT09-002' || /ถ้า\s*Avatar\s*ใบนี้ถูก\s*อัญเชิญมาด้วยความสามารถของ\s*พี่โปจิ[\s\S]*POWER\s*\+\s*2/.test(card.card.mainEffect ?? '')) {
+        const summonedByPochi = Boolean((card.summonedByCardName ?? '').replace(/\s+/g, '').includes('พี่โปจิเจ้าลัทธิแห่หัว'));
+        continuousEffectsList.push({
+          layer: 2,
+          powerMod: summonedByPochi ? 2 : 1,
+          targetCardType: 'Avatar',
+          targetController: 'SOURCE_CONTROLLER',
+          targetNameIncludes: 'แห่หัว',
+          excludeSelf: true
+        });
+      }
     }
 
     // P1.1: Recompute continuous attack restriction ("การ์ดใบนี้โจมตีไม่ได้") and target policies.

@@ -381,7 +381,7 @@ export function scoutCards(
   if (!Number.isSafeInteger(count) || count < 0) return { ok: false, state, reason: 'Scout count must be a non-negative integer' };
   const owner = state.players[deckOwnerId];
   if (!owner) return { ok: false, state, reason: 'Deck owner does not exist' };
-  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || state.reactionWindow) return { ok: false, state, reason: 'Another game action is pending' };
+  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingTopDeckGuess || state.pendingDeckSearchVerification || state.pendingEndPhaseDiscardPlayerId || state.reactionWindow) return { ok: false, state, reason: 'Another game action is pending' };
   if (options.expectedRevision !== undefined && options.expectedRevision !== state.stateRevision) return { ok: false, state, reason: 'Stale Scout revision' };
   const viewerId = options.viewerId ?? deckOwnerId;
   if (!state.players[viewerId]) return { ok: false, state, reason: 'Authorized viewer does not exist' };

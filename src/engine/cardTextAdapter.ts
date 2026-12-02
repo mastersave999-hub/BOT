@@ -95,7 +95,10 @@ export type CardTextEffect =
   | { kind: 'bt06_049_generals_secret_plan' }
   | { kind: 'bt08_039_rotc_king_scout' }
   | { kind: 'cc01_019_silent_lieutenant_lock'; target: 'opponent_avatar' }
-  | { kind: 'bt05_074_free_summon_cost4' };
+  | { kind: 'bt05_074_free_summon_cost4' }
+  | { kind: 'bt05_059_black_code' }
+  | { kind: 'declare_alternative_win'; reason: string; conditionKind: 'DARK_DIMENSION_EVIL_SPIRITS' | 'SHINING_JOURNEY_TRIPTIKA' }
+  | { kind: 'guess_top_deck_police'; variant: 'BT07_034' | 'BT07_035' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -213,6 +216,7 @@ const EVENT_HEADERS: Array<[RegExp, string]> = [
   [/เมื่อหงาย LIFE Card|เมื่อ LIFE Card ถูกหงาย/, 'LIFE_REVEALED'],
   [/^\s*จุติ(?=\s|\(|:)|จุติ(?:\s*\(|\s*:)/, 'AVATAR_SUMMONED'], [/คำสั่งเสีย(?:\s*\(|\s*:)/, 'AVATAR_DESTROYED'],
   [/พอดี\s*\(/, 'EXACT_COST'],
+  [/เมื่อเข้าสู่สถานะ\s*(?:\[\s*Link\s*\]|\{\s*[Ss]ymbol\s+คู่หู\s*\}|คู่หู)/, 'DUO_ENTERED'],
   [/ก่อนเริ่ม Main Phase|เมื่อเริ่มต้น Main Phase|ใน Main Phase ถัดไป|ในช่วง Main Phase/i, 'PHASE_STARTED'],
   [/ในช่วง Draw Phase|Draw Phase/i, 'PHASE_STARTED'], [/ในช่วง End Phase|End Phase/i, 'PHASE_STARTED']
 ];
@@ -516,8 +520,10 @@ function parseTiming(source: string): CardTextTiming {
   const eventHeader = source.split(':', 1)[0];
   const actorRelation = event && /ฝ่ายตรงข้าม|อีกฝ่าย/.test(eventHeader) ? 'OPPONENT'
     : event === 'PHASE_STARTED' || event === 'TURN_ENDED' ? 'SELF' : undefined;
-  const hasCardSubject = ['AVATAR_SUMMONED', 'AVATAR_DESTROYED', 'AVATAR_DESTROYED_IN_BATTLE', 'ATTACK_DECLARED', 'BATTLE_STARTED', 'LIFE_REVEALED', 'MAGIC_PLAYED'].includes(event ?? '');
-  const eventSubject = hasCardSubject && /(?:Avatar|การ์ด)\s*(?:ตัวนี้|ใบนี้)/.test(eventHeader) ? 'SOURCE' : undefined;
+  const hasCardSubject = ['AVATAR_SUMMONED', 'AVATAR_DESTROYED', 'AVATAR_DESTROYED_IN_BATTLE', 'ATTACK_DECLARED', 'BATTLE_STARTED', 'LIFE_REVEALED', 'MAGIC_PLAYED', 'DUO_ENTERED'].includes(event ?? '');
+  const eventSubject = event === 'DUO_ENTERED'
+    ? 'SOURCE'
+    : (hasCardSubject && /(?:Avatar|การ์ด)\s*(?:ตัวนี้|ใบนี้)/.test(eventHeader) ? 'SOURCE' : undefined);
   const phase = /Draw Phase/i.test(source) ? 'DRAW'
     : (/End Phase/i.test(source) && !/จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี/.test(source)) ? 'END'
       : /Main Phase/i.test(source) ? 'MAIN' : undefined;
@@ -716,14 +722,21 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactCc01019Body = /^ถ้า Avatar ที่เลือก อยู่ในสภาพตื่น ให้เปลี่ยนสภาพ Avatar ใบนั้นเป็นสภาพนอน Avatar ที่เลือกจะไม่สามารถเปลี่ยนเป็นสภาพตื่น ได้จนกว่า Avatar ใบนี้จะออกจาก Avatar Zone$/.test(source);
   const exactOdy1083 = /^ต่างฝ่ายต่างสั่ง Avatar โจมตีได้แค่ 1 ตัวต่อเทิร์น โดยที่การ์ดใบนี้จะอยู่บนสนามได้แค่ 4 เทิร์น$/.test(source);
   const exactBt05074 = /^ใน Main Phase ถัดไป สามารถ อัญเชิญ Avatar ที่ Cost 4 หรือต่ำกว่า 1 ใบ จากมือลงบน Avatar Zone ฝ่ายเรา$/.test(source);
+  const exactBt05059 = /^ส่งการ์ด\s*คุณเชิดชัย\s*Super Air\s*,\s*เครื่องบิน\s*Super Air\s*และ\s*Avatar\s*"Super Air"\s*2\s*ใบ/.test(source);
+  const exactBt09050Win = /^อัตโนมัติ\s+เมื่อมีการ์ด\s+วิญญาณร้าย\s+อยู่ใน\s+มิติมืด\s+3\s+ใบ\s+ด้วยวิธีนี้\s*:\s*ผู้เล่นจะชนะเกมทันที$/.test(source);
+  const exactBt11056Win = /^อัตโนมัติ\s+ในช่วง\s+Draw Phase\s+เรา\s+หากมี\s+พระไตรปิฎก\s+3\s+ใบบน\s+Magic Zone\s+เรา/.test(source);
+  const exactBt07034 = /^เทิร์นละครั้ง\s+สั่งใช้\s+จากบนมือ\s*:\s*ประกาศประเภทของการ์ดใบบนสุดของ\s*Deck\s*ฝ่ายตรงข้าม\s+จากนั้น\s+สอดแนม\s+Deck\s*ฝ่ายตรงข้าม\s*1\s*ใบ$/.test(source);
+  const exactBt07035 = /^อัตโนมัติ\s+เมื่อ\s*Avatar\s*ใบนี้โจมตี\s*Avatar\s*:\s*ประกาศประเภทของการ์ดใบบนสุดของ\s*Deck\s*ฝ่ายตรงข้าม\s+จากนั้น\s+สอดแนม\s+Deck\s*ฝ่ายตรงข้าม\s*1\s*ใบ$/.test(source);
+  const exactPoliceSubRule = /^-\s*ถ้าการ์ด(?:ใบนั้นเป็นประเภทที่เราประกาศไว้ข้างต้น|ที่สอดแนมไม่ใช่ประเภทการ์ดที่ประกาศ)/.test(source);
   const starterInherent = exactKd02001Scout || exactKd02007 || exactKd02008 || exactKd02009 ||
     exactBt06030Mill || exactBt06030Bottom || exactVirusMilledExile || exactBt09031Cont ||
-    exactBt04056 || exactBt05042Body || exactBt06056Attack || exactBt08040 || exactCc01019Body || exactOdy1083;
+    exactBt04056 || exactBt05042Body || exactBt06056Attack || exactBt08040 || exactCc01019Body || exactOdy1083 || exactPoliceSubRule;
   const starterEffectHandled = exactBt02012 || exactBt07028 || exactKd02001Hand || exactKd02001Wipe ||
     exactKd02002 || exactKd02003 || exactKd02005 || exactKd02006 || exactKd02014 || exactKd02020 ||
     exactVirusDarkSummon || exactBt11020 || exactBt11021 || exactBt11022 || exactBt11059 ||
     exactBt11060 || exactBt11069 || exactBt09030 || exactBt09031Act ||
-    exactBt06049 || exactBt08039Auto || exactBt08039Act || exactCc01019Act || exactBt05074;
+    exactBt06049 || exactBt08039Auto || exactBt08039Act || exactCc01019Act || exactBt05074 ||
+    exactBt05059 || exactBt09050Win || exactBt11056Win || exactBt07034 || exactBt07035;
   const natInherent = exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
@@ -768,7 +781,7 @@ function parseClause(source: string): ParsedCardTextClause {
     : exactBt01040 ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
     : (exactSd06014 || exactBt11060) ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
     : (exactBt08010BattlePurple || exactBt11019BattlePurple) ? { mode: 'AUTOMATIC', event: 'COMBAT_STARTED', eventSubject: 'SOURCE' }
-    : exactBt11018 ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
+    : (exactBt11018 || exactBt07035) ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
     : exactBt11022 ? { frequency: 'ONCE_PER_TURN', mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
     : exactKd02006 ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE_OR_TARGET' }
     : (exactBt08010Cont || exactBt11003Cont || exactBt11033Name) ? { mode: 'CONTINUOUS' }
@@ -776,10 +789,11 @@ function parseClause(source: string): ParsedCardTextClause {
     : exactBt11024 ? { mode: 'ACTIVATED', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
     : (exactBt11019HellEquip || exactKd02001Hand || exactVirusDarkSummon || exactBt09030) ? { mode: 'ACTIVATED' }
     : exactBt09062 ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
-    : (exactBt09061 || exactKd03017 || exactKd04020) ? { mode: 'AUTOMATIC' }
+    : exactBt11056Win ? { mode: 'AUTOMATIC', event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'DRAW' }
+    : (exactBt09061 || exactKd03017 || exactKd04020 || exactBt09050Win) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
-    : (exactKd02014 || exactBt11059 || exactBt06049) ? {}
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactKd02014 || exactBt11059 || exactBt06049 || exactBt05059) ? {}
     : (exactKd02022 || exactKd02023 || exactBt05074) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
   if (exactBt06066) {
@@ -920,6 +934,11 @@ function parseClause(source: string): ParsedCardTextClause {
   if (exactBt08039Act) effects.push({ kind: 'bt08_039_rotc_king_scout' });
   if (exactCc01019Act) effects.push({ kind: 'cc01_019_silent_lieutenant_lock', target: 'opponent_avatar' });
   if (exactBt05074) effects.push({ kind: 'bt05_074_free_summon_cost4' });
+  if (exactBt05059) effects.push({ kind: 'bt05_059_black_code' });
+  if (exactBt09050Win) effects.push({ kind: 'declare_alternative_win', reason: 'วิญญาณร้าย 3 ใบในมิติมืด (บลัดดี้แมรี่)', conditionKind: 'DARK_DIMENSION_EVIL_SPIRITS' });
+  if (exactBt11056Win) effects.push({ kind: 'declare_alternative_win', reason: 'พระไตรปิฎก 3 ใบ + คณะเดินทางครบทีม', conditionKind: 'SHINING_JOURNEY_TRIPTIKA' });
+  if (exactBt07034) effects.push({ kind: 'guess_top_deck_police', variant: 'BT07_034' });
+  if (exactBt07035) effects.push({ kind: 'guess_top_deck_police', variant: 'BT07_035' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -1176,6 +1195,7 @@ export function toEffectDefinitions(
         selectionMin: effect.selectionMin ?? 0,
         selectionMax: effect.selectionMax ?? (effect.destination ? effect.count : 0),
         ...(effect.unselectedDeckPosition ? { unselectedDeckPosition: effect.unselectedDeckPosition } : {}),
+        ...(effect.deckPosition === 'top' ? { topOrderAllowed: true } : {}),
         ...(effect.bottomOrderAllowed ? { bottomOrderAllowed: true } : {}),
         ...(hasFilter ? { selectionFilter: {
           ...(filterTypes ? { types: filterTypes } : {}),
@@ -1541,6 +1561,49 @@ export function toEffectDefinitions(
         ...(targetInstanceIds[targetIndex] ? { handAvatarId: targetInstanceIds[targetIndex++] } : {})
       };
     }
+    if (effect.kind === 'bt05_059_black_code') {
+      const opponentId = state?.playerOrder.find(id => id !== actorId && !(state.eliminatedPlayerIds ?? []).includes(id));
+      return {
+        kind: 'bt05_059_black_code',
+        playerId: actorId,
+        ...(opponentId ? { targetPlayerId: opponentId } : {}),
+        ...(costInstanceIds.length ? { sacrificeIds: costInstanceIds } : {})
+      };
+    }
+    if (effect.kind === 'declare_alternative_win') {
+      return {
+        kind: 'declare_alternative_win',
+        winnerId: actorId,
+        reason: effect.reason,
+        condition: effect.conditionKind === 'DARK_DIMENSION_EVIL_SPIRITS'
+          ? { kind: 'DARK_DIMENSION_NAMED_COUNT_AT_LEAST', playerId: actorId, nameIncludes: 'วิญญาณร้าย', minCount: 3 }
+          : { kind: 'SHINING_JOURNEY_TRIPTIKA', playerId: actorId }
+      };
+    }
+    if (effect.kind === 'guess_top_deck_police') {
+      const opponentId = state?.playerOrder.find(id => id !== actorId && !(state.eliminatedPlayerIds ?? []).includes(id)) ?? actorId;
+      const isBt07034 = effect.variant === 'BT07_034';
+      return {
+        kind: 'guess_top_deck',
+        casterPlayerId: actorId,
+        targetPlayerId: opponentId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        sourceCardName: isBt07034 ? 'ตำรวจนอกเครื่องแบบ ไซเฮย์' : 'ตำรวจไฟแรง เอนโว่',
+        scoutCount: 1,
+        onMatchEffects: isBt07034
+          ? [
+              { kind: 'summon_from_hand', playerId: actorId, instanceId: sourceInstanceId ?? '' },
+              { kind: 'send_to_hell', targetId: '__SCOUTED_TOP_CARD__' }
+            ]
+          : [
+              { kind: 'destroy_avatar', targetId: targetInstanceIds[targetIndex++] ?? '__BATTLE_TARGET__' },
+              { kind: 'send_to_hell', targetId: '__SCOUTED_TOP_CARD__' }
+            ],
+        onMissEffects: isBt07034
+          ? [{ kind: 'discard_cards', playerId: actorId, count: 1, instanceIds: [sourceInstanceId ?? ''] }]
+          : []
+      };
+    }
     if (effect.kind === 'search_deck_to_hand') {
       const instanceIds = targetInstanceIds.slice(targetIndex, targetIndex + effect.count);
       targetIndex += effect.count;
@@ -1647,6 +1710,9 @@ export function toEffectPlan(
     effect.kind === 'bt06_049_generals_secret_plan' ||
     effect.kind === 'bt08_039_rotc_king_scout' ||
     effect.kind === 'bt05_074_free_summon_cost4' ||
+    effect.kind === 'bt05_059_black_code' ||
+    effect.kind === 'declare_alternative_win' ||
+    effect.kind === 'guess_top_deck_police' ||
     ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
@@ -1965,7 +2031,8 @@ const TRIGGER_EVENT_TYPES: Record<string, TriggerAbility['eventType']> = {
   DECK_MILLED: 'DECK_MILLED',
   ON_KILL_AVATAR: 'BATTLE_ENDED',
   AVATAR_DESTROYED_IN_BATTLE: 'BATTLE_ENDED',
-  CONSTRUCT_DESTROYED: 'CONSTRUCT_LEFT'
+  CONSTRUCT_DESTROYED: 'CONSTRUCT_LEFT',
+  DUO_ENTERED: 'DUO_ENTERED'
 };
 
 /** True when the trigger or reaction engine dispatches the parsed event header. */

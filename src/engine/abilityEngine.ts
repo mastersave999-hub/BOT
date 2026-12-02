@@ -267,7 +267,11 @@ export function parseCardAbility(card: Card): AbilityParseResult {
 export function avatarHasKeyword(avatar: CardInstance, keyword: string, turnNumber?: number): boolean {
   if (turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber)) return false;
   if ((avatar.card.mainEffect || '').includes(keyword)) return true;
-  if (avatar.attachedInstances?.some(att => (att.card.mainEffect || '').includes(keyword))) {
+  if (keyword === 'คู่หู' && /\[\s*Link\s+[^\]\n]+\]/i.test(avatar.card.mainEffect || '')) return true;
+  if (avatar.attachedInstances?.some(att =>
+    (att.card.mainEffect || '').includes(keyword) ||
+    (keyword === 'คู่หู' && /\[\s*Link\s+[^\]\n]+\]/i.test(att.card.mainEffect || ''))
+  )) {
     return true;
   }
   // Keywords granted by continuous auras (เสาธง's ลูกฮึด, ผู้เจริญ นาย's สามัคคี)

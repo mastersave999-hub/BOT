@@ -375,7 +375,7 @@ describe('P1.3: Missing Event Triggers (DECK_MILLED, ON_KILL_AVATAR, CONSTRUCT_D
 
 describe('P1.4: Dynamic Scaling & Conditions (แบงค์, ทอร์ & โลกิ, นาค)', () => {
   it('evaluates uniqueNames in Hell (แบงค์), power_threshold >= 7 (นาค), and scalePerHellCards every 10 cards (ทอร์)', () => {
-    expect(EFFECT_CACHE_PROMPT_VERSION).toBe('8');
+    expect(EFFECT_CACHE_PROMPT_VERSION).toBe('9');
 
     const naga = makeInstance(makeCard({ name: 'วิรูฬ นาคเกล็ดทอง', power: 7 }), 'p1-naga', 'p1');
     const hellCards = [

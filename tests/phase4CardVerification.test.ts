@@ -974,6 +974,15 @@ function assertEffectState(before: GameState, after: GameState, plan: NonNullabl
         expect(granted?.keywordGrants?.filter(grant => grant.keyword === effect.keyword).length ?? 0)
           .toBeGreaterThan(beforeGrants);
       }
+    } else if (effect.kind === 'guess_top_deck') {
+      if (before.players[effect.targetPlayerId]?.deck.length) {
+        expect(after.pendingTopDeckGuess?.casterPlayerId).toBe(effect.playerId);
+        expect(after.pendingTopDeckGuess?.targetPlayerId).toBe(effect.targetPlayerId);
+      } else {
+        expect(after.pendingTopDeckGuess).toBeUndefined();
+      }
+    } else if (effect.kind === 'declare_alternative_win') {
+      expect(after.winnerId).toBe(effect.winnerId);
     } else {
       throw new Error(`No Phase 4 exact-state assertion for ${effect.kind}`);
     }

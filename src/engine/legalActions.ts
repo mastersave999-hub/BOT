@@ -5,6 +5,7 @@ import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype } from './re
 import { classifyCard } from './hybridMode';
 import { matchesCardName, parseCardNameRules, parseCardText, type CardTextCondition, type CardTextEffect, type CardTextSelector, type CardTextZone, type ParsedCardTextClause } from './cardTextAdapter';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
+import { getLegalDuoPartnerIds } from './combatKeywords';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -20,7 +21,7 @@ export interface LegalHandAction {
   label: string;
 }
 
-export type AvatarActionKind = 'DECLARE_ATTACK';
+export type AvatarActionKind = 'DECLARE_ATTACK' | 'DECLARE_DUO';
 
 export interface LegalAvatarAction {
   kind: AvatarActionKind;
@@ -68,11 +69,13 @@ const HAND_ACTION_LABELS: Record<HandActionKind, string> = {
 };
 
 const AVATAR_ACTION_LABELS: Record<AvatarActionKind, string> = {
-  DECLARE_ATTACK: 'ประกาศโจมตี (Attack)'
+  DECLARE_ATTACK: 'ประกาศโจมตี (Attack)',
+  DECLARE_DUO: 'ประกาศคู่หู (Duo Link)'
 };
 
 function blockedByPendingModal(state: GameState): boolean {
   return !!(
+    state.winnerId ||
     state.pendingEndPhaseDiscardPlayerId ||
     state.pendingExitPrevention ||
     state.pendingDestructionReplacement ||
@@ -80,6 +83,7 @@ function blockedByPendingModal(state: GameState): boolean {
     state.pendingDeckSearchVerification ||
     state.pendingHellChoice ||
     state.pendingModalChoice ||
+    state.pendingTopDeckGuess ||
     state.pendingManualOverride
   );
 }
@@ -226,6 +230,7 @@ export function describeBlockedHandReason(
   playerId: string,
   handCard: CardInstance
 ): string {
+  if (state.winnerId) return 'เกมจบแล้ว';
   const player = state.players[playerId];
   if (!player || !player.hand.some(card => card.instanceId === handCard.instanceId)) {
     return 'การ์ดไม่อยู่บนมือแล้ว';
@@ -297,14 +302,20 @@ export function deriveLegalAvatarActions(
   playerId: string,
   avatar: CardInstance
 ): LegalAvatarAction[] {
+  if (state.winnerId) return [];
   const player = state.players[playerId];
   if (!player) return [];
   if (!player.avatarZone.some(card => card.instanceId === avatar.instanceId)) return [];
   if (avatar.card.type === 'Construct') return [];
   if (isNotActivePlayer(state, playerId)) return [];
-  if (state.currentPhase !== 'BATTLE') return [];
   if (blockedByPendingChoice(state)) return [];
   if (state.battleContext) return [];
+  if (state.currentPhase === 'MAIN') {
+    return getLegalDuoPartnerIds(state, playerId, avatar.instanceId).length > 0
+      ? [{ kind: 'DECLARE_DUO', label: AVATAR_ACTION_LABELS.DECLARE_DUO }]
+      : [];
+  }
+  if (state.currentPhase !== 'BATTLE') return [];
   // AD_MUA Global Round 1: no player may attack until every original seat has
   // completed its first turn (attacks unlock starting Round 2 / turn seatCount + 1).
   if (isAdMuaFirstRoundAttackLocked(state)) return [];
@@ -482,6 +493,7 @@ export function deriveLegalActivatedAbilities(
   sourceCardInput: CardInstance,
   sourceZone: ActivatedAbilitySourceZone
 ): LegalActivatedAbility[] {
+  if (state.winnerId) return [];
   const player = state.players[playerId];
   if (!player) return [];
   const isLandMagic = sourceZone === 'landMagicZone' && state.landMagicZone?.instanceId === sourceCardInput.instanceId;

@@ -1,6 +1,6 @@
 import type { CardInstance, GameState } from './types';
 import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
-import { calculateEffectiveColor, calculateNetPower, calculateSnapshotPower } from './layers';
+import { calculateEffectiveColor, calculateNetPower, calculateSnapshotPower, cardMatchesName } from './layers';
 import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
@@ -495,21 +495,64 @@ export function payCombatKeyword(state: GameState, attackerId: string, helperId:
   return { ...state, players, battleContext };
 }
 
+export function parseLinkPartnerNames(avatar: CardInstance): string[] {
+  const text = avatar.card.mainEffect ?? '';
+  const names: string[] = [];
+  for (const match of text.matchAll(/\[\s*Link\s+([^\]\n]+?)\s*\]/giu)) {
+    const cleaned = match[1].replace(/^["“]|["”]$/g, '').trim();
+    if (cleaned) names.push(cleaned);
+  }
+  const dashMatch = text.match(/คู่หู\s*[-–:]\s*([^\n(]+)/u);
+  if (dashMatch?.[1]) {
+    const cleaned = dashMatch[1].replace(/^["“]|["”]$/g, '').trim();
+    if (cleaned) names.push(cleaned);
+  }
+  return [...new Set(names)];
+}
+
+export function canAvatarsPairAsDuo(state: GameState, first: CardInstance, second: CardInstance): boolean {
+  if (first.instanceId === second.instanceId) return false;
+  if (first.controllerId !== second.controllerId) return false;
+  if (first.duoWithInstanceId || second.duoWithInstanceId) return false;
+  if (isCardAbilitiesBlanked(first, state.turnNumber) && isCardAbilitiesBlanked(second, state.turnNumber)) return false;
+  if (!avatarHasKeyword(first, 'คู่หู', state.turnNumber) && !avatarHasKeyword(second, 'คู่หู', state.turnNumber)) return false;
+  const firstNames = isCardAbilitiesBlanked(first, state.turnNumber) ? [] : parseLinkPartnerNames(first);
+  const secondNames = isCardAbilitiesBlanked(second, state.turnNumber) ? [] : parseLinkPartnerNames(second);
+  if (firstNames.length > 0 && !firstNames.some(name => cardMatchesName(second, name, false))) return false;
+  if (secondNames.length > 0 && !secondNames.some(name => cardMatchesName(first, name, false))) return false;
+  return true;
+}
+
+export function getLegalDuoPartnerIds(state: GameState, playerId: string, sourceAvatarId: string): string[] {
+  const player = state.players[playerId];
+  if (!player) return [];
+  const key = `${state.turnNumber}:${playerId}:DUO`;
+  if (state.triggerUsage?.includes(key)) return [];
+  const source = player.avatarZone.find(avatar => avatar.instanceId === sourceAvatarId);
+  if (!source || !avatarHasKeyword(source, 'คู่หู', state.turnNumber)) return [];
+  return player.avatarZone
+    .filter(candidate => canAvatarsPairAsDuo(state, source, candidate))
+    .map(candidate => candidate.instanceId);
+}
+
 /** Rule Book p.20: a player may pair a compatible, not-yet-paired Duo Avatar once each turn. */
 export function declareDuo(state: GameState, firstId: string, secondId: string): GameState | null {
   const first = findAvatar(state, firstId);
   const second = findAvatar(state, secondId);
   if (!first || !second || first.playerId !== second.playerId || firstId === secondId) return null;
-  if (first.avatar.duoWithInstanceId || second.avatar.duoWithInstanceId) return null;
-  if (!avatarHasKeyword(first.avatar, 'คู่หู', state.turnNumber) && !avatarHasKeyword(second.avatar, 'คู่หู', state.turnNumber)) return null;
+  if (!canAvatarsPairAsDuo(state, first.avatar, second.avatar)) return null;
   const playerId = first.playerId;
   const key = `${state.turnNumber}:${playerId}:DUO`;
   if (state.triggerUsage?.includes(key)) return null;
-  // Pair eligibility is a typed caller decision because the Rule Book delegates the named partner to each card's text.
   const players = { ...state.players, [playerId]: { ...state.players[playerId], avatarZone: state.players[playerId].avatarZone.map(avatar => avatar.instanceId === firstId
     ? { ...avatar, duoWithInstanceId: secondId, controlChangeImmune: true }
     : avatar.instanceId === secondId ? { ...avatar, duoWithInstanceId: firstId, controlChangeImmune: true } : avatar) } };
-  return { ...state, players, triggerUsage: [...(state.triggerUsage ?? []), key] };
+  const baseSeq = state.gameEvents?.length ?? 0;
+  const next = appendGameEvents({ ...state, players, triggerUsage: [...(state.triggerUsage ?? []), key] }, [
+    { type: 'DUO_ENTERED', instanceId: firstId, partnerId: secondId, playerId, eventId: `${state.id}:${baseSeq}:duo:${firstId}:${secondId}` },
+    { type: 'DUO_ENTERED', instanceId: secondId, partnerId: firstId, playerId, eventId: `${state.id}:${baseSeq + 1}:duo:${secondId}:${firstId}` }
+  ]);
+  return recomputeContinuousEffects(next);
 }
 
 /** Clears both members when a member leaves its controller's Avatar Zone. */

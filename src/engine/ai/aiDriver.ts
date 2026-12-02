@@ -1,4 +1,4 @@
-import type { CardInstance, DeferredReactionAction, GameState, MagicSubtype } from '../types';
+import type { CardInstance, DeferredReactionAction, GameState, MagicSubtype, TopDeckGuessType } from '../types';
 import {
   applySummonCostHooks,
   beginEndPhaseDiscard,
@@ -38,11 +38,12 @@ import {
 } from '../reactionEngine';
 import { calculateNetPower } from '../layers';
 import { checkModificationEquip } from '../equipLegality';
-import { battlePower, confirmAttackTarget, declareAttack, resolveDeclaredBattle, validateAttackTarget } from '../combatKeywords';
+import { battlePower, confirmAttackTarget, declareAttack, declareDuo, getLegalDuoPartnerIds, resolveDeclaredBattle, validateAttackTarget } from '../combatKeywords';
 import { recomputeContinuousEffects } from '../continuousEffects';
 import { resolveAvatarCombat } from '../combatEngine';
 import { activateRegisteredCardTextAbility } from '../cardTextAdapter';
 import { confirmNoSearchTarget, resolveDeckChoice } from '../deckOperations';
+import { resolveTopDeckGuess } from '../effectResolver';
 import { resolveHellChoice } from '../hellChoice';
 import { resolveModalChoice } from '../modalChoice';
 import { isKd01015EligibleAvatar } from '../modalContinuation';
@@ -347,6 +348,7 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
   const unselectedIds = pending.candidateInstanceIds.filter(id => !selectedSet.has(id));
   const result = resolveDeckChoice(state, aiPlayerId, selected, pending.expectedRevision, {
     commandId: pending.commandId ?? `ai-deck-choice:${pending.expectedRevision}:${aiPlayerId}`,
+    ...(pending.topOrderAllowed ? { topOrderIds: selected } : {}),
     ...(pending.bottomOrderAllowed ? { bottomOrderIds: unselectedIds } : {})
   });
   if (!result.ok) {
@@ -360,10 +362,54 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
   const logs = [`${state.players[aiPlayerId]?.name ?? aiPlayerId} เลือกการ์ดจาก ${pending.kind === 'SCOUT' ? 'Scout' : 'Deck Search'}: ${chosenNames}`];
   const deckOut = detectDeckOut(result.state);
   return {
-    kind: 'APPLIED',
+    kind: result.state.winnerId ? 'DONE' : 'APPLIED',
     state: appendEventLog(deckOut.state, logs, 'DECK_CHOICE', aiPlayerId),
     logs,
-    winnerId: result.winnerId ?? deckOut.winnerId
+    winnerId: result.state.winnerId ?? result.winnerId ?? deckOut.winnerId
+  };
+}
+
+function resolveTopDeckGuessForAi(state: GameState, aiPlayerId: string): AiStepOutcome {
+  const pending = state.pendingTopDeckGuess;
+  if (!pending || pending.casterPlayerId !== aiPlayerId) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Top-deck guess is not authorized for the AI' };
+  }
+  const targetPlayer = state.players[pending.targetPlayerId];
+  let declaredGuess: TopDeckGuessType = pending.allowedGuesses.includes('Avatar') ? 'Avatar' : pending.allowedGuesses[0];
+  if (targetPlayer) {
+    const publicCards = [
+      ...targetPlayer.avatarZone,
+      ...targetPlayer.constructZone,
+      ...targetPlayer.magicZone,
+      ...targetPlayer.hell,
+      ...targetPlayer.darkDimension
+    ];
+    const seenAvatars = publicCards.filter(c => c.card.type === 'Avatar').length;
+    const seenMagic = publicCards.filter(c => c.card.type === 'Magic').length;
+    const seenConstruct = publicCards.filter(c => c.card.type === 'Construct').length;
+    const estimates: Array<{ type: TopDeckGuessType; score: number }> = [
+      { type: 'Avatar' as TopDeckGuessType, score: Math.max(0, 32 - seenAvatars) },
+      { type: 'Magic' as TopDeckGuessType, score: Math.max(0, 12 - seenMagic) },
+      { type: 'Construct' as TopDeckGuessType, score: Math.max(0, 6 - seenConstruct) }
+    ].filter(item => pending.allowedGuesses.includes(item.type));
+    estimates.sort((a, b) => b.score - a.score);
+    if (estimates[0]) declaredGuess = estimates[0].type;
+  }
+  const result = resolveTopDeckGuess(
+    state,
+    aiPlayerId,
+    declaredGuess,
+    pending.expectedRevision,
+    pending.commandId ?? `ai-top-guess:${pending.expectedRevision}:${aiPlayerId}`
+  );
+  if (!result.ok) {
+    return { kind: 'WAITING', state, logs: [], reason: result.reason ?? 'Top-deck guess failed' };
+  }
+  return {
+    kind: result.state.winnerId ? 'DONE' : 'APPLIED',
+    state: result.state,
+    logs: result.logs,
+    ...(result.state.winnerId ? { winnerId: result.state.winnerId } : {})
   };
 }
 
@@ -1704,16 +1750,37 @@ function runAiMainStep(state: GameState, aiPlayerId: string): AiStepOutcome {
     if (result) {
       const deckOut = detectTransitionDeckOut(state, result.state);
       const aiEliminated = deckOut.eliminatedIds.includes(aiPlayerId);
+      const winnerId = deckOut.state.winnerId ?? deckOut.winnerId;
       return {
-        kind: deckOut.winnerId || aiEliminated ? 'DONE' : 'APPLIED',
+        kind: winnerId || aiEliminated ? 'DONE' : 'APPLIED',
         state: deckOut.state,
         logs: result.logs,
-        winnerId: deckOut.winnerId
+        winnerId
       };
     }
   }
   const activated = tryAiFieldActivatedAbility(state, aiPlayerId);
   if (activated) return activated;
+  const aiPlayer = state.players[aiPlayerId];
+  if (aiPlayer) {
+    for (const avatar of aiPlayer.avatarZone) {
+      const partnerIds = getLegalDuoPartnerIds(state, aiPlayerId, avatar.instanceId);
+      if (partnerIds.length > 0) {
+        const partnerId = partnerIds[0];
+        const paired = declareDuo(state, avatar.instanceId, partnerId);
+        if (paired) {
+          const partnerCard = aiPlayer.avatarZone.find(c => c.instanceId === partnerId);
+          const logs = [`${aiPlayer.name} ประกาศ คู่หู: "${avatar.card.name}" กับ "${partnerCard?.card.name ?? partnerId}"`];
+          return {
+            kind: paired.winnerId ? 'DONE' : 'APPLIED',
+            state: appendEventLog(paired, logs, 'DUO', aiPlayerId),
+            logs,
+            ...(paired.winnerId ? { winnerId: paired.winnerId } : {})
+          };
+        }
+      }
+    }
+  }
   return advanceFromPhase(state, aiPlayerId, 'MAIN');
 }
 
@@ -1868,6 +1935,7 @@ function resolveMulliganForAi(state: GameState, aiPlayerId: string): AiStepOutco
 
 /** True when the AI owns the next decision in the current state. */
 export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
+  if (state.winnerId) return false;
   // Eliminated Ad-Mua seats must never be scheduled.
   if (!state.playerOrder.includes(aiPlayerId)) return false;
   // Every pending decision gate is exclusive: never fall through to the turn
@@ -1886,6 +1954,9 @@ export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
   }
   if (state.pendingModalChoice) {
     return state.pendingModalChoice.authorizedViewerId === aiPlayerId;
+  }
+  if (state.pendingTopDeckGuess) {
+    return state.pendingTopDeckGuess.casterPlayerId === aiPlayerId;
   }
   if (state.pendingManualOverride) {
     // Multi-approver Ad-Mua: a seat that already responded must not block the scheduler.
@@ -1914,6 +1985,9 @@ export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
  * Deterministic and side-effect free: the React layer schedules the delays.
  */
 export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutcome {
+  if (state.winnerId) {
+    return { kind: 'DONE', state, logs: [], reason: state.winReason ?? 'Game already ended', winnerId: state.winnerId };
+  }
   const ai = state.players[aiPlayerId];
   if (!ai) return { kind: 'WAITING', state, logs: [], reason: 'AI player not found' };
 
@@ -1936,6 +2010,12 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
   }
   if (state.pendingModalChoice?.authorizedViewerId === aiPlayerId) {
     return resolveModalChoiceForAi(state, aiPlayerId);
+  }
+  if (state.pendingTopDeckGuess?.casterPlayerId === aiPlayerId) {
+    return resolveTopDeckGuessForAi(state, aiPlayerId);
+  }
+  if (state.pendingTopDeckGuess && state.pendingTopDeckGuess.casterPlayerId !== aiPlayerId) {
+    return { kind: 'WAITING', state, logs: [], reason: 'Top-deck guess is pending for the opponent' };
   }
   if (state.pendingManualOverride && state.pendingManualOverride.actorId !== aiPlayerId) {
     return resolveManualOverrideForAi(state, aiPlayerId);

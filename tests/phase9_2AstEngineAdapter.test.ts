@@ -641,7 +641,7 @@ describe('Phase 9.2 regression guard', () => {
       'swap_cost_power', 'destroy_magic_or_land_card',
       'bounce_from_magic_zone', 'suppress_ready_after_attack',
       'grant_destruction_shield', 'grant_control_change_immunity',
-      'if_condition', 'roll_dice', 'modal_choice'
+      'if_condition', 'roll_dice', 'declare_alternative_win', 'guess_top_deck', 'modal_choice'
     ]);
   });
 });

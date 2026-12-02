@@ -6,6 +6,19 @@ export interface DeckValidationResult {
   errors: string[];
 }
 
+export function getCardCopyLimit(card: Pick<Card, 'isOnlyOne' | 'mainEffect'>): number {
+  if (card.isOnlyOne) return 1;
+  const text = card.mainEffect ?? '';
+  const match =
+    text.match(/(?:สามารถ)?ใส่ใน\s*(?:Deck|เด็ค)\s*(?:จำนวน)?\s*ได้\s*(?:มากสุด|สูงสุด)\s*(\d+)\s*ใบ/iu) ??
+    text.match(/up to (\d+) copies/iu);
+  if (match) {
+    const parsed = Number.parseInt(match[1], 10);
+    if (Number.isSafeInteger(parsed) && parsed >= 1) return parsed;
+  }
+  return 4;
+}
+
 export function validateDeck(mainDeck: Card[], lifeDeck: Card[]): DeckValidationResult {
   const errors: string[] = [];
 
@@ -36,15 +49,20 @@ export function validateDeck(mainDeck: Card[], lifeDeck: Card[]): DeckValidation
     lifeNames.add(card.name);
   }
 
-  // Rule 4: enforce primary-name caps; secondary aliases permit up to eight combined copies.
+  // Rule 4: enforce primary-name caps (default 4, or printed copy-limit override like 50); secondary aliases permit up to eight combined copies.
   const nameCounts = new Map<string, number>();
+  const nameLimits = new Map<string, number>();
   const secondaryPairs = new Set<string>();
   let onlyOneCount = 0;
 
   for (const card of mainDeck) {
     const rules = parseCardNameRules(card);
     const primaryNames = [card.name, ...rules.additionalPrimaryNames];
-    for (const name of new Set(primaryNames)) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    const cardLimit = getCardCopyLimit(card);
+    for (const name of new Set(primaryNames)) {
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+      nameLimits.set(name, Math.max(nameLimits.get(name) ?? 4, cardLimit));
+    }
     for (const alias of rules.secondaryNames) {
       const pair = [card.name, alias].sort().join('\\u0000');
       secondaryPairs.add(pair);
@@ -54,7 +72,10 @@ export function validateDeck(mainDeck: Card[], lifeDeck: Card[]): DeckValidation
   }
 
   for (const [name, count] of nameCounts) {
-    if (count > 4) errors.push(`Card "${name}" exceeds maximum allowed 4 copies (found: ${count}) [RuleBook p.1]`);
+    const maxLimit = nameLimits.get(name) ?? 4;
+    if (count > maxLimit) {
+      errors.push(`Card "${name}" exceeds maximum allowed ${maxLimit} copies (found: ${count}) [RuleBook p.1]`);
+    }
   }
   for (const pair of secondaryPairs) {
     const [primaryName, secondaryName] = pair.split('\\u0000');

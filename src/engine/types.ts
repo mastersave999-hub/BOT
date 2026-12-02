@@ -597,6 +597,24 @@ export type PendingChoiceContinuation =
       sourceCardInstanceId: string;
     };
 
+export type TopDeckGuessType = 'Avatar' | 'Magic' | 'Construct';
+
+export interface PendingTopDeckGuess {
+  id: string;
+  casterPlayerId: string;
+  targetPlayerId: string;
+  actorId: string;
+  sourceInstanceId?: string;
+  sourceCardName: string;
+  allowedGuesses: TopDeckGuessType[];
+  scoutCount: number;
+  onMatchEffects: import('./effectResolver').EffectDefinition[];
+  onMissEffects: import('./effectResolver').EffectDefinition[];
+  cleanupMagicToHell?: boolean;
+  expectedRevision: number;
+  commandId?: string;
+}
+
 export interface GameState {
   id: string;
   mode: 'DUEL' | 'AD_MUA';
@@ -620,12 +638,17 @@ export interface GameState {
   pendingHellChoice?: PendingHellChoice;
   /** Modal choice ("เลือกปฏิบัติ"): active player chooses one of the legal printed options. */
   pendingModalChoice?: PendingModalChoice;
+  /** Zero-leak top-deck guess prompt ("ประกาศประเภทของการ์ดใบบนสุด..."). */
+  pendingTopDeckGuess?: PendingTopDeckGuess;
   /** Chained follow-up after an intermediate Hell/Deck selection resolves (e.g. "ทำทั้ง 1) และ 2)" or Limbo cleanup). */
   pendingChoiceContinuation?: PendingChoiceContinuation;
   /** Public confirmation required by Rule Book 3.2 p.3 when a Deck Search finds no target. */
   pendingDeckSearchVerification?: PendingDeckSearchVerification;
   /** Phase 5 Hybrid mode: staged manual resolution awaiting opponent Confirm/Reject approval. */
   pendingManualOverride?: PendingManualOverride;
+  /** Authoritative winner determined by alternative win conditions (e.g. Super Air รหัสดำ) or match end. */
+  winnerId?: string;
+  winReason?: string;
   /** Room rule mode chosen at room creation; defaults to HYBRID for older states. */
   ruleMode?: RoomRuleMode;
   /** Monotonic revision for command preconditions and duplicate-command rejection. */

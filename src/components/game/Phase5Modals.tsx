@@ -11,6 +11,8 @@ import type {
   PendingHellChoice,
   PendingManualOverride,
   PendingModalChoice,
+  PendingTopDeckGuess,
+  TopDeckGuessType,
 } from '../../engine/types';
 import { describeManualOverrideAction } from '../../engine/hybridMode';
 import { parseCardText } from '../../engine/cardTextAdapter';
@@ -40,9 +42,11 @@ interface DeckChoiceModalProps {
 /** Scout / Deck search resolution for the authorized viewer only. */
 export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state, submitted, onConfirm }) => {
   const [selected, setSelected] = useState<string[]>([]);
+  const [topOrder, setTopOrder] = useState<string[]>([]);
   const [bottomOrder, setBottomOrder] = useState<string[]>([]);
   useEffect(() => {
     setSelected([]);
+    setTopOrder([]);
     setBottomOrder(pending.candidateInstanceIds);
   }, [pending.expectedRevision, pending.candidateInstanceIds]);
 
@@ -50,6 +54,14 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
   const cardById = new Map(pending.candidateInstanceIds.map((id, i) => [id, candidates[i]]));
   const selectableSet = pending.selectableInstanceIds ? new Set(pending.selectableInstanceIds) : null;
   const unselectedIds = bottomOrder.filter(id => !selected.includes(id));
+
+  const moveSelectedTop = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= topOrder.length) return;
+    const reordered = [...topOrder];
+    [reordered[index], reordered[nextIdx]] = [reordered[nextIdx], reordered[index]];
+    setTopOrder(reordered);
+  };
 
   const moveUnselected = (index: number, delta: -1 | 1) => {
     const nextIdx = index + delta;
@@ -87,7 +99,10 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
                 type="button"
                 disabled={!canToggle}
                 aria-pressed={isSelected}
-                onClick={() => setSelected(prev => isSelected ? prev.filter(id => id !== instanceId) : [...prev, instanceId])}
+                onClick={() => {
+                  setSelected(prev => isSelected ? prev.filter(id => id !== instanceId) : [...prev, instanceId]);
+                  setTopOrder(prev => isSelected ? prev.filter(id => id !== instanceId) : [...prev, instanceId]);
+                }}
                 className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${
                   !isEligible
                     ? 'border-slate-800 bg-slate-950/50 text-slate-500 opacity-60'
@@ -111,6 +126,41 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
           })}
           {candidates.length === 0 && <p className="text-xs text-slate-500 text-center py-4">ไม่มีการ์ดที่เลือกได้</p>}
         </div>
+        {pending.topOrderAllowed && topOrder.length > 1 && (
+          <div className="rounded-xl border border-amber-500/30 bg-slate-950/80 p-2.5 space-y-1.5">
+            <p className="text-[11px] font-bold text-amber-300">เรียงลำดับการ์ดที่เลือกไว้บนสุดของ Deck (บนสุด → ล่าง)</p>
+            <div className="space-y-1">
+              {topOrder.map((id, idx) => {
+                const c = cardById.get(id);
+                return (
+                  <div key={id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-[11px]">
+                    <span className="truncate text-slate-200">{idx + 1}. {c?.name ?? id}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0 || submitted}
+                        onClick={() => moveSelectedTop(idx, -1)}
+                        aria-label="เลื่อนขึ้นบนสุด"
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === topOrder.length - 1 || submitted}
+                        onClick={() => moveSelectedTop(idx, 1)}
+                        aria-label="เลื่อนลงล่าง"
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {pending.bottomOrderAllowed && unselectedIds.length > 1 && (
           <div className="rounded-xl border border-slate-700 bg-slate-950/80 p-2.5 space-y-1.5">
             <p className="text-[11px] font-bold text-amber-300">เรียงลำดับการ์ดที่เหลือไว้ใต้ Deck (บน → ล่างสุด)</p>
@@ -149,10 +199,82 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
         <button
           type="button"
           disabled={!canConfirm}
-          onClick={() => onConfirm(selected, pending.bottomOrderAllowed ? { bottomOrderIds: unselectedIds } : undefined)}
+          onClick={() => {
+            const opts = (pending.topOrderAllowed || pending.bottomOrderAllowed)
+              ? {
+                  ...(pending.topOrderAllowed ? { topOrderIds: topOrder } : {}),
+                  ...(pending.bottomOrderAllowed ? { bottomOrderIds: unselectedIds } : {})
+                }
+              : undefined;
+            onConfirm(selected, opts);
+          }}
           className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
         >
           {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องยืนยัน…</> : <><Check className="w-4 h-4" /> ยืนยันการเลือก</>}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+interface TopDeckGuessModalProps {
+  pending: PendingTopDeckGuess;
+  state: GameState;
+  submitted: boolean;
+  onConfirm: (declaredGuess: TopDeckGuessType) => void;
+}
+
+const GUESS_TYPE_LABELS: Record<TopDeckGuessType, string> = {
+  Avatar: 'Avatar (อวาตาร)',
+  Magic: 'Magic (เวทมนตร์)',
+  Construct: 'Construct (สิ่งก่อสร้าง)'
+};
+
+/** Zero-leak top-deck guess prompt: displays ONLY guess type choices, never target deck card identity. */
+export const TopDeckGuessModal: React.FC<TopDeckGuessModalProps> = ({ pending, state, submitted, onConfirm }) => {
+  const [selectedType, setSelectedType] = useState<TopDeckGuessType | null>(null);
+  useEffect(() => setSelectedType(null), [pending.expectedRevision]);
+  const targetPlayerName = state.players[pending.targetPlayerId]?.name ?? pending.targetPlayerId;
+
+  return (
+    <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="top-deck-guess-title" className="rounded-2xl border border-sky-500/60 bg-slate-900 max-w-md w-full p-4 space-y-3 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-sky-500/20 pb-2">
+          <h3 id="top-deck-guess-title" className="font-bold text-sm text-sky-300">
+            {pending.sourceCardName} — ประกาศประเภทการ์ดใบบนสุด
+          </h3>
+        </div>
+        <p className="text-[11px] text-slate-300">
+          ทายประเภทของการ์ดใบบนสุดใน Deck ของ <b className="text-sky-200">{targetPlayerName}</b> ก่อนทำการสอดแนม
+        </p>
+        <div className="grid grid-cols-1 gap-2">
+          {pending.allowedGuesses.map(guessType => {
+            const isSelected = selectedType === guessType;
+            return (
+              <button
+                key={guessType}
+                type="button"
+                disabled={submitted}
+                aria-pressed={isSelected}
+                onClick={() => setSelectedType(guessType)}
+                className={`text-left px-3 py-2.5 rounded-xl border text-xs font-bold transition ${
+                  isSelected
+                    ? 'border-sky-400 bg-sky-950/60 text-sky-100'
+                    : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-sky-500/60'
+                } disabled:opacity-50`}
+              >
+                {GUESS_TYPE_LABELS[guessType] ?? guessType}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          disabled={submitted || !selectedType}
+          onClick={() => selectedType && onConfirm(selectedType)}
+          className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+        >
+          {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องตรวจสอบ…</> : <><Check className="w-4 h-4" /> ยืนยันการประกาศ</>}
         </button>
       </div>
     </div>

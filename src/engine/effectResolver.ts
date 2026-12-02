@@ -226,7 +226,31 @@ export type EffectDefinition =
   | { kind: 'discard_cards'; playerId: string; count: number; random?: boolean; instanceIds?: string[] }
   | { kind: 'summon_from_hand'; playerId: string; instanceId: string; rested?: boolean }
   | { kind: 'grant_destruction_shield'; targetId: string; attackerPowerLessThan?: number; sourceCardType?: 'Magic' }
-  | { kind: 'grant_control_change_immunity'; targetId: string };
+  | { kind: 'grant_control_change_immunity'; targetId: string }
+  | {
+      kind: 'declare_alternative_win';
+      winnerId: string;
+      reason: string;
+      condition?:
+        | { kind: 'OPPONENT_FACEDOWN_LIFE_AT_MOST'; targetPlayerId: string; maxFacedown: number; fallbackFlipCount?: number }
+        | { kind: 'DARK_DIMENSION_NAMED_COUNT_AT_LEAST'; playerId: string; nameIncludes: string; minCount: number }
+        | { kind: 'SHINING_JOURNEY_TRIPTIKA'; playerId: string };
+    }
+  | {
+      kind: 'guess_top_deck';
+      casterPlayerId: string;
+      targetPlayerId: string;
+      sourceInstanceId?: string;
+      sourceCardName?: string;
+      scoutCount?: number;
+      declaredGuess?: import('./types').TopDeckGuessType;
+      onMatchEffects: EffectDefinition[];
+      onMissEffects: EffectDefinition[];
+      cleanupMagicToHell?: boolean;
+    }
+  | { kind: 'send_to_hell'; targetId: string }
+  | { kind: 'bt05_059_black_code'; playerId: string; targetPlayerId?: string; sacrificeIds?: string[] }
+  | { kind: 'summon_from_deck'; playerId: string; instanceId?: string; nameIncludes?: string; banishTypeFromDeck?: Card['type']; banishInstanceId?: string; summonedByCardName?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -1030,10 +1054,17 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       destinationPlayerId: effect.playerId, effectMove: true
     });
     if (!moved.ok) return null;
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
     const updated = moved.state.players[effect.playerId];
     return { ...moved.state, players: { ...moved.state.players, [effect.playerId]: {
       ...updated, avatarZone: updated.avatarZone.map(item => item.instanceId === effect.instanceId
-        ? { ...item, isFaceUp: true, isRested: effect.rested ?? false, layerModifiers: [] }
+        ? {
+            ...item,
+            isFaceUp: true,
+            isRested: effect.rested ?? false,
+            layerModifiers: [],
+            ...(sourceCard && sourceCard.instanceId !== item.instanceId ? { summonedByCardName: sourceCard.card.name } : {})
+          }
         : item)
     } } };
   },
@@ -4063,8 +4094,9 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       effectMove: true
     });
     if (!moved.ok) return null;
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
     let next = moved.state;
-    if (effect.rested) {
+    if (effect.rested || (sourceCard && sourceCard.instanceId !== handCard.instanceId)) {
       const p = next.players[effect.playerId];
       next = {
         ...next,
@@ -4072,7 +4104,13 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
           ...next.players,
           [effect.playerId]: {
             ...p,
-            avatarZone: p.avatarZone.map(c => c.instanceId === handCard.instanceId ? { ...c, isRested: true } : c)
+            avatarZone: p.avatarZone.map(c => c.instanceId === handCard.instanceId
+              ? {
+                  ...c,
+                  ...(effect.rested ? { isRested: true } : {}),
+                  ...(sourceCard && sourceCard.instanceId !== handCard.instanceId ? { summonedByCardName: sourceCard.card.name } : {})
+                }
+              : c)
           }
         }
       };
@@ -4124,6 +4162,269 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
             ? { ...card, controlChangeImmune: true }
             : card)
         }
+      }
+    };
+  },
+  send_to_hell: ({ state, plan, effect }) => {
+    if (effect.kind !== 'send_to_hell' || !effect.targetId) return null;
+    const card = findAnyCardInState(state, effect.targetId);
+    if (!card || card.card.type === 'Life') return null;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: card.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(card),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    return moved.ok ? moved.state : null;
+  },
+  summon_from_deck: ({ state, plan, effect }) => {
+    if (effect.kind !== 'summon_from_deck') return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+    let next = state;
+    if (effect.banishInstanceId || effect.banishTypeFromDeck) {
+      const currentOwner = next.players[effect.playerId];
+      const banishCandidate = effect.banishInstanceId
+        ? currentOwner.deck.find(c => c.instanceId === effect.banishInstanceId)
+        : currentOwner.deck.find(c => c.card.type === effect.banishTypeFromDeck);
+      if (!banishCandidate) return null;
+      const banished = moveCardBetweenZones(next, {
+        instanceId: banishCandidate.instanceId,
+        actorId: plan.actorId,
+        destination: 'darkDimension',
+        destinationPlayerId: getOriginalOwnerId(banishCandidate),
+        effectMove: true
+      });
+      if (!banished.ok) return null;
+      next = banished.state;
+    }
+    const afterBanishOwner = next.players[effect.playerId];
+    const norm = (value: string) => value.replace(/\s+/g, '');
+    const targetCard = effect.instanceId
+      ? afterBanishOwner.deck.find(c => c.instanceId === effect.instanceId && c.card.type === 'Avatar')
+      : afterBanishOwner.deck.find(c => c.card.type === 'Avatar' &&
+          (!effect.nameIncludes || norm(c.card.name).includes(norm(effect.nameIncludes))));
+    if (!targetCard) return null;
+    const moved = moveCardBetweenZones(next, {
+      instanceId: targetCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    if (!moved.ok) return null;
+    next = moved.state;
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
+    const stampedBy = effect.summonedByCardName ?? sourceCard?.card.name;
+    const updatedOwner = next.players[effect.playerId];
+    const shuffledDeck = [...updatedOwner.deck];
+    const random = deterministicRandom(`${next.id}:${next.turnNumber}:${next.eventLog.length}:summon-deck:${targetCard.instanceId}`);
+    for (let i = shuffledDeck.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      [shuffledDeck[i], shuffledDeck[j]] = [shuffledDeck[j], shuffledDeck[i]];
+    }
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...updatedOwner,
+          deck: shuffledDeck,
+          avatarZone: updatedOwner.avatarZone.map(item => item.instanceId === targetCard.instanceId
+            ? {
+                ...item,
+                isFaceUp: true,
+                isRested: false,
+                layerModifiers: [],
+                ...(stampedBy && stampedBy !== item.card.name ? { summonedByCardName: stampedBy } : {})
+              }
+            : item)
+        }
+      }
+    };
+    const baseSeq = next.gameEvents?.length ?? 0;
+    return recomputeContinuousEffects(appendGameEvents(next, [
+      { type: 'AVATAR_SUMMONED', instanceId: targetCard.instanceId, playerId: effect.playerId, eventId: `${next.id}:${baseSeq}:summon-deck:${targetCard.instanceId}` },
+      { type: 'DECK_SHUFFLED', playerId: effect.playerId, cardCount: shuffledDeck.length, eventId: `${next.id}:${baseSeq + 1}:shuffle-summon-deck:${targetCard.instanceId}` }
+    ]));
+  },
+  declare_alternative_win: ({ state, plan, effect }) => {
+    if (effect.kind !== 'declare_alternative_win') return null;
+    const winner = state.players[effect.winnerId];
+    if (!winner) return null;
+    if (effect.condition?.kind === 'OPPONENT_FACEDOWN_LIFE_AT_MOST') {
+      const targetPlayer = state.players[effect.condition.targetPlayerId];
+      if (!targetPlayer) return null;
+      const facedownCount = targetPlayer.lifeDeck.filter(l => !l.isFaceUp).length;
+      if (facedownCount > effect.condition.maxFacedown) {
+        const flipCount = effect.condition.fallbackFlipCount ?? 0;
+        if (flipCount <= 0) return state;
+        return defaultHandlers.flip_life({
+          state,
+          plan,
+          effect: { kind: 'flip_life', playerId: targetPlayer.id, face: 'up', count: flipCount, allowWhileCritical: true }
+        });
+      }
+    } else if (effect.condition?.kind === 'DARK_DIMENSION_NAMED_COUNT_AT_LEAST') {
+      const cond = effect.condition;
+      const player = state.players[cond.playerId];
+      if (!player) return null;
+      const count = player.darkDimension.filter(c => cardMatchesName(c, cond.nameIncludes)).length;
+      if (count < cond.minCount) return state;
+    } else if (effect.condition?.kind === 'SHINING_JOURNEY_TRIPTIKA') {
+      const player = state.players[effect.condition.playerId];
+      if (!player) return null;
+      const has3Triptika = player.magicZone.filter(c => cardMatchesName(c, 'พระไตรปิฎก')).length >= 3;
+      const hasAllPilgrims = ['พระถังซัมจั๋ง', 'ซุนหงอคง', 'ตือโป๊ยก่าย', 'ซัวเจ๋ง'].every(name =>
+        player.avatarZone.some(a => cardMatchesName(a, name)));
+      if (!has3Triptika || !hasAllPilgrims) return state;
+    }
+    const baseSeq = state.gameEvents?.length ?? 0;
+    const logged: GameState = {
+      ...state,
+      winnerId: effect.winnerId,
+      winReason: effect.reason,
+      eventLog: [
+        ...state.eventLog,
+        { timestamp: Date.now(), type: 'ALTERNATIVE_WIN', description: `${winner.name} ชนะเกมทันที (${effect.reason})`, actorId: plan.actorId }
+      ]
+    };
+    return appendGameEvents(logged, [{
+      type: 'ALTERNATIVE_WIN',
+      winnerId: effect.winnerId,
+      reason: effect.reason,
+      actorId: plan.actorId,
+      eventId: `${state.id}:${baseSeq}:alt-win:${effect.winnerId}`
+    }]);
+  },
+  bt05_059_black_code: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt05_059_black_code') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const targetPlayerId = effect.targetPlayerId ?? state.playerOrder.find(id =>
+      id !== effect.playerId && !(state.eliminatedPlayerIds ?? []).includes(id));
+    if (!targetPlayerId || !state.players[targetPlayerId]) return null;
+    let sacrifices: CardInstance[] = [];
+    if (effect.sacrificeIds && effect.sacrificeIds.length > 0) {
+      if (effect.sacrificeIds.length !== 4 || new Set(effect.sacrificeIds).size !== 4) return null;
+      const found = effect.sacrificeIds
+        .map(id => player.avatarZone.find(a => a.instanceId === id))
+        .filter((a): a is CardInstance => Boolean(a));
+      if (found.length !== 4) return null;
+      sacrifices = found;
+    } else {
+      const superAirAvatars = player.avatarZone.filter(a => cardMatchesName(a, 'Super Air'));
+      const seenNames = new Set<string>();
+      const uniqueSuperAir = superAirAvatars.filter(a => {
+        const effName = a.nameOverride ?? a.card.name;
+        if (seenNames.has(effName)) return false;
+        seenNames.add(effName);
+        return true;
+      });
+      const cherdchai = uniqueSuperAir.find(a => cardMatchesName(a, 'คุณเชิดชัย'));
+      const plane = uniqueSuperAir.find(a => a.instanceId !== cherdchai?.instanceId && cardMatchesName(a, 'เครื่องบิน'));
+      const others = uniqueSuperAir.filter(a => a.instanceId !== cherdchai?.instanceId && a.instanceId !== plane?.instanceId).slice(0, 2);
+      if (!cherdchai || !plane || others.length < 2) return null;
+      sacrifices = [cherdchai, plane, ...others];
+    }
+    const sacNames = sacrifices.map(a => a.nameOverride ?? a.card.name);
+    if (new Set(sacNames).size !== 4) return null;
+    if (!sacrifices.some(a => cardMatchesName(a, 'คุณเชิดชัย')) || !sacrifices.some(a => cardMatchesName(a, 'เครื่องบิน'))) return null;
+    if (!sacrifices.every(a => cardMatchesName(a, 'Super Air'))) return null;
+    let next = state;
+    for (const sac of sacrifices) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: sac.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(sac),
+        effectMove: true,
+        playerMandated: true
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+    return defaultHandlers.declare_alternative_win({
+      state: next,
+      plan,
+      effect: {
+        kind: 'declare_alternative_win',
+        winnerId: effect.playerId,
+        reason: 'รหัสดำ (ฝ่ายตรงข้ามมี LIFE Card คว่ำ 2 ใบหรือต่ำกว่า)',
+        condition: {
+          kind: 'OPPONENT_FACEDOWN_LIFE_AT_MOST',
+          targetPlayerId,
+          maxFacedown: 2,
+          fallbackFlipCount: 3
+        }
+      }
+    });
+  },
+  guess_top_deck: ({ state, plan, effect }) => {
+    if (effect.kind !== 'guess_top_deck') return null;
+    const targetPlayer = state.players[effect.targetPlayerId];
+    if (!targetPlayer) return null;
+    // Edge-case 1: if opponent/target deck has 0 cards, fizzle cleanly without hanging a prompt.
+    if (targetPlayer.deck.length === 0) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'TOP_DECK_GUESS_FIZZLED',
+            description: `${effect.sourceCardName ?? 'ประกาศทายท็อปเด็ค'}: Deck ของ ${targetPlayer.name} ไม่มีเหลือ (0 ใบ) — ความสามารถไม่ทำงาน`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    if (effect.declaredGuess) {
+      return applyTopDeckGuessOutcome(state, {
+        casterPlayerId: effect.casterPlayerId,
+        targetPlayerId: effect.targetPlayerId,
+        actorId: plan.actorId,
+        sourceInstanceId: effect.sourceInstanceId ?? plan.sourceInstanceId,
+        sourceCardName: effect.sourceCardName ?? 'Top-Deck Guess',
+        onMatchEffects: effect.onMatchEffects,
+        onMissEffects: effect.onMissEffects
+      }, effect.declaredGuess);
+    }
+    if (
+      state.pendingDeckChoice ||
+      state.pendingHellChoice ||
+      state.pendingModalChoice ||
+      state.pendingTopDeckGuess ||
+      state.pendingDeckSearchVerification ||
+      state.pendingEndPhaseDiscardPlayerId ||
+      state.reactionWindow
+    ) {
+      return null;
+    }
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    const sourceCard = effect.sourceInstanceId
+      ? findAnyCardInState(state, effect.sourceInstanceId)
+      : plan.sourceInstanceId
+        ? findAnyCardInState(state, plan.sourceInstanceId)
+        : undefined;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingTopDeckGuess: {
+        id: `${state.id}:${expectedRevision}:top-deck-guess:${effect.casterPlayerId}`,
+        casterPlayerId: effect.casterPlayerId,
+        targetPlayerId: effect.targetPlayerId,
+        actorId: plan.actorId,
+        ...(effect.sourceInstanceId ?? plan.sourceInstanceId ? { sourceInstanceId: effect.sourceInstanceId ?? plan.sourceInstanceId } : {}),
+        sourceCardName: effect.sourceCardName ?? sourceCard?.card.name ?? 'ประกาศประเภทของการ์ดใบบนสุด',
+        allowedGuesses: ['Avatar', 'Magic', 'Construct'],
+        scoutCount: effect.scoutCount ?? 1,
+        onMatchEffects: effect.onMatchEffects,
+        onMissEffects: effect.onMissEffects,
+        ...(effect.cleanupMagicToHell ? { cleanupMagicToHell: true } : {}),
+        expectedRevision
       }
     };
   }
@@ -4387,6 +4688,7 @@ function resolveEffectPlanInTransaction(
   };
   if (plan.sequence) {
     for (const step of plan.sequence) {
+      if (staged.winnerId) break;
       if (step.kind === 'cost') {
         const paid = applyCost(staged, step.cost);
         if (!paid) return fail(state, 'cost cannot be paid');
@@ -4394,15 +4696,19 @@ function resolveEffectPlanInTransaction(
       } else if (!applyEffect(step.effect)) {
         return fail(state, `effect handler rejected ${step.effect.kind}`);
       }
+      if (staged.winnerId) break;
     }
   } else {
     for (const cost of plan.costs ?? []) {
+      if (staged.winnerId) break;
       const paid = applyCost(staged, cost);
       if (!paid) return fail(state, 'cost cannot be paid');
       staged = paid;
     }
     for (const effect of plan.effects) {
+      if (staged.winnerId) break;
       if (!applyEffect(effect)) return fail(state, `effect handler rejected ${effect.kind}`);
+      if (staged.winnerId) break;
     }
   }
   return { ok: true, state: staged, logs: [] };
@@ -4426,7 +4732,8 @@ export function resolveEffectPlan(
       (effect.kind === 'search_deck' && effect.instanceIds.length === 0) ||
       (effect.kind === 'summon_from_hell' && !effect.instanceId) ||
       (effect.kind === 'kd01_015_choice' && !effect.mode) ||
-      (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length);
+      (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length) ||
+      (effect.kind === 'guess_top_deck' && !effect.declaredGuess);
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -4458,4 +4765,177 @@ export function resolveEffectPlan(
   }, events);
   if (transaction.ok === false) return fail(state, failure?.reason ?? transaction.reason);
   return { ok: true, state: abortCombatIfParticipantsMissing(transaction.state), logs: [] };
+}
+
+function substituteGuessPlaceholders(
+  effect: EffectDefinition,
+  scoutedTopId: string,
+  sourceInstanceId: string,
+  battleTargetId: string
+): EffectDefinition {
+  const replaceStr = (value: string): string =>
+    value === '__SCOUTED_TOP_CARD__'
+      ? scoutedTopId
+      : value === '__SOURCE_CARD__'
+        ? sourceInstanceId
+        : value === '__BATTLE_TARGET__'
+          ? battleTargetId
+          : value;
+  const clone = structuredClone(effect) as Record<string, unknown>;
+  for (const key of Object.keys(clone)) {
+    const val = clone[key];
+    if (typeof val === 'string') {
+      clone[key] = replaceStr(val);
+    } else if (Array.isArray(val)) {
+      clone[key] = val.map(item => (typeof item === 'string' ? replaceStr(item) : item));
+    }
+  }
+  if (clone.kind === 'if_condition') {
+    clone.thenEffects = (clone.thenEffects as EffectDefinition[]).map(sub =>
+      substituteGuessPlaceholders(sub, scoutedTopId, sourceInstanceId, battleTargetId));
+    if (Array.isArray(clone.elseEffects)) {
+      clone.elseEffects = (clone.elseEffects as EffectDefinition[]).map(sub =>
+        substituteGuessPlaceholders(sub, scoutedTopId, sourceInstanceId, battleTargetId));
+    }
+  }
+  return clone as unknown as EffectDefinition;
+}
+
+function applyTopDeckGuessOutcome(
+  state: GameState,
+  context: {
+    casterPlayerId: string;
+    targetPlayerId: string;
+    actorId: string;
+    sourceInstanceId?: string;
+    sourceCardName: string;
+    onMatchEffects: EffectDefinition[];
+    onMissEffects: EffectDefinition[];
+  },
+  declaredGuess: import('./types').TopDeckGuessType
+): GameState | null {
+  const targetPlayer = state.players[context.targetPlayerId];
+  const caster = state.players[context.casterPlayerId];
+  if (!targetPlayer || !caster) return null;
+  if (targetPlayer.deck.length === 0) {
+    return {
+      ...state,
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'TOP_DECK_GUESS_FIZZLED',
+          description: `${context.sourceCardName}: Deck ของ ${targetPlayer.name} ไม่มีเหลือ (0 ใบ) — ความสามารถไม่ทำงาน`,
+          actorId: context.actorId
+        }
+      ]
+    };
+  }
+  const topCard = targetPlayer.deck[0];
+  const matched = topCard.card.type === declaredGuess;
+  const baseSeq = state.gameEvents?.length ?? 0;
+  let staged: GameState = appendGameEvents({
+    ...state,
+    eventLog: [
+      ...state.eventLog,
+      {
+        timestamp: Date.now(),
+        type: 'TOP_DECK_GUESSED',
+        description: `${caster.name} ประกาศ "${declaredGuess}" — สอดแนมใบบนสุดพบ "${topCard.card.name}" (${topCard.card.type}) → ${matched ? 'ทายถูก!' : 'ทายผิด'}`,
+        actorId: context.casterPlayerId
+      }
+    ]
+  }, [
+    {
+      type: 'DECK_SCOUTED',
+      deckOwnerId: context.targetPlayerId,
+      viewerId: context.casterPlayerId,
+      cardInstanceIds: [topCard.instanceId],
+      eventId: `${state.id}:${baseSeq}:guess-scout:${topCard.instanceId}`
+    },
+    {
+      type: 'TOP_DECK_GUESSED',
+      casterPlayerId: context.casterPlayerId,
+      targetPlayerId: context.targetPlayerId,
+      declaredType: declaredGuess,
+      matched,
+      revealedInstanceId: topCard.instanceId,
+      eventId: `${state.id}:${baseSeq + 1}:guess-result:${topCard.instanceId}:${declaredGuess}`
+    }
+  ]);
+
+  const branchEffects = matched ? context.onMatchEffects : context.onMissEffects;
+  const plan: EffectPlan = {
+    actorId: context.actorId,
+    effects: [],
+    ...(context.sourceInstanceId ? { sourceInstanceId: context.sourceInstanceId } : {})
+  };
+  const battleTargetId = staged.battleContext?.targetInstanceId ?? '';
+  for (const rawSub of branchEffects) {
+    if (staged.winnerId) break;
+    const sub = substituteGuessPlaceholders(rawSub, topCard.instanceId, context.sourceInstanceId ?? '', battleTargetId);
+    const err = validateEffectPreconditions(staged, sub);
+    if (err) continue;
+    const handler = defaultHandlers[sub.kind];
+    if (!handler) continue;
+    const next = handler({ state: staged, plan, effect: sub });
+    if (next && typeof next === 'object' && next.players) {
+      staged = next;
+    }
+  }
+  return staged;
+}
+
+/** Resolves a pending zero-leak top-deck guess on the authoritative state (Local, AI, or Online Host). */
+export function resolveTopDeckGuess(
+  state: GameState,
+  playerId: string,
+  declaredGuess: import('./types').TopDeckGuessType,
+  expectedRevision: number,
+  commandId?: string
+): EffectResolution {
+  const pending = state.pendingTopDeckGuess;
+  if (!pending || pending.casterPlayerId !== playerId) {
+    return fail(state, 'No authorized pending top-deck guess');
+  }
+  if (!Number.isSafeInteger(expectedRevision) || pending.expectedRevision !== expectedRevision || state.stateRevision !== expectedRevision) {
+    return fail(state, 'Stale top-deck guess revision');
+  }
+  if (!pending.allowedGuesses.includes(declaredGuess)) {
+    return fail(state, 'Invalid declared card type');
+  }
+  if (commandId && state.processedCommandIds?.includes(commandId)) {
+    return fail(state, 'Duplicate top-deck guess command');
+  }
+
+  let failure: EffectResolution | null = null;
+  const events: import('./gameEvents').GameEvent[] = [{
+    type: 'EFFECT_RESOLVED',
+    actorId: pending.actorId,
+    effectKind: 'guess_top_deck',
+    eventId: `${state.id}:${state.gameEvents?.length ?? 0}:guess_top_deck:${pending.id}:${declaredGuess}`
+  }];
+  const transaction = runGameTransaction(state, draft => {
+    let working: GameState = {
+      ...draft,
+      pendingTopDeckGuess: undefined,
+      stateRevision: expectedRevision + 1,
+      ...(commandId ? { processedCommandIds: [...(draft.processedCommandIds ?? []), commandId].slice(-128) } : {})
+    };
+    const outcome = applyTopDeckGuessOutcome(working, pending, declaredGuess);
+    if (!outcome) {
+      failure = fail(state, 'Failed to apply top-deck guess outcome');
+      return null;
+    }
+    working = outcome;
+    if (pending.cleanupMagicToHell && pending.sourceInstanceId) {
+      working = cleanupResolvingMagicToHell(working, pending.actorId, pending.sourceInstanceId);
+    }
+    return working;
+  }, events, { allowPendingPlayerChoice: true });
+
+  if (transaction.ok === false) return fail(state, failure?.reason ?? transaction.reason);
+  const resolved = abortCombatIfParticipantsMissing(transaction.state);
+  const topLog = resolved.eventLog[resolved.eventLog.length - 1]?.description;
+  return { ok: true, state: resolved, logs: topLog ? [topLog] : [] };
 }

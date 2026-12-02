@@ -35,7 +35,8 @@ export const AI_TIMING_EVENTS = [
   'EXACT_COST',
   'DECK_MILLED',
   'ON_KILL_AVATAR',
-  'CONSTRUCT_DESTROYED'
+  'CONSTRUCT_DESTROYED',
+  'DUO_ENTERED'
 ] as const;
 
 export const AI_EFFECT_KINDS = [
@@ -84,6 +85,8 @@ export const AI_EFFECT_KINDS = [
   'grant_destruction_shield',
   'grant_control_change_immunity',
   'roll_dice',
+  'declare_alternative_win',
+  'guess_top_deck',
   'modal_choice'
 ] as const;
 
@@ -310,7 +313,9 @@ const leafEffectVariants = [
     selectionMin: z.number().int().min(0).max(20).optional(),
     selectionMax: z.number().int().min(0).max(20).optional(),
     selectionSelector: selectorSchema.optional(),
-    unselectedDeckPosition: z.enum(['top', 'bottom', 'shuffle']).optional()
+    unselectedDeckPosition: z.enum(['top', 'bottom', 'shuffle']).optional(),
+    topOrderAllowed: z.boolean().optional(),
+    bottomOrderAllowed: z.boolean().optional()
   }),
   z.object({ kind: z.literal('mill_self'), count: z.number().int().min(1).max(20) }),
   z.object({ kind: z.literal('mill_cards'), player: z.enum(['self', 'opponent']), count: z.number().int().min(1).max(20) }),
@@ -346,6 +351,11 @@ const leafEffectVariants = [
   z.object({
     kind: z.literal('grant_control_change_immunity'),
     target: z.enum(['selected_avatar', 'source_avatar']).optional()
+  }),
+  z.object({
+    kind: z.literal('declare_alternative_win'),
+    winner: z.enum(['self', 'opponent']).default('self'),
+    reason: z.string().min(1).max(200)
   })
 ] as const;
 
@@ -370,10 +380,19 @@ const rollDiceEffectSchema = z.object({
   destination: z.enum(['hand', 'deck_top', 'deck_bottom', 'hell']).optional()
 });
 
+const guessTopDeckEffectSchema = z.object({
+  kind: z.literal('guess_top_deck'),
+  player: z.enum(['self', 'opponent']).default('opponent'),
+  scoutCount: z.number().int().min(1).max(5).default(1),
+  onMatchEffects: z.array(leafEffectSchema).max(6).default([]),
+  onMissEffects: z.array(leafEffectSchema).max(6).default([])
+});
+
 const nonModalEffectSchema = z.discriminatedUnion('kind', [
   ...leafEffectVariants,
   ifConditionEffectSchema,
-  rollDiceEffectSchema
+  rollDiceEffectSchema,
+  guessTopDeckEffectSchema
 ]);
 
 /** Mirrors `ContinuousPowerEffect` from types.ts — no new aura primitives. */
@@ -409,6 +428,7 @@ const effectSchema = z.discriminatedUnion('kind', [
   ...leafEffectVariants,
   ifConditionEffectSchema,
   rollDiceEffectSchema,
+  guessTopDeckEffectSchema,
   z.object({
     kind: z.literal('modal_choice'),
     promptLabel: z.string().min(1).max(200),

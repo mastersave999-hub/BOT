@@ -24,7 +24,7 @@ import { requestGeminiText } from './geminiClient';
  */
 
 /** Bumped whenever COMPILE_SYSTEM_PROMPT or COMPILE_RESPONSE_SCHEMA changes. */
-export const EFFECT_COMPILER_PROMPT_VERSION = '8';
+export const EFFECT_COMPILER_PROMPT_VERSION = '9';
 
 const nameRefSchema = {
   type: 'OBJECT',
@@ -144,6 +144,11 @@ const leafEffectProperties = {
   selectionMax: { type: 'INTEGER' },
   selectionSelector: selectorSchema,
   unselectedDeckPosition: { type: 'STRING', enum: ['top', 'bottom', 'shuffle'] },
+  topOrderAllowed: { type: 'BOOLEAN' },
+  bottomOrderAllowed: { type: 'BOOLEAN' },
+  winner: { type: 'STRING', enum: ['self', 'opponent'] },
+  reason: { type: 'STRING' },
+  scoutCount: { type: 'INTEGER' },
   rested: { type: 'BOOLEAN' },
   powerAtMost: { type: 'INTEGER' },
   costAtMost: { type: 'INTEGER' },
@@ -311,7 +316,7 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
    - สร้าง Token: "create_token" (ใช้ฟิลด์ tokenName="ชื่อToken", power, color, symbol, count, rested)
    - ธรณีสูบ (ส่งใบบนสุด Deck ลงนรก): "mill_self" (count) หรือ "mill_cards" (player:"self"|"opponent", count)
    - ทิ้งการ์ดบนมือเป็นผล: "discard_cards" (player:"self"|"opponent", count, random)
-   - สอดแนมใบบนสุด Deck: "scout_cards" (count, destination, deckPosition, selectionMin, selectionMax, unselectedDeckPosition)
+   - สอดแนมใบบนสุด Deck: "scout_cards" (count, destination, deckPosition, selectionMin, selectionMax, unselectedDeckPosition, topOrderAllowed, bottomOrderAllowed)
    - หงาย/คว่ำ LIFE (สร้างดาเมจหรือฮีล): "flip_life" (face:"up"|"down", count, player:"self"|"opponent", allowWhileCritical:false)
    - จับนอน/เปลี่ยนเป็นสภาพตื่น: "set_avatar_rest" (target:"selected_avatar"|"source_avatar"|"all_opponent_avatars"|"all_own_avatars", rested:true/false)
    - ทำให้ความสามารถไร้ผล: "blank_avatar_abilities" (target:"selected_avatar"|"all_field")
@@ -321,7 +326,9 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
    - มอบ Keyword ("ลูกฮึด", "สามัคคี", "เตะไข่", "ทะลวง", "อมตะ", "โล่มนุษย์", "แทงหลัง"): "grant_keyword" (keyword, target)
    - เงื่อนไข "ถ้า..."/"หาก...": ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น avatar_name, avatar_symbol, avatar_color, hell_count (ใส่ uniqueNames:true เมื่อ "ชื่อแตกต่างกัน"), zone_count, construct_name, critical, face_up_life, power_threshold (target:"self"|"any_own_avatar", comparison:"at_least"|"at_most", value), cost_comparison (comparison:"less_than_self"|"greater_than_self"|"at_most", value) (ทุก condition ต้องมี controller:"self"|"opponent")
    - เพิ่ม POWER ตามการ์ดในนรกทุกๆ N ใบหรือชื่อไม่ซ้ำ ("ต่อ ... ทุกๆ 10 ใบในนรก"): ใช้ modify_power พร้อม scalePerHellCards: {controller:"self"|"opponent", everyN, cardType?, nameIncludes?, uniqueNames?}
-   - Event Trigger พิเศษ: "ถูกธรณีสูบตกนรก" ใช้ event="DECK_MILLED" (eventSubject:"SOURCE"), "เมื่อ Avatar ใบนี้ทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้" ใช้ event="ON_KILL_AVATAR" (eventSubject:"SOURCE"), "เมื่อ Construct ถูกทำลาย" ใช้ event="CONSTRUCT_DESTROYED"
+   - Event Trigger พิเศษ: "ถูกธรณีสูบตกนรก" ใช้ event="DECK_MILLED" (eventSubject:"SOURCE"), "เมื่อ Avatar ใบนี้ทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้" ใช้ event="ON_KILL_AVATAR" (eventSubject:"SOURCE"), "เมื่อ Construct ถูกทำลาย" ใช้ event="CONSTRUCT_DESTROYED", "เมื่อเข้าสู่สถานะ คู่หู / [Link]" ใช้ event="DUO_ENTERED" (eventSubject:"SOURCE")
+   - ทายประเภทการ์ดใบบนสุดแล้วสอดแนม ("ประกาศประเภทของการ์ดใบบนสุดของ Deck ฝ่ายตรงข้าม จากนั้น สอดแนม..."): ใช้ kind="guess_top_deck" (player:"opponent", scoutCount:1, onMatchEffects:[...], onMissEffects:[...])
+   - ชนะเกมทันที ("ถือว่าเราชนะเกมทันที" / "ชนะเกมนี้ทันที"): ใช้ kind="declare_alternative_win" (winner:"self", reason:"...")
    - "เลือกปฏิบัติ :" ที่มี 1), 2): ใช้ kind="modal_choice" พร้อม promptLabel, options (อาเรย์ของตัวเลือก แต่ละตัวเลือกเป็นอาเรย์ของ clause ที่ sourceText คัดลอกตรงตัวอักษร) และ executeAllIf (ถ้ามี)
    - ทอยลูกเต๋า ("ทอยลูกเต๋า N ครั้ง"): ใช้ kind="roll_dice" (count: 1 หรือ 2)
      * ออกคู่/ออกคี่: mode="even_odd", onMatchEffects=[ผลเมื่อออกคู่], onMissEffects=[ผลเมื่อออกคี่]
@@ -702,6 +709,17 @@ function normalizeEffect(raw: unknown, mainEffect: string): { effect: unknown; l
     if (obj.targetValue !== undefined) obj.targetValue = toInt(obj.targetValue);
     if (obj.count === undefined) obj.count = 1;
     if (obj.mode === undefined) obj.mode = 'even_odd';
+    if (Array.isArray(obj.onMatchEffects)) {
+      obj.onMatchEffects = obj.onMatchEffects.map(sub => normalizeEffect(sub, mainEffect).effect);
+    }
+    if (Array.isArray(obj.onMissEffects)) {
+      obj.onMissEffects = obj.onMissEffects.map(sub => normalizeEffect(sub, mainEffect).effect);
+    }
+  }
+  if (obj.kind === 'guess_top_deck') {
+    if (obj.player === undefined) obj.player = 'opponent';
+    if (obj.scoutCount !== undefined) obj.scoutCount = toInt(obj.scoutCount);
+    else obj.scoutCount = 1;
     if (Array.isArray(obj.onMatchEffects)) {
       obj.onMatchEffects = obj.onMatchEffects.map(sub => normalizeEffect(sub, mainEffect).effect);
     }

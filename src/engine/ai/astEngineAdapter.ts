@@ -86,6 +86,8 @@ export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'grant_control_change_immunity',
   'if_condition',
   'roll_dice',
+  'declare_alternative_win',
+  'guess_top_deck',
   'modal_choice'
 ] as const;
 
@@ -828,7 +830,9 @@ function compileEffectStep(
         ...(effect.deckPosition ? { deckPosition: effect.deckPosition } : {}),
         selectionMin: effect.selectionMin ?? 0,
         selectionMax: maxSelect,
-        ...(effect.unselectedDeckPosition ? { unselectedDeckPosition: effect.unselectedDeckPosition } : {})
+        ...(effect.unselectedDeckPosition ? { unselectedDeckPosition: effect.unselectedDeckPosition } : {}),
+        ...(effect.topOrderAllowed || (effect.destination === 'deck' && effect.deckPosition === 'top') ? { topOrderAllowed: true } : {}),
+        ...(effect.bottomOrderAllowed ? { bottomOrderAllowed: true } : {})
       } };
     }
     case 'search_deck_to_hand': {
@@ -1328,6 +1332,47 @@ function compileEffectStep(
     }
     case 'cancel_pending_magic':
       return { ok: true, effect: { kind: 'cancel_pending_magic' } };
+    case 'declare_alternative_win': {
+      const winnerId = conditionPlayerId(state, effect.winner ?? 'self', actorId);
+      if (!winnerId) {
+        return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" declares win for "${effect.winner}" but surviving opponents are ambiguous`);
+      }
+      return { ok: true, effect: { kind: 'declare_alternative_win', winnerId, reason: effect.reason } };
+    }
+    case 'guess_top_deck': {
+      const targetPlayerId = conditionPlayerId(state, effect.player ?? 'opponent', actorId);
+      if (!targetPlayerId) {
+        return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" guesses top deck of "${effect.player}" but surviving opponents are ambiguous`);
+      }
+      const onMatchEffects: EffectDefinition[] = [];
+      for (const sub of effect.onMatchEffects ?? []) {
+        const compiled = compileEffectStep(state, clause, sub as AstEffect, actorId, context, targetQueue, candidates, sharedAvatarTarget);
+        if (compiled.ok === false) return compiled;
+        if (compiled.effects) onMatchEffects.push(...compiled.effects);
+        else if (compiled.effect) onMatchEffects.push(compiled.effect);
+      }
+      const onMissEffects: EffectDefinition[] = [];
+      for (const sub of effect.onMissEffects ?? []) {
+        const compiled = compileEffectStep(state, clause, sub as AstEffect, actorId, context, targetQueue, candidates, sharedAvatarTarget);
+        if (compiled.ok === false) return compiled;
+        if (compiled.effects) onMissEffects.push(...compiled.effects);
+        else if (compiled.effect) onMissEffects.push(compiled.effect);
+      }
+      const hasDeckCards = (state.players[targetPlayerId]?.deck.length ?? 0) > 0;
+      return {
+        ok: true,
+        ...(hasDeckCards ? { pendingChoice: true } : {}),
+        effect: {
+          kind: 'guess_top_deck',
+          casterPlayerId: actorId,
+          targetPlayerId,
+          ...(context.sourceInstanceId ? { sourceInstanceId: context.sourceInstanceId } : {}),
+          scoutCount: effect.scoutCount ?? 1,
+          onMatchEffects,
+          onMissEffects
+        }
+      };
+    }
     case 'relocate_to_magic_zone': {
       const bound = bindSelectedOrSourceTarget(clause, effect, context, targetQueue, candidates, sharedAvatarTarget);
       if (bound.ok === false) return bound;

@@ -575,7 +575,7 @@ const ZONES: readonly PlayerZone[] = ['deck', 'hand', 'lifeDeck', 'avatarZone', 
 export function changeAvatarControl(state: GameState, actorId: string, instanceId: string, controllerId: string): ZoneMoveResult {
   const invalid = validateGameState(state);
   if (invalid) return { ok: false, state, reason: invalid };
-  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
+  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingTopDeckGuess || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
   if (!state.players[actorId] || !state.players[controllerId]) return { ok: false, state, reason: 'Actor or new controller does not exist' };
   const sourcePlayerId = state.playerOrder.find(playerId => state.players[playerId]?.avatarZone.some(item => item.instanceId === instanceId));
   const avatar = sourcePlayerId ? state.players[sourcePlayerId].avatarZone.find(item => item.instanceId === instanceId) : undefined;
@@ -616,7 +616,7 @@ export function changeAvatarControl(state: GameState, actorId: string, instanceI
 export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest): ZoneMoveResult {
   const invalid = validateGameState(state);
   if (invalid) return { ok: false, state, reason: invalid };
-  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
+  if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingTopDeckGuess || state.pendingDeckSearchVerification) return { ok: false, state, reason: 'A Deck operation choice is pending' };
   if (state.pendingExitPrevention && !request.skipExitPrevention) return { ok: false, state, reason: 'Exit-prevention choice is pending' };
   if (state.pendingDestructionReplacement && !request.skipReplacement) return { ok: false, state, reason: 'Destruction replacement choice is pending' };
   let card: CardInstance | undefined;
@@ -757,6 +757,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       layerModifiers: [],
       nameOverride: undefined,
       symbolOverride: undefined,
+      summonedByCardName: undefined,
       basePowerMod: undefined,
       abilitiesBlankedUntilTurnNumber: undefined,
       placedOnMagicZoneTurn: undefined,

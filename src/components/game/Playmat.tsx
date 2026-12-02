@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { GameState, CardInstance, Card, DeferredReactionAction, ManualOverrideAction, ManualOverrideContext } from '../../engine/types';
+import { GameState, CardInstance, Card, DeferredReactionAction, ManualOverrideAction, ManualOverrideContext, TopDeckGuessType } from '../../engine/types';
 import {
   isReactionCommandCurrent,
   isEndPhaseDiscardCommandCurrent,
@@ -10,6 +10,7 @@ import {
   isDeckChoiceCommandCurrent,
   isHellChoiceCommandCurrent,
   isModalChoiceCommandCurrent,
+  isTopDeckGuessCommandCurrent,
   isManualOverrideCommandCurrent,
   isGameStateValidForSync,
   isLegalGameStateSync,
@@ -75,6 +76,7 @@ import {
 import { resolveDeckChoice, type DeckOperationResult } from '../../engine/deckOperations';
 import { resolveHellChoice } from '../../engine/hellChoice';
 import { resolveModalChoice, type ModalChoiceResolution } from '../../engine/modalChoice';
+import { resolveTopDeckGuess } from '../../engine/effectResolver';
 import {
   approveManualOverride,
   autoApproveManualOverride,
@@ -126,6 +128,7 @@ import {
   DeckChoiceModal,
   HellChoiceModal,
   ModalChoiceModal,
+  TopDeckGuessModal,
   ManualOverrideBanner,
   ManualOverrideControls
 } from './Phase5Modals';
@@ -1172,6 +1175,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         finishModalChoice(resolved, senderPlayerId);
         return;
       }
+      if (msg.type === 'TOP_DECK_GUESS_COMMAND') {
+        if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
+        if (!isTopDeckGuessCommandCurrent(gameState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync();
+          return;
+        }
+        const resolved = resolveTopDeckGuess(gameState, senderPlayerId, msg.command.declaredGuess, msg.command.expectedRevision, msg.command.commandId);
+        if (!resolved.ok) {
+          sendAuthoritativeResync();
+          return;
+        }
+        const topLog = resolved.logs[0];
+        if (topLog) showNotification(topLog);
+        setGameState(openAvatarSummonedWindowForNewAvatars(gameState, resolved.state));
+        setSubmittedChoiceRevision(null);
+        return;
+      }
       if (msg.type === 'MANUAL_OVERRIDE_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
         if (!isManualOverrideCommandCurrent(gameState, msg.command, senderPlayerId)) {
@@ -1270,6 +1290,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         msg.state.pendingDeckChoice ||
         msg.state.pendingHellChoice ||
         msg.state.pendingModalChoice ||
+        msg.state.pendingTopDeckGuess ||
         msg.state.pendingEndPhaseDiscardPlayerId ||
         msg.state.pendingExitPrevention ||
         msg.state.pendingManualOverride
@@ -1277,7 +1298,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       const localHasOwnChoice = !!(
         gameState.pendingDeckChoice?.authorizedViewerId === meId ||
         gameState.pendingHellChoice?.authorizedViewerId === meId ||
-        gameState.pendingModalChoice?.authorizedViewerId === meId
+        gameState.pendingModalChoice?.authorizedViewerId === meId ||
+        gameState.pendingTopDeckGuess?.casterPlayerId === meId
       );
       const isStrictlyOlderSameTurn =
         incomingRev < localRev ||
@@ -1353,7 +1375,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         baselineStateRef.current = null;
       }
       setGameState(nextState);
-      setWinnerName(msg.winner);
+      setWinnerName(
+        msg.winner ??
+        (nextState.winnerId ? (nextState.players[nextState.winnerId]?.name ?? nextState.winnerId) : null)
+      );
       const incomingTurnPlayerId = nextState.playerOrder[nextState.currentTurnPlayerIndex];
       const incomingPendingAttackerId =
         !nextState.reactionWindow &&
@@ -1372,7 +1397,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         !!nextState.reactionWindow ||
         !!nextState.pendingDeckChoice ||
         !!nextState.pendingHellChoice ||
-        !!nextState.pendingModalChoice;
+        !!nextState.pendingModalChoice ||
+        !!nextState.pendingTopDeckGuess;
       if (stateShiftedContext) {
         setPendingAbility(null);
         setPendingCost(null);
@@ -1392,6 +1418,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       offPeerLeft?.();
     };
   }, [gameState, isHost, link, meId, winnerName]);
+
+  // Propagate authoritative GameState.winnerId (e.g. Super Air รหัสดำ alternative win) to the Victory Modal.
+  useEffect(() => {
+    if (!gameState.winnerId || winnerName) return;
+    setWinnerName(gameState.players[gameState.winnerId]?.name ?? gameState.winnerId);
+  }, [gameState.winnerId, gameState.players, winnerName]);
 
   // Host only: a guest who dropped out of an Ad-Mua match is eliminated, even if a stale sync re-adds them.
   useEffect(() => {
@@ -1428,7 +1460,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     );
     const prevCounts = prevDeckCountsRef.current;
     prevDeckCountsRef.current = currentCounts;
-    if (winnerName || gameState.pendingMulliganPlayerId) return;
+    if (winnerName || gameState.winnerId || gameState.pendingMulliganPlayerId) return;
     if (isOnline && !isHost) return;
     const newlyEmptied = gameState.playerOrder.some(
       pid => (prevCounts[pid] ?? 0) > 0 && currentCounts[pid] === 0
@@ -1457,7 +1489,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   useEffect(() => {
     if (!link) return;
     if (gameState === initialGameStateRef.current || gameState === baselineStateRef.current) return;
-    link.send({ type: 'SYNC', state: gameState, winner: winnerName });
+    const effectiveWinner = winnerName ?? (gameState.winnerId ? (gameState.players[gameState.winnerId]?.name ?? gameState.winnerId) : null);
+    link.send({ type: 'SYNC', state: gameState, winner: effectiveWinner });
   }, [gameState, winnerName, link]);
 
   // Local matches autosave so a page reload can resume the unfinished match (see HomeShell).
@@ -3171,6 +3204,30 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
     const resolved = resolveModalChoice(gameState, meId, selectedOptionIndex, pending.expectedRevision, commandId);
     finishModalChoice(resolved, meId);
+  };
+
+  const submitTopDeckGuess = (declaredGuess: TopDeckGuessType) => {
+    const pending = gameState.pendingTopDeckGuess;
+    if (!pending || pending.casterPlayerId !== meId || gameState.winnerId) return;
+    if (submittedChoiceRevision === pending.expectedRevision) return;
+    const commandId = globalThis.crypto.randomUUID();
+    if (link && !isHost) {
+      setSubmittedChoiceRevision(pending.expectedRevision);
+      link.send({
+        type: 'TOP_DECK_GUESS_COMMAND',
+        command: { playerId: meId, commandId, expectedRevision: pending.expectedRevision, declaredGuess }
+      });
+      return;
+    }
+    const resolved = resolveTopDeckGuess(gameState, meId, declaredGuess, pending.expectedRevision, commandId);
+    if (!resolved.ok) {
+      showNotification(resolved.reason ?? 'ไม่สามารถทายท็อปเด็คได้');
+      return;
+    }
+    const topLog = resolved.logs[0];
+    if (topLog) showNotification(topLog);
+    setGameState(openAvatarSummonedWindowForNewAvatars(gameState, resolved.state));
+    setSubmittedChoiceRevision(null);
   };
 
   // Phase 5/8: Hybrid manual fallback with anti-cheat opponent approval.
@@ -6534,6 +6591,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             <Flame className="w-12 h-12 text-amber-400 mx-auto" aria-hidden="true" />
             <h2 className="text-2xl font-black text-amber-400">จบการประลอง!</h2>
             <p className="text-sm text-slate-200">ผู้ชนะคือ: <b className="text-emerald-400">{winnerName}</b></p>
+            {gameState.winReason && (
+              <p className="text-xs text-amber-300/90 bg-amber-950/40 border border-amber-500/30 rounded-lg px-3 py-1.5">
+                {gameState.winReason}
+              </p>
+            )}
             {isOnline && (
               <div className="space-y-2">
                 {rematchVotes.length > 0 && (
@@ -6625,6 +6687,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           pending={gameState.pendingModalChoice}
           submitted={submittedChoiceRevision === gameState.pendingModalChoice.expectedRevision}
           onConfirm={submitModalChoice}
+        />
+      )}
+
+      {/* Zero-leak Top-Deck Guess prompt ("ประกาศประเภทของการ์ดใบบนสุด...") */}
+      {!winnerName && !gameState.winnerId && gameState.pendingTopDeckGuess && gameState.pendingTopDeckGuess.casterPlayerId === meId && (
+        <TopDeckGuessModal
+          pending={gameState.pendingTopDeckGuess}
+          state={gameState}
+          submitted={submittedChoiceRevision === gameState.pendingTopDeckGuess.expectedRevision}
+          onConfirm={submitTopDeckGuess}
         />
       )}
 
