@@ -23,6 +23,7 @@ export interface PendingAiInteractivePrompt {
   triggerEvent?: 'AVATAR_SUMMONED' | 'ATTACK_DECLARED' | 'AVATAR_DESTROYED';
   includeJuti?: boolean;
   selectedModalOptionIndex?: number;
+  finalizeMagicCast?: boolean;
 }
 
 interface AiInteractivePromptModalProps {
@@ -66,6 +67,8 @@ function findCardForPrompt(
     if (hellCard) return { card: hellCard, ownerName, zoneLabel: 'นรก' };
     const deckCard = player.deck.find(c => c.instanceId === instanceId);
     if (deckCard) return { card: deckCard, ownerName, zoneLabel: 'Deck' };
+    const darkCard = player.darkDimension.find(c => c.instanceId === instanceId);
+    if (darkCard) return { card: darkCard, ownerName, zoneLabel: 'มิติมืด' };
   }
   return undefined;
 }

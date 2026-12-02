@@ -37,6 +37,7 @@ export const AI_TIMING_EVENTS = [
 
 export const AI_EFFECT_KINDS = [
   'draw_self',
+  'draw_cards',
   'modify_power',
   'schedule_avatar_destruction',
   'set_power',
@@ -47,6 +48,7 @@ export const AI_EFFECT_KINDS = [
   'search_deck_or_hell_to_hand',
   'recover_from_hell',
   'summon_from_hell',
+  'summon_from_hand',
   'banish_from_hell',
   'search_deck',
   'return_to_hand',
@@ -63,6 +65,10 @@ export const AI_EFFECT_KINDS = [
   'sacrifice_avatar',
   'scout_cards',
   'mill_self',
+  'mill_cards',
+  'discard_cards',
+  'set_avatar_rest',
+  'blank_avatar_abilities',
   'cancel_pending_magic',
   'grant_keyword',
   'relocate_to_magic_zone',
@@ -94,11 +100,16 @@ const selectorSchema = z.object({
   cardTypes: z.array(z.string().min(1).max(40)).max(6),
   zones: z.array(z.enum(['บนสนาม', 'ในนรก', 'ในมิติดำ', 'จาก Deck', 'บนมือ', 'LIFE', 'Magic Zone', 'Avatar Zone', 'Construct Zone', 'Land Magic Zone'])).max(5),
   name: nameReferenceSchema.optional(),
+  alternateNames: z.array(nameReferenceSchema).max(6).optional(),
   symbol: z.string().min(1).max(60).optional(),
   color: z.string().min(1).max(40).optional(),
   cost: z.object({
     comparison: z.enum(['at_most', 'at_least']),
     value: z.number().int().min(0).max(99)
+  }).optional(),
+  power: z.object({
+    comparison: z.enum(['at_most', 'at_least']),
+    value: z.number().int().min(0).max(999)
   }).optional(),
   rested: z.boolean().optional(),
   keywords: z.array(z.string().min(1).max(40)).max(6).optional()
@@ -158,22 +169,23 @@ const durationSchema = z.enum(['END_OF_BATTLE', 'END_OF_TURN', 'NEXT_DRAW_PHASE'
 
 const leafEffectVariants = [
   z.object({ kind: z.literal('draw_self'), count: z.number().int().min(0).max(20) }),
+  z.object({ kind: z.literal('draw_cards'), player: z.enum(['self', 'opponent']), count: z.number().int().min(0).max(20) }),
   z.object({
     kind: z.literal('modify_power'),
     amount: z.number().int().min(-999).max(999),
-    target: z.enum(['selected_avatar', 'source_avatar']),
+    target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']),
     duration: durationSchema
   }),
-  z.object({ kind: z.literal('schedule_avatar_destruction'), target: z.literal('selected_avatar'), phase: z.literal('END') }),
-  z.object({ kind: z.literal('set_power'), value: z.number().int().min(0).max(999), target: z.literal('selected_avatar'), duration: durationSchema }),
-  z.object({ kind: z.literal('change_symbol'), symbol: z.string().min(1).max(60), target: z.enum(['selected_avatar', 'source_avatar']), duration: durationSchema }),
+  z.object({ kind: z.literal('schedule_avatar_destruction'), target: z.enum(['selected_avatar', 'source_avatar']), phase: z.literal('END') }),
+  z.object({ kind: z.literal('set_power'), value: z.number().int().min(0).max(999), target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']), duration: durationSchema }),
+  z.object({ kind: z.literal('change_symbol'), symbol: z.string().min(1).max(60), target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']), duration: durationSchema }),
   z.object({ kind: z.literal('change_control'), target: z.literal('selected_avatar'), duration: durationSchema }),
   z.object({
     kind: z.literal('flip_life'),
     face: z.enum(['up', 'down']),
     count: z.number().int().min(1).max(40),
     player: z.enum(['self', 'opponent']),
-    allowWhileCritical: z.boolean(),
+    allowWhileCritical: z.boolean().default(false),
     random: z.boolean().optional()
   }),
   z.object({
@@ -230,9 +242,20 @@ const leafEffectVariants = [
     symbol: z.string().min(1).max(60).optional(),
     powerAtMost: z.number().int().min(0).max(999).optional(),
     count: z.literal(1),
-    rested: z.boolean()
+    rested: z.boolean().default(false)
   }),
-  z.object({ kind: z.enum(['destroy_avatar', 'bounce_avatar', 'banish_avatar']), target: z.enum(['selected_avatar', 'event_subject']) }),
+  z.object({
+    kind: z.literal('summon_from_hand'),
+    cardType: z.literal('Avatar').default('Avatar'),
+    name: nameReferenceSchema.optional(),
+    symbol: z.string().min(1).max(60).optional(),
+    color: z.string().min(1).max(40).optional(),
+    costAtMost: z.number().int().min(0).max(99).optional(),
+    powerAtMost: z.number().int().min(0).max(999).optional(),
+    count: z.literal(1).default(1),
+    rested: z.boolean().default(false)
+  }),
+  z.object({ kind: z.enum(['destroy_avatar', 'bounce_avatar', 'banish_avatar']), target: z.enum(['selected_avatar', 'event_subject', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']) }),
   z.object({ kind: z.enum(['destroy_construct', 'bounce_construct', 'banish_construct']), target: z.literal('selected_construct') }),
   z.object({ kind: z.literal('return_to_hand'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar']) }),
   z.object({ kind: z.literal('send_to_dark_dimension'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar', 'event_subject']) }),
@@ -251,7 +274,7 @@ const leafEffectVariants = [
     count: z.number().int().min(1).max(20),
     position: z.enum(['shuffle', 'top', 'bottom'])
   }),
-  z.object({ kind: z.literal('sacrifice_avatar'), target: z.literal('selected_avatar') }),
+  z.object({ kind: z.literal('sacrifice_avatar'), target: z.enum(['selected_avatar', 'source_avatar']) }),
   z.object({
     kind: z.literal('scout_cards'),
     count: z.number().int().min(1).max(20),
@@ -263,11 +286,22 @@ const leafEffectVariants = [
     unselectedDeckPosition: z.enum(['top', 'bottom', 'shuffle']).optional()
   }),
   z.object({ kind: z.literal('mill_self'), count: z.number().int().min(1).max(20) }),
+  z.object({ kind: z.literal('mill_cards'), player: z.enum(['self', 'opponent']), count: z.number().int().min(1).max(20) }),
+  z.object({ kind: z.literal('discard_cards'), player: z.enum(['self', 'opponent']), count: z.number().int().min(1).max(10), random: z.boolean().optional() }),
+  z.object({
+    kind: z.literal('set_avatar_rest'),
+    target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars']),
+    rested: z.boolean()
+  }),
+  z.object({
+    kind: z.literal('blank_avatar_abilities'),
+    target: z.enum(['selected_avatar', 'all_field'])
+  }),
   z.object({ kind: z.literal('cancel_pending_magic') }),
   z.object({
     kind: z.literal('grant_keyword'),
     keyword: z.string().min(1).max(40),
-    target: z.enum(['selected_avatar', 'source_avatar', 'all_own_avatars']),
+    target: z.enum(['selected_avatar', 'source_avatar', 'all_own_avatars', 'all_opponent_avatars']),
     expiresAtTurnNumberOffset: z.number().int().min(1).max(99).optional()
   }),
   z.object({ kind: z.literal('relocate_to_magic_zone'), target: z.enum(['selected_avatar', 'source_avatar']) }),
@@ -278,10 +312,14 @@ const leafEffectVariants = [
   z.object({ kind: z.literal('suppress_ready_after_attack') }),
   z.object({
     kind: z.literal('grant_destruction_shield'),
+    target: z.enum(['selected_avatar', 'source_avatar']).optional(),
     attackerPowerLessThan: z.number().int().min(0).max(999).optional(),
     sourceCardType: z.literal('Magic').optional()
   }),
-  z.object({ kind: z.literal('grant_control_change_immunity') })
+  z.object({
+    kind: z.literal('grant_control_change_immunity'),
+    target: z.enum(['selected_avatar', 'source_avatar']).optional()
+  })
 ] as const;
 
 const leafEffectSchema = z.discriminatedUnion('kind', leafEffectVariants);

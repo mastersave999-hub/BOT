@@ -49,8 +49,8 @@ import type { ExecutionMode } from './executionMode';
  * entry, so a future promotion to AUTO can reuse it without a re-compile.
  */
 
-/** Client-side bound on `/api/ai/resolve-card` (the route itself allows 5s). */
-export const RUNTIME_RESOLVE_TIMEOUT_MS = 5000;
+/** Client-side bound on `/api/ai/resolve-card` (leaves headroom for server 5s call + 1 fast repair retry). */
+export const RUNTIME_RESOLVE_TIMEOUT_MS = 12000;
 
 /**
  * Model id baked into runtime cache keys. It MUST match the route's default
@@ -63,7 +63,7 @@ export const RUNTIME_CACHE_MODEL_ID = 'gemini-3.5-flash-lite';
 const AUTO_BLOCKED_MODES: readonly ExecutionMode[] = ['MANUAL', 'NEEDS_REVIEW', 'AUTO_DISABLED'];
 
 export type RuntimeCompileResponse =
-  | { fallback: true; reason: string }
+  | { fallback: true; reason: string; detail?: string }
   | { fallback: false; compile: CompiledEffectAst & { executionMode?: ExecutionMode; model?: string } };
 
 export type RuntimeFallbackOutcome =
@@ -94,6 +94,8 @@ export interface RuntimeFallbackOptions {
   triggerEvent?: AiAvatarTriggerEvent;
   /** When false, skip จุติ / EXACT_COST clauses during AVATAR_SUMMONED (e.g. free summon). */
   includeJuti?: boolean;
+  /** Resume placement execution from this clause index after a NEEDS_INPUT prompt (avoids double-running earlier clauses). */
+  startClauseIndex?: number;
   /** Injectable compile transport (tests); defaults to `/api/ai/resolve-card`. */
   fetchCompile?: (printId: string) => Promise<RuntimeCompileResponse>;
   /** Injectable cache (tests); defaults to the module singleton. */
@@ -101,10 +103,89 @@ export interface RuntimeFallbackOptions {
 }
 
 // ---------------------------------------------------------------------------
-// Runtime cache singleton: read-only precompiled artifact layer + live LRU
+// Runtime cache singleton: read-only precompiled artifact + live LRU + browser localStorage
 // ---------------------------------------------------------------------------
 
-const liveStore = new InMemoryLruEffectCacheStore();
+const LOCAL_STORAGE_CACHE_KEY = 'bot_ai_effect_ast_cache_v1';
+const LOCAL_STORAGE_MAX_ENTRIES = 128;
+
+function readBrowserPersistentEntries(): Record<string, Parameters<EffectCacheStore['set']>[1]> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, Parameters<EffectCacheStore['set']>[1]>;
+  } catch {
+    return {};
+  }
+}
+
+function writeBrowserPersistentEntry(key: string, entry: Parameters<EffectCacheStore['set']>[1]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  // Never persist failures across reloads — only verified-shape COMPILE_CANDIDATE ASTs.
+  if (entry.status !== 'COMPILE_CANDIDATE' || !entry.ast) return;
+  try {
+    const existing = readBrowserPersistentEntries();
+    existing[key] = entry;
+    const keys = Object.keys(existing);
+    if (keys.length > LOCAL_STORAGE_MAX_ENTRIES) {
+      for (const oldKey of keys.slice(0, keys.length - LOCAL_STORAGE_MAX_ENTRIES)) {
+        delete existing[oldKey];
+      }
+    }
+    window.localStorage.setItem(LOCAL_STORAGE_CACHE_KEY, JSON.stringify(existing));
+  } catch {
+    // Quota exceeded or storage disabled — safe no-op.
+  }
+}
+
+function deleteBrowserPersistentByPrintId(printId: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const existing = readBrowserPersistentEntries();
+    let changed = false;
+    for (const [k, v] of Object.entries(existing)) {
+      if (v?.printId === printId) {
+        delete existing[k];
+        changed = true;
+      }
+    }
+    if (changed) window.localStorage.setItem(LOCAL_STORAGE_CACHE_KEY, JSON.stringify(existing));
+  } catch {
+    // Safe no-op
+  }
+}
+
+class BrowserPersistedLruStore extends InMemoryLruEffectCacheStore {
+  private hydrated = false;
+  private ensureHydrated(): void {
+    if (this.hydrated || typeof window === 'undefined' || !window.localStorage) return;
+    this.hydrated = true;
+    const entries = readBrowserPersistentEntries();
+    for (const [key, entry] of Object.entries(entries)) {
+      if (entry?.status === 'COMPILE_CANDIDATE' && entry.ast) {
+        super.set(key, entry);
+      }
+    }
+  }
+  override get(key: string) {
+    this.ensureHydrated();
+    return super.get(key);
+  }
+  override set(key: string, entry: Parameters<EffectCacheStore['set']>[1]) {
+    this.ensureHydrated();
+    super.set(key, entry);
+    writeBrowserPersistentEntry(key, entry);
+  }
+  override keys() {
+    this.ensureHydrated();
+    return super.keys();
+  }
+}
+
+const liveStore = new BrowserPersistedLruStore();
 let artifactStore: EffectCacheStore | null = null;
 
 class ChainedEffectCacheStore implements EffectCacheStore {
@@ -130,6 +211,12 @@ class ChainedEffectCacheStore implements EffectCacheStore {
 
 export function getRuntimeEffectCache(): EffectCache {
   return new EffectCache(artifactStore ? new ChainedEffectCacheStore([artifactStore, liveStore]) : liveStore);
+}
+
+/** Clears cached AI compile entries for a card so the player can retry AI compilation fresh. */
+export function invalidateRuntimeCardCache(printId: string): number {
+  deleteBrowserPersistentByPrintId(printId);
+  return getRuntimeEffectCache().invalidate(printId);
 }
 
 /**
@@ -501,10 +588,11 @@ export async function attemptInteractivePlacementResolution(
   const logs: string[] = [];
   let registeredContinuous = 0;
 
+  const isResuming = options.startClauseIndex !== undefined;
   const triggerEvent: AiAvatarTriggerEvent | undefined = card.type === 'Avatar'
     ? (options.triggerEvent ?? 'AVATAR_SUMMONED')
     : undefined;
-  const shouldRegisterContinuous = card.type !== 'Avatar' || triggerEvent === 'AVATAR_SUMMONED';
+  const shouldRegisterContinuous = !isResuming && (card.type !== 'Avatar' || triggerEvent === 'AVATAR_SUMMONED');
   const hasContinuous = shouldRegisterContinuous && ast.clauses.some(clause => clause.continuousEffects.length > 0);
   if (hasContinuous) {
     const registration = registerAstContinuousEffects(workingState, ast, context);
@@ -527,6 +615,7 @@ export async function attemptInteractivePlacementResolution(
   // (activated abilities are triggered later via "สั่งใช้ความสามารถ").
   const immediateClauseIndices: number[] = [];
   ast.clauses.forEach((clause, index) => {
+    if (options.startClauseIndex !== undefined && index < options.startClauseIndex) return;
     if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') return;
     if (isActivatedAstClause(clause)) return;
     if (clause.effects.length === 0) return;
@@ -569,10 +658,12 @@ export async function attemptInteractivePlacementResolution(
     };
   }
 
-  // For single or sequential immediate clauses, analyze the first immediate clause
-  // that still needs input or execute all ready immediate clauses atomically.
+  // For single or sequential immediate clauses, analyze each clause in order and
+  // consume player-provided inputs on the clause that asked for them so subsequent
+  // clauses prompt fresh instead of reusing stale target/cost IDs.
+  let activeContext: AstAdapterContext = context;
   for (const clauseIndex of immediateClauseIndices) {
-    const req = analyzeAstClauseRequirements(workingState, ast, clauseIndex, context);
+    const req = analyzeAstClauseRequirements(workingState, ast, clauseIndex, activeContext);
     if (req.status === 'UNSUPPORTED') {
       const code = req.code ? `AI_ADAPTER_${req.code}` : 'AI_ADAPTER_UNSUPPORTED';
       return {
@@ -601,7 +692,7 @@ export async function attemptInteractivePlacementResolution(
         ...(logs.length > 0 ? { logs } : {})
       };
     }
-    const exec = executeAstClause(workingState, ast, clauseIndex, context);
+    const exec = executeAstClause(workingState, ast, clauseIndex, activeContext);
     if (!exec.ok) {
       const code = exec.code ? `AI_ADAPTER_${exec.code}` : 'AI_ADAPTER_ENGINE_REJECTED';
       return {
@@ -612,6 +703,13 @@ export async function attemptInteractivePlacementResolution(
       };
     }
     workingState = exec.state;
+    // Clear consumed player selections before moving to the next clause.
+    activeContext = {
+      actorId: options.actorId,
+      sourceInstanceId: source.instanceId,
+      sourceCardType: card.type,
+      ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
+    };
   }
 
   logs.push(`AI แก้ผล "${card.name}" สำเร็จตาม Rule Book 3.2`);
@@ -739,9 +837,10 @@ async function fetchCompileResponse(
     return { kind: 'TRANSIENT', reason: 'INVALID_RESPONSE' };
   }
   if (response.fallback) {
+    const detailed = response.detail ? `${response.reason}: ${response.detail}` : response.reason;
     return isTransientReason(response.reason)
-      ? { kind: 'TRANSIENT', reason: response.reason }
-      : { kind: 'FALLBACK', reason: response.reason };
+      ? { kind: 'TRANSIENT', reason: detailed }
+      : { kind: 'FALLBACK', reason: detailed };
   }
   // strict:false: discriminated-union narrowing is unreliable, so read the
   // compile payload through an explicit cast after the fallback check above.

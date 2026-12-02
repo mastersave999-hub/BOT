@@ -36,9 +36,9 @@ const bodySchema = z.strictObject({
 
 const catalog = cardCatalog as unknown as Card[]
 
-function fallbackResponse(reason: string, status = 200) {
+function fallbackResponse(reason: string, status = 200, detail?: string) {
   return NextResponse.json(
-    { fallback: true, reason },
+    { fallback: true, reason, ...(detail ? { detail } : {}) },
     { status, headers: { 'Cache-Control': 'no-store' } }
   )
 }
@@ -88,7 +88,7 @@ export async function POST(request: Request) {
   if (!result.ok && result.reason === 'NETWORK_ERROR') {
     result = await compileCardEffect(compileInput)
   }
-  if (!result.ok || !result.compiled) return fallbackResponse(result.reason ?? 'UNKNOWN_ERROR')
+  if (!result.ok || !result.compiled) return fallbackResponse(result.reason ?? 'UNKNOWN_ERROR', 200, result.detail)
 
   // AI compilation may only ever produce an AUTO_CANDIDATE execution mode;
   // AUTO_VERIFIED requires deterministic real-GameState verification (Phase 9.6).

@@ -87,6 +87,7 @@ import {
   attemptInteractivePlacementResolution,
   compileCardAstForRuntime,
   inspectCompiledActivatedClauses,
+  invalidateRuntimeCardCache,
   peekRuntimeCompileStatus,
   shouldAttemptAiResolution,
   type ActivatedClauseInspectorEntry,
@@ -820,6 +821,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [manualResolution, setManualResolution] = useState<{ instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING'; fallbackReason?: string } | null>(null);
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
   const handledAiDestroyEventsRef = useRef<Set<string>>(new Set());
+  // Always-current GameState ref so async AI compile completions execute against the live board
+  // instead of silently dropping on `current === snapshot` race conditions.
+  const latestGameStateRef = useRef<GameState>(gameState);
+  latestGameStateRef.current = gameState;
   // Phase 9.5: non-blocking indicator while the AI runtime fallback compiles/resolves.
   const [aiResolvingInstanceId, setAiResolvingInstanceId] = useState<string | null>(null);
   // Phase 10: interactive Cost/Target prompt and field activated ability inspector.
@@ -827,6 +832,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [inspectedAiAst, setInspectedAiAst] = useState<{ instanceId: string; ast: AiEffectAst } | null>(null);
   const [inspectedAiCompiling, setInspectedAiCompiling] = useState<boolean>(false);
   const [inspectedAiMessage, setInspectedAiMessage] = useState<string | null>(null);
+  const [aiRetryTick, setAiRetryTick] = useState<number>(0);
   const activeRuleMode = gameState.ruleMode ?? 'HYBRID';
   // Phase 6 tap-first hand: first tap selects/previews, the action dock executes.
   const [selectedHandCardId, setSelectedHandCardId] = useState<string | null>(null);
@@ -958,7 +964,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     return () => {
       cancelled = true;
     };
-  }, [activeRuleMode, gameState.currentPhase, inspectedFieldSource, isMyTurn, liveInspectedCard]);
+  }, [activeRuleMode, aiRetryTick, gameState.currentPhase, inspectedFieldSource, isMyTurn, liveInspectedCard]);
 
   const inspectedActivatedClauses = useMemo<ActivatedClauseInspectorEntry[]>(() => {
     if (!liveInspectedCard || !inspectedFieldSource || !inspectedAiAst || inspectedAiAst.instanceId !== liveInspectedCard.instanceId) {
@@ -1783,6 +1789,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     };
   };
 
+  const finalizeMagicIfDone = (state: GameState, source: CardInstance, shouldFinalize?: boolean): GameState => {
+    if (!shouldFinalize) return state;
+    if (
+      state.pendingModalChoice ||
+      state.pendingHellChoice ||
+      state.pendingDeckChoice ||
+      state.pendingDeckSearchVerification
+    ) {
+      return state;
+    }
+    return finalizeResolvedMagic(state, meId, source);
+  };
+
   // Phase 9.5 + Phase 10: unverified cards attempt the interactive AI runtime
   // fallback first (cache -> /api/ai/resolve-card -> continuous registration +
   // immediate one-shot / interactive target & cost bridging). Falls back to
@@ -1792,25 +1811,55 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     snapshot: GameState,
     classification: CardClassification,
     logType = 'MAGIC',
-    aiOptions?: { triggerEvent?: AiAvatarTriggerEvent; includeJuti?: boolean; requireMatchedTrigger?: boolean }
+    aiOptions?: {
+      triggerEvent?: AiAvatarTriggerEvent;
+      includeJuti?: boolean;
+      requireMatchedTrigger?: boolean;
+      finalizeMagicCast?: boolean;
+    }
   ) => {
     setAiResolvingInstanceId(source.instanceId);
     showNotification('กำลังแปลความสามารถด้วย AI...');
-    void attemptInteractivePlacementResolution(snapshot, source, {
-      actorId: meId,
-      ...(aiOptions?.triggerEvent ? { triggerEvent: aiOptions.triggerEvent } : {}),
-      ...(aiOptions?.includeJuti !== undefined ? { includeJuti: aiOptions.includeJuti } : {})
-    }).then(outcome => {
+    void compileCardAstForRuntime(source.card).then(async loaded => {
+      // Execute the compiled AST against the CURRENT live GameState so a re-render
+      // or log update during the 1-3s API call NEVER silently drops the effect.
+      const liveState = latestGameStateRef.current.id === snapshot.id
+        ? latestGameStateRef.current
+        : snapshot;
+
+      if (loaded.ok === false) {
+        setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
+        if (aiOptions?.finalizeMagicCast) {
+          setGameState(current => finalizeMagicIfDone(current, source, true));
+        }
+        showNotification(loaded.reason);
+        setManualResolution({
+          instanceId: source.instanceId,
+          card: source.card,
+          status: classification.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNSUPPORTED',
+          fallbackReason: loaded.reason
+        });
+        return;
+      }
+
+      const outcome = await attemptInteractivePlacementResolution(liveState, source, {
+        actorId: meId,
+        ast: loaded.ast,
+        ...(aiOptions?.triggerEvent ? { triggerEvent: aiOptions.triggerEvent } : {}),
+        ...(aiOptions?.includeJuti !== undefined ? { includeJuti: aiOptions.includeJuti } : {})
+      });
       setAiResolvingInstanceId(current => (current === source.instanceId ? null : current));
+
       if (outcome.outcome === 'EXECUTED') {
-        setGameState(current => current === snapshot ? appendLogs(outcome.state, outcome.logs, logType) : current);
+        const cleaned = finalizeMagicIfDone(outcome.state, source, aiOptions?.finalizeMagicCast);
+        setGameState(appendLogs(recomputeContinuousAuras(cleaned), outcome.logs, logType));
         showNotification(`AI แก้ผล "${source.card.name}" สำเร็จ`);
         return;
       }
       if (outcome.outcome === 'NEEDS_INPUT') {
         const baseState = outcome.state;
-        if (baseState !== snapshot) {
-          setGameState(current => current === snapshot ? baseState : current);
+        if (baseState !== liveState) {
+          setGameState(baseState);
         }
         setPendingAiPrompt({
           sourceCard: source,
@@ -1821,7 +1870,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           baseState,
           preLogs: outcome.logs,
           ...(aiOptions?.triggerEvent ? { triggerEvent: aiOptions.triggerEvent } : {}),
-          ...(aiOptions?.includeJuti !== undefined ? { includeJuti: aiOptions.includeJuti } : {})
+          ...(aiOptions?.includeJuti !== undefined ? { includeJuti: aiOptions.includeJuti } : {}),
+          ...(aiOptions?.finalizeMagicCast ? { finalizeMagicCast: true } : {})
         });
         showNotification(
           outcome.requirements.modalPrompt
@@ -1831,13 +1881,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return;
       }
       if (outcome.outcome === 'UNAVAILABLE') {
-        if (outcome.state !== snapshot) {
-          setGameState(current => current === snapshot ? appendLogs(outcome.state, [`${source.card.name}: ${outcome.reason}`], logType) : current);
+        const cleaned = finalizeMagicIfDone(outcome.state, source, aiOptions?.finalizeMagicCast);
+        if (cleaned !== liveState) {
+          setGameState(appendLogs(cleaned, [`${source.card.name}: ${outcome.reason}`], logType));
         }
         showNotification(outcome.reason);
         return;
       }
       if (outcome.outcome === 'SKIPPED') {
+        if (aiOptions?.finalizeMagicCast) {
+          setGameState(current => finalizeMagicIfDone(current, source, true));
+        }
         if (aiOptions?.requireMatchedTrigger) {
           showNotification(outcome.reason);
           setManualResolution({
@@ -1848,6 +1902,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           });
         }
         return;
+      }
+      if (aiOptions?.finalizeMagicCast) {
+        setGameState(current => finalizeMagicIfDone(current, source, true));
       }
       if (outcome.outcome === 'MANUAL') showNotification(outcome.reason);
       setManualResolution({
@@ -2064,21 +2121,29 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       });
       return;
     }
-    void attemptInteractivePlacementResolution(prompt.baseState, prompt.sourceCard, {
+    const liveBase = latestGameStateRef.current.id === prompt.baseState.id
+      ? latestGameStateRef.current
+      : prompt.baseState;
+    void attemptInteractivePlacementResolution(liveBase, prompt.sourceCard, {
       actorId: meId,
       ast: prompt.ast,
       costInstanceIds: selection.costInstanceIds,
       selectedTargetIds: selection.selectedTargetIds,
+      startClauseIndex: prompt.requirements.clauseIndex,
       ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {}),
       ...(prompt.triggerEvent ? { triggerEvent: prompt.triggerEvent } : {}),
       ...(prompt.includeJuti !== undefined ? { includeJuti: prompt.includeJuti } : {})
     }).then(outcome => {
       if (outcome.outcome === 'EXECUTED') {
-        setGameState(appendLogs(outcome.state, [...(prompt.preLogs ?? []), ...outcome.logs], prompt.logType));
+        const cleaned = finalizeMagicIfDone(outcome.state, prompt.sourceCard, prompt.finalizeMagicCast);
+        setGameState(appendLogs(recomputeContinuousAuras(cleaned), [...(prompt.preLogs ?? []), ...outcome.logs], prompt.logType));
         showNotification(`AI แก้ผล "${prompt.sourceCard.card.name}" สำเร็จ`);
         return;
       }
       if (outcome.outcome === 'NEEDS_INPUT') {
+        if (outcome.state !== liveBase) {
+          setGameState(outcome.state);
+        }
         setPendingAiPrompt({
           ...prompt,
           requirements: outcome.requirements,
@@ -2089,10 +2154,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return;
       }
       if (outcome.outcome === 'UNAVAILABLE') {
+        if (prompt.finalizeMagicCast) {
+          setGameState(current => finalizeMagicIfDone(current, prompt.sourceCard, true));
+        }
         showNotification(outcome.reason);
         return;
       }
       if (outcome.outcome === 'MANUAL') {
+        if (prompt.finalizeMagicCast) {
+          setGameState(current => finalizeMagicIfDone(current, prompt.sourceCard, true));
+        }
         showNotification(outcome.reason);
         openManualOverrideEscapeHatch(prompt.sourceCard, outcome.reason);
       }
@@ -2412,7 +2483,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         nextState = recomputeContinuousAuras(nextState);
         nextState = appendLogs(nextState, [`🛡️ สวมใส่ "${action.sourceCard.card.name}" ให้กับ "${targetAvatar.card.name}"`], 'EQUIP', action.actorId);
         setGameState(nextState);
-        showNotification(`สวมใส่ "${action.sourceCard.card.name}" สำเร็จ!`);
+        const modClassification = classifyCard(action.sourceCard.card);
+        if (activeRuleMode === 'HYBRID' && action.actorId === meId && modClassification.status !== 'VERIFIED_WORKING' && shouldAttemptAiResolution(action.sourceCard.card)) {
+          offerAiResolutionOrManual(attachedMod, nextState, modClassification, 'EQUIP');
+        } else {
+          showNotification(`สวมใส่ "${action.sourceCard.card.name}" สำเร็จ!`);
+        }
+        return;
+      }
+      const magicClassification = classifyCard(action.sourceCard.card);
+      if (
+        activeRuleMode === 'HYBRID' &&
+        action.actorId === meId &&
+        magicClassification.status !== 'VERIFIED_WORKING' &&
+        shouldAttemptAiResolution(action.sourceCard.card)
+      ) {
+        nextState = appendLogs(nextState, [`✨ ร่าย Magic "${action.sourceCard.card.name}" — กำลังแปลความสามารถด้วย AI`], 'MAGIC', action.actorId);
+        setGameState(nextState);
+        offerAiResolutionOrManual(action.sourceCard, nextState, magicClassification, 'MAGIC', {
+          finalizeMagicCast: true
+        });
         return;
       }
       const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, 'MAGIC_CAST', action.targetAvatarId);
@@ -3499,7 +3589,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       updatedMe.magicZone = [...updatedMe.magicZone, { ...handCard, isFaceUp: true }];
       nextState.players = { ...nextState.players, [meId]: updatedMe };
 
-      if (subtype !== 'React' && !parsed.needsTargetAvatar) {
+      const magicClassification = classifyCard(handCard.card);
+      const isAiMagic =
+        activeRuleMode === 'HYBRID' &&
+        magicClassification.status !== 'VERIFIED_WORKING' &&
+        shouldAttemptAiResolution(handCard.card);
+
+      if (subtype !== 'React' && (isAiMagic || !parsed.needsTargetAvatar)) {
         const magicWindow = openReactionWindow(
           nextState,
           {
@@ -3515,6 +3611,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           showNotification(`ร่าย "${handCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
           return;
         }
+      }
+
+      if (isAiMagic) {
+        nextState = appendLogs(nextState, [`✨ ร่าย Magic "${handCard.card.name}" — กำลังแปลความสามารถด้วย AI`], 'MAGIC');
+        setGameState(nextState);
+        offerAiResolutionOrManual(handCard, nextState, magicClassification, 'MAGIC', {
+          finalizeMagicCast: true
+        });
+        return;
       }
 
       if (parsed.needsTargetAvatar) {
@@ -3756,7 +3861,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         );
         setGameState(nextState);
         setPendingAbility(null);
-        showNotification(`สวมใส่ "${liveHandCard.card.name}" สำเร็จ!`);
+        const modClassification = classifyCard(liveHandCard.card);
+        if (activeRuleMode === 'HYBRID' && modClassification.status !== 'VERIFIED_WORKING' && shouldAttemptAiResolution(liveHandCard.card)) {
+          offerAiResolutionOrManual(stagedMagic, nextState, modClassification, 'EQUIP');
+        } else {
+          showNotification(`สวมใส่ "${liveHandCard.card.name}" สำเร็จ!`);
+        }
         return;
       }
 
@@ -6371,14 +6481,21 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           actorId={meId}
           onConfirm={handleConfirmAiInteractivePrompt}
           onCancel={() => {
+            const prompt = pendingAiPrompt;
             setPendingAiPrompt(null);
+            if (prompt.finalizeMagicCast) {
+              setGameState(current => finalizeMagicIfDone(current, prompt.sourceCard, true));
+            }
             showNotification('ยกเลิกการใช้ความสามารถ (ไม่มีการจ่าย Cost)');
           }}
           onFallbackManual={canUseManualEscapeHatch
             ? () => {
-                const source = pendingAiPrompt.sourceCard;
+                const prompt = pendingAiPrompt;
                 setPendingAiPrompt(null);
-                openManualOverrideEscapeHatch(source);
+                if (prompt.finalizeMagicCast) {
+                  setGameState(current => finalizeMagicIfDone(current, prompt.sourceCard, true));
+                }
+                openManualOverrideEscapeHatch(prompt.sourceCard);
               }
             : undefined}
         />
@@ -6420,6 +6537,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         aiCompiling={inspectedAiCompiling}
         aiActivationMessage={inspectedAiMessage}
         onActivateAiClause={handleActivateAiClause}
+        onRetryAiCompile={liveInspectedCard && inspectedFieldSource && activeRuleMode === 'HYBRID'
+          ? () => {
+              invalidateRuntimeCardCache(liveInspectedCard.card.printId);
+              setInspectedAiMessage(null);
+              setAiRetryTick(t => t + 1);
+            }
+          : undefined}
       />
 
       {showOpeningRoll && gameState.openingRolls && (

@@ -58,6 +58,19 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
   if (effect.targetCardType && target.card.type !== effect.targetCardType) return false;
   if (effect.targetSelf && target.instanceId !== source.instanceId) return false;
   if (effect.excludeSelf && target.instanceId === source.instanceId) return false;
+  if (
+    source.card.type === 'Magic' &&
+    source.card.subtype === 'Modification' &&
+    !effect.targetSymbol &&
+    !effect.targetSymbols?.length &&
+    !effect.targetNameIncludes &&
+    !effect.targetExactNames?.length &&
+    effect.targetController !== 'OPPONENT' &&
+    effect.targetController !== 'ANY'
+  ) {
+    const attachedToTarget = target.attachedInstances.some(att => att.instanceId === source.instanceId);
+    if (!attachedToTarget) return false;
+  }
   const relation = effect.targetController ?? 'SOURCE_CONTROLLER';
   if (relation === 'SOURCE_CONTROLLER' && target.controllerId !== source.controllerId) return false;
   if (relation === 'OPPONENT' && target.controllerId === source.controllerId) return false;
@@ -151,6 +164,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   if (target.card.type !== 'Avatar') return [];
   const result: Array<{ layer: 1 | 2; powerMod: number; sourceCardId: string }> = [];
   for (const attached of target.attachedInstances) {
+    if (attached.aiCompiledContinuousEffects?.length) continue;
     const text = attached.card.mainEffect ?? '';
     // Skip conditional-grant Modifications (e.g. BT11-064 ดาบแห่งแสงอรุณ & นัทคาลิเบอร์)
     // and attack-only Modifications (e.g. BT06-056 เท่ระเบิด !!!!) whose POWER text is not a static Layer 1 buff.
@@ -531,16 +545,18 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   const cleanedPlayers = Object.fromEntries(Object.entries(legallyEquippedState.players).map(([id, player]) => [id, cleanPlayer(player)]));
   const cleanedLand = legallyEquippedState.landMagicZone ? cleanShields(legallyEquippedState.landMagicZone) : null;
   const cleanedState = { ...legallyEquippedState, players: cleanedPlayers, landMagicZone: cleanedLand };
-  const cleanedSources = activeFieldCards(cleanedState).filter(card =>
+  const isActiveAuraSource = (card: CardInstance): boolean =>
     !isCardAbilitiesBlanked(card, cleanedState.turnNumber) &&
-    (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land'));
+    (card.card.type === 'Avatar' ||
+      card.card.type === 'Construct' ||
+      card.card.subtype === 'Land' ||
+      (card.card.type === 'Magic' && card.card.subtype === 'Modification' && Boolean(card.aiCompiledContinuousEffects?.length)));
+  const cleanedSources = activeFieldCards(cleanedState).filter(isActiveAuraSource);
   const firstPass = Object.fromEntries(Object.entries(cleanedState.players).map(([id, player]) => [id, recalculatePlayer(cleanedState, player, cleanedSources)]));
   // A second pass lets count-driven auras (e.g. BT03-032 "+1 per Insect Avatar")
   // see the Symbol additions applied in the same recompute.
   const onceState = { ...cleanedState, players: firstPass };
-  const onceSources = activeFieldCards(onceState).filter(card =>
-    !isCardAbilitiesBlanked(card, onceState.turnNumber) &&
-    (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land'));
+  const onceSources = activeFieldCards(onceState).filter(isActiveAuraSource);
   const players = Object.fromEntries(Object.entries(onceState.players).map(([id, player]) => [id, recalculatePlayer(onceState, player, onceSources)]));
   return { ...onceState, players };
 }

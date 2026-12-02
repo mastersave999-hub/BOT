@@ -28,6 +28,8 @@ interface CardDetailModalProps {
   aiActivationMessage?: string | null;
   /** Triggered when the player clicks "สั่งใช้ความสามารถ" for a specific clause. */
   onActivateAiClause?: (clauseIndex: number) => void;
+  /** Clears cached failure and retries AI compilation for this card. */
+  onRetryAiCompile?: () => void;
 }
 
 /**
@@ -45,7 +47,8 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   activatedClauses,
   aiCompiling,
   aiActivationMessage,
-  onActivateAiClause
+  onActivateAiClause,
+  onRetryAiCompile
 }) => {
   const dialogRef = useDialogA11y({ isOpen: Boolean(cardInstance), onClose });
   if (!cardInstance) return null;
@@ -239,7 +242,18 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                 </p>
               )}
               {aiActivationMessage && !aiCompiling && (
-                <p className="text-[10px] text-amber-200">{aiActivationMessage}</p>
+                <div className="space-y-1.5">
+                  <p className="text-[10px] text-amber-200">{aiActivationMessage}</p>
+                  {onRetryAiCompile && (
+                    <button
+                      type="button"
+                      onClick={onRetryAiCompile}
+                      className="rounded-lg border border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/70 px-2.5 py-1 text-[10px] font-bold text-sky-100 transition"
+                    >
+                      ลองให้ AI แปลอีกครั้ง
+                    </button>
+                  )}
+                </div>
               )}
               {activatedClauses && activatedClauses.length > 0 && (
                 <div className="space-y-2">

@@ -520,15 +520,15 @@ describe('Phase 9.2 fail-closed preflight', () => {
   it('rejects effect kinds and cost kinds without a verified adapter mapping', () => {
     const state = duelState();
     const unsupportedKind = executeAstOneShot(state, ast('BT-27', [
-      clause({ sourceText: 'ยกเลิก Magic ที่กำลังเล่น', effects: [{ kind: 'cancel_pending_magic' }] })
+      clause({ sourceText: 'คำสั่งพิเศษที่ยังไม่มีในระบบ', effects: [{ kind: 'unknown_future_effect' as never }] })
     ]), { actorId: 'p1' });
     expect(unsupportedKind.ok).toBe(false);
     if (!unsupportedKind.ok) expect(unsupportedKind.code).toBe('UNSUPPORTED_EFFECT_KIND');
 
     const unsupportedCost = executeAstOneShot(state, ast('BT-28', [
       clause({
-        sourceText: 'ธรณีสูบ 2 ใบ : จั่วการ์ด 1 ใบ',
-        cost: { kind: 'mill', count: 2 },
+        sourceText: 'จ่าย Cost แบบใหม่ : จั่วการ์ด 1 ใบ',
+        cost: { kind: 'unknown_future_cost' as never, count: 2 } as never,
         effects: [{ kind: 'draw_self', count: 1 }]
       })
     ]), { actorId: 'p1' });
@@ -623,19 +623,25 @@ describe('Phase 9.2 AD_MUA opponent resolution', () => {
 // ---------------------------------------------------------------------------
 
 describe('Phase 9.2 regression guard', () => {
-  it('exposes exactly the verified one-shot primitive set', () => {
-    // Guard against silent registry drift; the full VERIFIED_WORKING card
-    // suite (effectResolver, cardTextAdapter, phase4CardVerification, ...)
-    // runs in the same `npm test` pass to prove zero engine regressions.
+  it('exposes the full verified one-shot primitive set with zero schema-to-adapter gaps', () => {
     expect(SUPPORTED_ONE_SHOT_AST_KINDS).toEqual([
-      'draw_self', 'modify_power', 'set_power', 'change_symbol',
-      'destroy_avatar', 'bounce_avatar', 'banish_avatar', 'destroy_construct',
-      'return_to_deck', 'scout_cards', 'mill_self', 'search_deck_to_hand',
-      'search_deck_or_hell_to_hand', 'recover_from_hell', 'summon_from_hell',
+      'draw_self', 'draw_cards', 'modify_power', 'schedule_avatar_destruction',
+      'set_power', 'change_symbol', 'flip_life',
+      'destroy_avatar', 'bounce_avatar', 'banish_avatar',
+      'destroy_construct', 'bounce_construct', 'banish_construct',
+      'return_to_deck', 'sacrifice_avatar', 'scout_cards',
+      'mill_self', 'mill_cards', 'discard_cards', 'set_avatar_rest',
+      'blank_avatar_abilities', 'cancel_pending_magic',
+      'search_deck_to_hand', 'search_deck_or_hell_to_hand',
+      'recover_from_hell', 'summon_from_hell', 'summon_from_hand',
       'grant_keyword', 'change_control',
       'banish_from_hell', 'search_deck', 'return_to_hand',
-      'send_to_dark_dimension', 'create_token', 'if_condition',
-      'modal_choice'
+      'send_to_dark_dimension', 'create_token',
+      'relocate_to_magic_zone', 'schedule_delayed_self_summon',
+      'swap_cost_power', 'destroy_magic_or_land_card',
+      'bounce_from_magic_zone', 'suppress_ready_after_attack',
+      'grant_destruction_shield', 'grant_control_change_immunity',
+      'if_condition', 'modal_choice'
     ]);
   });
 });
