@@ -32,7 +32,10 @@ export const AI_TIMING_EVENTS = [
   'PHASE_STARTED',
   'BEFORE_MAIN_PHASE',
   'TURN_ENDED',
-  'EXACT_COST'
+  'EXACT_COST',
+  'DECK_MILLED',
+  'ON_KILL_AVATAR',
+  'CONSTRUCT_DESTROYED'
 ] as const;
 
 export const AI_EFFECT_KINDS = [
@@ -127,7 +130,8 @@ const conditionSchema = z.discriminatedUnion('kind', [
     minimum: z.number().int().min(0).max(99),
     cardType: z.enum(['Avatar', 'Construct', 'Magic']).optional(),
     nameIncludes: z.string().min(1).max(120).optional(),
-    matching: z.enum(['DELIMITED_WORD_SEQUENCE', 'EXACT_CARD_NAME']).optional()
+    matching: z.enum(['DELIMITED_WORD_SEQUENCE', 'EXACT_CARD_NAME']).optional(),
+    uniqueNames: z.boolean().optional()
   }),
   z.object({
     kind: z.literal('zone_count'),
@@ -144,6 +148,19 @@ const conditionSchema = z.discriminatedUnion('kind', [
     comparison: z.enum(['at_least', 'at_most', 'equals']),
     value: z.number().int().min(0).max(40),
     moreThanOpponent: z.boolean().optional()
+  }),
+  z.object({
+    kind: z.literal('power_threshold'),
+    controller: z.enum(['self', 'opponent']),
+    target: z.enum(['self', 'any_own_avatar']).default('self'),
+    comparison: z.enum(['at_least', 'at_most']),
+    value: z.number().int().min(0).max(99)
+  }),
+  z.object({
+    kind: z.literal('cost_comparison'),
+    controller: z.enum(['self', 'opponent']),
+    comparison: z.enum(['less_than_self', 'greater_than_self', 'at_most']),
+    value: z.number().int().min(0).max(99).optional()
   })
 ]);
 
@@ -176,7 +193,14 @@ const leafEffectVariants = [
     kind: z.literal('modify_power'),
     amount: z.number().int().min(-999).max(999),
     target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']),
-    duration: durationSchema
+    duration: durationSchema,
+    scalePerHellCards: z.object({
+      controller: z.enum(['self', 'opponent']),
+      everyN: z.number().int().min(1).max(20).default(1),
+      cardType: z.enum(['Avatar', 'Construct', 'Magic']).optional(),
+      nameIncludes: z.string().min(1).max(120).optional(),
+      uniqueNames: z.boolean().optional()
+    }).optional()
   }),
   z.object({ kind: z.literal('schedule_avatar_destruction'), target: z.enum(['selected_avatar', 'source_avatar']), phase: z.literal('END') }),
   z.object({ kind: z.literal('set_power'), value: z.number().int().min(0).max(999), target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']), duration: durationSchema }),

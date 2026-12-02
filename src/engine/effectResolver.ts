@@ -59,12 +59,14 @@ export type EffectCondition =
   | { kind: 'player_has_avatar'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_has_avatar_symbol'; playerId: string; symbol: string }
   | { kind: 'player_has_avatar_color'; playerId: string; color: string }
-  | { kind: 'player_hell_count'; playerId: string; minimum: number; cardType?: string; nameIncludes?: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
+  | { kind: 'player_hell_count'; playerId: string; minimum: number; cardType?: string; nameIncludes?: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'; uniqueNames?: boolean }
   | { kind: 'player_zone_count'; playerId: string; zone: 'avatarZone' | 'constructZone' | 'magicZone' | 'hand' | 'lifeDeck' | 'hell'; comparison: 'at_least' | 'at_most' | 'equals'; value: number }
   | { kind: 'player_has_construct'; playerId: string; nameIncludes: string; matching?: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }
   | { kind: 'player_is_critical'; playerId: string }
   | { kind: 'target_exists'; targetId: string }
-  | { kind: 'face_up_life'; playerId: string; comparison: 'at_least' | 'at_most' | 'equals'; value: number; moreThanOpponent?: boolean };
+  | { kind: 'face_up_life'; playerId: string; comparison: 'at_least' | 'at_most' | 'equals'; value: number; moreThanOpponent?: boolean }
+  | { kind: 'power_threshold'; playerId: string; target: 'self' | 'any_own_avatar'; sourceInstanceId?: string; comparison: 'at_least' | 'at_most'; value: number }
+  | { kind: 'cost_comparison'; playerId: string; sourceInstanceId?: string; comparison: 'less_than_self' | 'greater_than_self' | 'at_most'; value?: number };
 
 export type EffectCost =
   | { kind: 'discard_from_hand'; playerId: string; instanceIds: string[] }
@@ -77,7 +79,15 @@ export type EffectCost =
 
 export type EffectDefinition =
   | { kind: 'draw'; playerId: string; count: number }
-  | { kind: 'modify_power'; targetId: string; amount: number; layer?: 1 | 2 | 4; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE'; permanent?: boolean }
+  | {
+      kind: 'modify_power';
+      targetId: string;
+      amount: number;
+      layer?: 1 | 2 | 4;
+      expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE';
+      permanent?: boolean;
+      scalePerHellCards?: { playerId: string; everyN: number; cardType?: string; nameIncludes?: string; uniqueNames?: boolean };
+    }
   | { kind: 'schedule_avatar_destruction'; targetId: string; playerId: string }
   | { kind: 'set_power'; targetId: string; value: number; layer: 1 | 2 | 4; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE' }
   | { kind: 'change_symbol'; targetId: string; symbol: string; layer: 1 | 2; expiresAt?: 'END_OF_TURN' | 'END_OF_BATTLE' | 'DRAW_PHASE'; nullify?: boolean }
@@ -395,13 +405,17 @@ export function evaluateEffectCondition(state: GameState, condition: EffectCondi
       return !!player?.avatarZone.some(avatar => calculateEffectiveSymbol(avatar)?.includes(condition.symbol));
     case 'player_has_avatar_color':
       return !!player?.avatarZone.some(avatar => avatar.card.color === condition.color);
-    case 'player_hell_count':
-      return !!player && player.hell.filter(card => (condition.cardType === undefined || card.card.type === condition.cardType) &&
+    case 'player_hell_count': {
+      if (!player) return false;
+      const matched = player.hell.filter(card => (condition.cardType === undefined || card.card.type === condition.cardType) &&
         (condition.nameIncludes === undefined || (condition.matching === 'EXACT_CARD_NAME'
           ? card.card.name.trim() === condition.nameIncludes
           : condition.matching === 'DELIMITED_WORD_SEQUENCE'
             ? matchesExpectedName(card.card.name, condition.nameIncludes, 'DELIMITED_WORD_SEQUENCE')
-            : card.card.name.includes(condition.nameIncludes)))).length >= condition.minimum;
+            : card.card.name.includes(condition.nameIncludes))));
+      const count = condition.uniqueNames ? new Set(matched.map(c => c.card.name.trim())).size : matched.length;
+      return count >= condition.minimum;
+    }
     case 'player_zone_count': {
       if (!player) return false;
       const count = player[condition.zone].length;
@@ -434,6 +448,29 @@ export function evaluateEffectCondition(state: GameState, condition: EffectCondi
       if (survivingOpponents.length === 0) return false;
       const maxOppFaceUp = Math.max(...survivingOpponents.map(opp => opp.lifeDeck.filter(c => c.isFaceUp).length));
       return ownFaceUp > maxOppFaceUp;
+    }
+    case 'power_threshold': {
+      if (!player) return false;
+      const targets = condition.target === 'self'
+        ? player.avatarZone.filter(a => a.instanceId === condition.sourceInstanceId)
+        : player.avatarZone;
+      return targets.some(avatar => {
+        const net = calculateNetPower(avatar);
+        return condition.comparison === 'at_least' ? net >= condition.value : net <= condition.value;
+      });
+    }
+    case 'cost_comparison': {
+      if (!player) return false;
+      const source = condition.sourceInstanceId ? findAnyCardInState(state, condition.sourceInstanceId) : undefined;
+      const selfCost = source ? calculateEffectiveCost(source) : 0;
+      const threshold = condition.value ?? selfCost;
+      if (condition.comparison === 'less_than_self') {
+        return player.avatarZone.some(a => calculateEffectiveCost(a) < selfCost);
+      }
+      if (condition.comparison === 'greater_than_self') {
+        return player.avatarZone.some(a => calculateEffectiveCost(a) > selfCost);
+      }
+      return player.avatarZone.some(a => calculateEffectiveCost(a) <= threshold);
     }
   }
 }
@@ -475,11 +512,25 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!found) return null;
     const targeting = preventTargeting(state, plan.actorId, effect.targetId);
     if (targeting.prevented) return targeting.state;
+    let delta = effect.amount;
+    if (effect.scalePerHellCards) {
+      const scale = effect.scalePerHellCards;
+      const sourcePlayer = state.players[scale.playerId];
+      if (!sourcePlayer) return null;
+      const matched = sourcePlayer.hell.filter(c =>
+        (!scale.cardType || c.card.type === scale.cardType) &&
+        (!scale.nameIncludes || c.card.name.includes(scale.nameIncludes))
+      );
+      const count = scale.uniqueNames ? new Set(matched.map(c => c.card.name.trim())).size : matched.length;
+      const units = Math.floor(count / Math.max(1, scale.everyN));
+      delta = effect.amount * units;
+      if (delta === 0) return state;
+    }
     const player = state.players[found.playerId];
     const avatarZone = player.avatarZone.map(avatar => avatar.instanceId !== effect.targetId ? avatar : {
       ...avatar,
       layerModifiers: [...avatar.layerModifiers, {
-        layer: effect.layer ?? 1, powerMod: effect.amount, sourceCardId: `effect-${effect.targetId}-${state.eventLog.length}`,
+        layer: effect.layer ?? 1, powerMod: delta, sourceCardId: `effect-${effect.targetId}-${state.eventLog.length}`,
         ...(effect.permanent ? {} : { expiresAt: effect.expiresAt ?? 'END_OF_TURN' })
       }]
     });
@@ -749,6 +800,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   },
   scout_cards: ({ state, plan, effect }) => {
     if (effect.kind !== 'scout_cards') return null;
+    const actor = state.players[plan.actorId];
+    if (plan.sourceCardType === 'Avatar' && actor?.activeActionLocks?.blockAvatarScout) return null;
     const owner = state.players[effect.playerId];
     if (!owner) return null;
     // SD06-019 วัดคู่บ้านคู่เมือง: increases scout count of own Constructs by +2 while on Construct Zone.
@@ -795,6 +848,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   },
   mill: ({ state, plan, effect }) => {
     if (effect.kind !== 'mill' || !Number.isSafeInteger(effect.count) || effect.count < 0) return null;
+    const actor = state.players[plan.actorId];
+    if (plan.sourceCardType === 'Avatar' && actor?.activeActionLocks?.blockAvatarMill) return null;
     const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
     return executeMillWithHooks(state, {
       actorId: plan.actorId,

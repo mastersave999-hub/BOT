@@ -5,7 +5,7 @@ type GameEventPayload =
   | { type: 'CARD_MOVED'; instanceId?: string; ownerId: string; controllerId: string; from: string; to: string; actorId: string }
   | { type: 'CONTROL_CHANGED'; instanceId: string; ownerId: string; originalOwnerId: string; previousControllerId: string; controllerId: string; actorId: string }
   | { type: 'CONSTRUCT_ENTERED'; instanceId: string; name: string; playerId: string }
-  | { type: 'CONSTRUCT_LEFT'; instanceId: string; name: string; playerId: string }
+  | { type: 'CONSTRUCT_LEFT'; instanceId: string; name: string; playerId: string; destroyed?: boolean }
   | { type: 'MAGIC_PLAYED'; instanceId: string; subtype: import('./types').MagicSubtype; playerId: string }
   | { type: 'MAGIC_RESOLVED'; instanceId: string; playerId: string }
   | { type: 'AVATAR_SUMMONED'; instanceId: string; playerId: string; exactGemPaid?: boolean; paidCost?: boolean }

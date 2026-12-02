@@ -262,17 +262,28 @@ export function isUnityBlockedByConstruct(state: GameState, playerId: string): b
   );
 }
 
+function isAvatarCannotAttack(state: Pick<GameState, 'turnNumber'>, avatar: CardInstance): boolean {
+  if (avatar.cannotAttackContinuous) return true;
+  if (avatar.cannotAttackUntilTurnNumber !== undefined && avatar.cannotAttackUntilTurnNumber >= state.turnNumber) return true;
+  if (
+    !(avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) &&
+    /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(avatar.card.mainEffect ?? '') &&
+    !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(avatar.card.mainEffect ?? '')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function canDeclareAttack(state: GameState, attackerId: string, target: AttackTarget): boolean {
   if (isAdMuaFirstRoundAttackLocked(state)) return false;
   const found = findAvatar(state, attackerId);
   if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex] || !state.players[target.playerId] || !state.playerOrder.includes(target.playerId)) return false;
+  if (isAvatarCannotAttack(state, found.avatar)) return false;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return false;
   if (target.playerId === found.playerId) return false;
-  if (getConstructAttackBlockReason(state, found.playerId, target)) return false;
-  if (target.type === 'AVATAR') return !!state.players[target.playerId]?.avatarZone.some(card => card.instanceId === target.instanceId);
-  if (target.type === 'CONSTRUCT') return !!state.players[target.playerId]?.constructZone.some(card => card.instanceId === target.instanceId && card.isFaceUp);
-  const defenders = state.players[target.playerId]?.avatarZone ?? [];
-  return defenders.length === 0 || avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber);
+  if (validateAttackTarget(state, attackerId, target)) return false;
+  return true;
 }
 
 /**
@@ -287,6 +298,9 @@ export function validateAttackTarget(state: GameState, attackerId: string, targe
   const found = findAvatar(state, attackerId);
   if (!found) return 'Avatar ผู้โจมตีไม่อยู่บนสนาม';
   if (found.playerId !== state.playerOrder[state.currentTurnPlayerIndex]) return 'ไม่ใช่เทิร์นของคุณ';
+  if (isAvatarCannotAttack(state, found.avatar)) {
+    return `"${found.avatar.card.name}" ไม่สามารถสั่งโจมตีได้`;
+  }
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) {
     return `"${found.avatar.card.name}" ขึ้นมือจาก "โรงบาล" — ไม่สามารถโจมตีได้ในเทิร์นนี้`;
   }
@@ -294,10 +308,23 @@ export function validateAttackTarget(state: GameState, attackerId: string, targe
   if (target.playerId === found.playerId) return 'ห้ามโจมตีการ์ดฝ่ายเรา';
   const constructBlock = getConstructAttackBlockReason(state, found.playerId, target);
   if (constructBlock) return constructBlock;
+
+  const defenderAvatars = state.players[target.playerId]?.avatarZone ?? [];
+  const canBypassTaunt = avatarHasKeyword(found.avatar, 'แทงหลัง', state.turnNumber) || avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber);
+  const forcedTaunts = defenderAvatars.filter(c => c.attackTargetPolicy?.mustTargetThisFirst);
+  if (forcedTaunts.length > 0 && !canBypassTaunt) {
+    if (target.type !== 'AVATAR' || !forcedTaunts.some(c => c.instanceId === target.instanceId)) {
+      return `ฝ่ายตรงข้ามมี "${forcedTaunts[0].card.name}" — ต้องเลือก Avatar ใบนั้นเป็นเป้าหมายการโจมตีก่อน`;
+    }
+  }
+
   if (target.type === 'AVATAR') {
-    return state.players[target.playerId]?.avatarZone.some(card => card.instanceId === target.instanceId)
-      ? null
-      : 'เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง';
+    const defender = defenderAvatars.find(card => card.instanceId === target.instanceId);
+    if (!defender) return 'เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง';
+    if (defender.attackTargetPolicy?.cannotBeTargeted) {
+      return `Avatar "${defender.card.name}" ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้`;
+    }
+    return null;
   }
   if (target.type === 'CONSTRUCT') {
     const construct = state.players[target.playerId]?.constructZone.find(card => card.instanceId === target.instanceId);
@@ -305,8 +332,7 @@ export function validateAttackTarget(state: GameState, attackerId: string, targe
     if (!construct.isFaceUp) return 'ไม่สามารถโจมตี Construct ที่คว่ำหน้าอยู่ได้';
     return null;
   }
-  const defenders = state.players[target.playerId]?.avatarZone ?? [];
-  return defenders.length === 0 || avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber)
+  return defenderAvatars.length === 0 || avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber)
     ? null
     : 'ไม่สามารถโจมตี LIFE ได้โดยตรงหากฝ่ายตรงข้ามยังมี Avatar (เว้นแต่มี "เตะไข่")';
 }
@@ -344,6 +370,7 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
   if (isAdMuaFirstRoundAttackLocked(state)) return null;
   const found = findAvatar(state, attackerId);
   if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex]) return null;
+  if (isAvatarCannotAttack(state, found.avatar)) return null;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return null;
   // "มวยทะเลลลลลล" (ODY1-083): each player may declare at most 1 Avatar attack per turn.
   const isSeaBoxingActive = state.landMagicZone &&

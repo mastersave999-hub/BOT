@@ -1417,7 +1417,7 @@ export function applyHandAction(
 
   if (handCard.card.type === 'Magic' && kind === 'CAST') {
     const subtype: MagicSubtype = effectiveMagicSubtype(handCard.card);
-    const restriction = validateMagicPlay(state, aiPlayerId, subtype, false);
+    const restriction = validateMagicPlay(state, aiPlayerId, subtype, false, handCard);
     if (restriction) return null;
     const parsed = parseCardAbility(handCard.card);
     const updatedAi = {

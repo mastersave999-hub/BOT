@@ -178,6 +178,15 @@ export interface CardInstance {
   placedOnMagicZoneTurn?: number;
   /** Turn number when this Land Magic was placed on the Land Magic Zone ("มวยทะเลลลลลล" ODY1-083). */
   placedOnLandTurn?: number;
+  /** P1.1: Attack restriction until turn number (Infinity/999999 = permanent while on field). */
+  cannotAttackUntilTurnNumber?: number;
+  /** P1.1: Recomputed continuous "โจมตีไม่ได้" flag (cleared automatically if abilities are blanked). */
+  cannotAttackContinuous?: boolean;
+  /** P1.1: Attack target policy ("ต้องเลือก Avatar ใบนี้..." / "ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตี"). */
+  attackTargetPolicy?: {
+    mustTargetThisFirst?: boolean;
+    cannotBeTargeted?: boolean;
+  };
   /** P0.1: Redirect destination when destroyed (e.g. มะม่วง -> Magic Zone instead of Hell). */
   destructionRedirect?: {
     destination: 'magicZone' | 'darkDimension' | 'hand';
@@ -367,6 +376,16 @@ export interface PlayerState {
   costReductionRules?: Array<{ nameMatch: string; amount: number; minCost: number }>;
   /** Card names recovered by "โรงบาล" locked from summoning, abilities, and attacking this turn. */
   hospitalRestrictedCardNamesThisTurn?: Record<string, number>;
+  /** P1.1 derived rule overrides (e.g. ฤาษี ภฤคุ allowing Symbol Normal/Mod/Land Magic on opponent's turn). */
+  magicRuleOverrides?: {
+    allowOpponentTurnMagicSymbols?: string[];
+    unlimitedNormalMagic?: boolean;
+  };
+  /** P1.1 derived global locks (e.g. Overdose blocking opponent Avatar mill & scout). */
+  activeActionLocks?: {
+    blockAvatarMill?: boolean;
+    blockAvatarScout?: boolean;
+  };
 }
 
 export interface PendingExitPrevention {

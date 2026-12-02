@@ -182,6 +182,14 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     const symbolMod = text.match(/(?:ถูกเปลี่ยน|เปลี่ยน)\s*Symbol\s*(?:เป็น)?\s*\{?([^}\n.]+)\}?/i)?.[1]?.trim();
     if (attached.card.type === 'Magic' && attached.card.subtype === 'Modification' && (powerMod !== 0 || symbolMod)) {
       result.push({ layer: 1, powerMod, ...(symbolMod ? { symbolMod } : {}), sourceCardId: `aura-mod-${attached.instanceId}` });
+    } else if (attached.card.type === 'Avatar' && !isCardAbilitiesBlanked(attached, state.turnNumber)) {
+      const equipBuff = text.match(/Avatar\s*(?:["“]?([^"”\s]+)["”]?\s*)?ที่สวม(?:ใส่)?(?:การ์ด|ใบ)?นี้\s*POWER\s*([+-])\s*(\d+)/u);
+      if (equipBuff && (!equipBuff[1] || cardMatchesName(target, equipBuff[1]))) {
+        const modVal = Number.parseInt(equipBuff[3], 10) * (equipBuff[2] === '-' ? -1 : 1);
+        if (modVal !== 0) {
+          result.push({ layer: 1, powerMod: modVal, sourceCardId: `aura-mod-${attached.instanceId}` });
+        }
+      }
     }
   }
   for (const source of sources) {
@@ -459,15 +467,43 @@ export function recomputeContinuousEffects(state: GameState): GameState {
             }
           });
         }
-        // BT08-010 / BT11-003: inherit abilities of equipped "ไอ้นัท" cards.
-        if (hasNatInheritAttachedRule(card.card) && cardMatchesName(attached, 'ไอ้นัท') && attachedParsed.status === 'PARSED_READY') {
+        // P1.2: General Avatar-as-Equip & Named Inherit rules:
+        // - Host rule: "ได้รับความสามารถของ ... ที่สวมใส่อยู่" (e.g. BT08-010/BT11-003 for ไอ้นัท, or general Avatar equip).
+        // - Attached Avatar/Mod rule: attached clauses granting abilities/triggers while equipped (e.g. Tank Ranger, ริกกี้).
+        const hostInheritMatch = (card.card.mainEffect ?? '').match(
+          /ได้รับ\s*ความสามารถ(?:ทั้งหมด)?ของ\s*(?:Avatar|การ์ด)\s*(?:["“]([^"”]+)["”])?\s*ที่สวมใส่/
+        );
+        const inheritsByHostRule =
+          (hasNatInheritAttachedRule(card.card) && cardMatchesName(attached, 'ไอ้นัท')) ||
+          (hostInheritMatch !== null && (!hostInheritMatch[1] || cardMatchesName(attached, hostInheritMatch[1])));
+        const isAttachedAvatarEquip = attached.card.type === 'Avatar' && !isCardAbilitiesBlanked(attached, legallyEquippedState.turnNumber);
+
+        if (inheritsByHostRule || isAttachedAvatarEquip) {
           for (const clause of attachedParsed.clauses) {
-            if (clause.timing.mode === 'ACTIVATED') {
+            if (
+              clause.timing.mode === 'ACTIVATED' &&
+              clause.unresolved.length === 0 &&
+              clause.effects.length > 0 &&
+              (inheritsByHostRule || /ที่สวมใส่/.test(clause.source))
+            ) {
               activatedAbilities.push(clause);
             }
           }
+          if (inheritsByHostRule) {
+            for (const ce of attachedParsed.continuousEffects) {
+              if (ce.targetSelf || ce.targetController === 'SOURCE_CONTROLLER') {
+                continuousEffectsList.push(ce);
+              }
+            }
+          }
           attachedParsed.clauses.forEach((clause, idx) => {
-            if (clause.timing.event && clause.timing.event !== 'AVATAR_SUMMONED') {
+            if (
+              clause.timing.event &&
+              clause.timing.event !== 'AVATAR_SUMMONED' &&
+              clause.unresolved.length === 0 &&
+              clause.effects.length > 0 &&
+              (inheritsByHostRule || /ที่สวมใส่/.test(clause.source))
+            ) {
               const trigger = toTriggerAbility(clause, `${card.instanceId}:inherited-trigger:${attached.instanceId}:${idx}`, card.controllerId,
                 { state: legallyEquippedState, sourceInstanceId: card.instanceId });
               if (trigger) inheritedTriggers.push(trigger);
@@ -494,6 +530,19 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       }
     }
 
+    // P1.1: Recompute continuous attack restriction ("การ์ดใบนี้โจมตีไม่ได้") and target policies.
+    const rawText = card.card.mainEffect ?? '';
+    const hasPrintedCannotAttack = onAvatarZone && !blanked &&
+      /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(rawText) &&
+      !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText);
+    const mustTargetThisFirst = onAvatarZone && !blanked &&
+      /ต้องเลือก\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*เป็นเป้าหมายการโจมตี/.test(rawText);
+    const cannotBeTargeted = onAvatarZone && !blanked &&
+      /(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:ไม่สามารถ|จะไม่สามารถ)\s*(?:ถูกเลือกเป็นเป้าหมายการโจมตี|ตกเป็นเป้า(?:หมาย)?การโจมตี)/.test(rawText);
+    const attackTargetPolicy = mustTargetThisFirst || cannotBeTargeted
+      ? { ...(mustTargetThisFirst ? { mustTargetThisFirst: true } : {}), ...(cannotBeTargeted ? { cannotBeTargeted: true } : {}) }
+      : undefined;
+
     const ownDerivedTriggers = parsed?.status === 'PARSED_READY' && !blanked
       ? parsed.clauses
           .map((clause, index) => toTriggerAbility(clause, `${card.instanceId}:trigger:${index}`, card.controllerId,
@@ -510,6 +559,8 @@ export function recomputeContinuousEffects(state: GameState): GameState {
 
     return {
       ...base,
+      ...(hasPrintedCannotAttack ? { cannotAttackContinuous: true } : { cannotAttackContinuous: undefined }),
+      ...(attackTargetPolicy ? { attackTargetPolicy } : { attackTargetPolicy: undefined }),
       ...(additionalNames.length ? { additionalNames } : {}),
       ...(allNewShields.length || filteredShields !== undefined
         ? { preventionShields: [...(filteredShields ?? []), ...allNewShields] }
@@ -562,7 +613,78 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   // see the Symbol additions applied in the same recompute.
   const onceState = { ...cleanedState, players: firstPass };
   const onceSources = activeFieldCards(onceState).filter(isActiveAuraSource);
-  const players = Object.fromEntries(Object.entries(onceState.players).map(([id, player]) => [id, recalculatePlayer(onceState, player, onceSources)]));
+  const playersWithAuras = Object.fromEntries(Object.entries(onceState.players).map(([id, player]) => [id, recalculatePlayer(onceState, player, onceSources)]));
+
+  // P1.1: Derive player-level magicRuleOverrides (ฤาษี ภฤคุ / จอมเวทย์) and activeActionLocks (Overdose).
+  const players = Object.fromEntries(
+    Object.entries(playersWithAuras).map(([pid, player]) => {
+      const ownActive = [...player.avatarZone, ...player.constructZone].filter(
+        c => !isCardAbilitiesBlanked(c, onceState.turnNumber)
+      );
+      const allowOppTurnSymbols: string[] = [];
+      let unlimitedNormalMagic = false;
+      for (const card of ownActive) {
+        const text = card.card.mainEffect ?? '';
+        if (/สามารถใช้\s*Normal Magic.*ในเทิร์นฝ่ายตรงข้ามได้/.test(text)) {
+          const symMatch = text.match(/\{\s*[Ss]ymbol\s+([^}]+)\}/);
+          if (symMatch?.[1]) allowOppTurnSymbols.push(symMatch[1].trim());
+        }
+        if (/สามารถใช้\s*Normal Magic\s*ได้ไม่จำกัด|ใช้\s*Normal Magic\s*(?:เพิ่ม|ซ้ำ|มากกว่า\s*1\s*ครั้ง)/.test(text)) {
+          unlimitedNormalMagic = true;
+        }
+      }
+
+      let blockAvatarMill = false;
+      let blockAvatarScout = false;
+      for (const otherId of onceState.playerOrder) {
+        if (otherId === pid) continue;
+        const opp = playersWithAuras[otherId];
+        if (!opp) continue;
+        const oppFaceUpLife = opp.lifeDeck.filter(l => l.isFaceUp).length;
+        const oppActive = [...opp.avatarZone, ...opp.constructZone].filter(
+          c => !isCardAbilitiesBlanked(c, onceState.turnNumber)
+        );
+        for (const oppCard of oppActive) {
+          const text = oppCard.card.mainEffect ?? '';
+          const reqMatch = text.match(/ถ้า\s*LIFE Card\s*ฝ่ายเรา\s*หงายตั้งแต่\s*(\d+)\s*ใบ/);
+          const minFaceUp = reqMatch ? Number(reqMatch[1]) : 3;
+          if (/Overdose/.test(text) && oppFaceUpLife >= minFaceUp) {
+            if (/ความสามารถ\s*ธรณีสูบ(?:\s*และ\s*สอดแนม)?\s*ของ\s*Avatar\s*ฝ่ายตรงข้ามจะไม่สามารถทำได้/.test(text)) {
+              blockAvatarMill = true;
+            }
+            if (/ความสามารถ(?:\s*ธรณีสูบ\s*และ)?\s*สอดแนม\s*ของ\s*Avatar\s*ฝ่ายตรงข้ามจะไม่สามารถทำได้/.test(text)) {
+              blockAvatarScout = true;
+            }
+          }
+        }
+      }
+
+      const magicRuleOverrides =
+        allowOppTurnSymbols.length > 0 || unlimitedNormalMagic
+          ? {
+              ...(allowOppTurnSymbols.length ? { allowOpponentTurnMagicSymbols: [...new Set(allowOppTurnSymbols)] } : {}),
+              ...(unlimitedNormalMagic ? { unlimitedNormalMagic: true } : {})
+            }
+          : undefined;
+      const activeActionLocks =
+        blockAvatarMill || blockAvatarScout
+          ? {
+              ...(blockAvatarMill ? { blockAvatarMill: true } : {}),
+              ...(blockAvatarScout ? { blockAvatarScout: true } : {})
+            }
+          : undefined;
+
+      return [
+        pid,
+        {
+          ...player,
+          magicRuleOverrides,
+          activeActionLocks
+        }
+      ];
+    })
+  );
+
   return { ...onceState, players };
 }
 

@@ -1961,7 +1961,11 @@ const TRIGGER_EVENT_TYPES: Record<string, TriggerAbility['eventType']> = {
   ATTACK_DECLARED: 'ATTACK_DECLARED', BATTLE_STARTED: 'ATTACK_DECLARED',
   COMBAT_STARTED: 'ATTACK_DECLARED',
   BATTLE_ENDED: 'BATTLE_ENDED', TURN_ENDED: 'TURN_ENDED', PHASE_STARTED: 'PHASE_STARTED',
-  LIFE_REVEALED: 'LIFE_REVEALED', MAGIC_PLAYED: 'MAGIC_PLAYED'
+  LIFE_REVEALED: 'LIFE_REVEALED', MAGIC_PLAYED: 'MAGIC_PLAYED',
+  DECK_MILLED: 'DECK_MILLED',
+  ON_KILL_AVATAR: 'BATTLE_ENDED',
+  AVATAR_DESTROYED_IN_BATTLE: 'BATTLE_ENDED',
+  CONSTRUCT_DESTROYED: 'CONSTRUCT_LEFT'
 };
 
 /** True when the trigger or reaction engine dispatches the parsed event header. */
@@ -1978,7 +1982,8 @@ export function toTriggerAbility(
   actorId: string,
   options: { costInstanceIds?: string[]; targetInstanceIds?: string[]; state?: GameState; sourceInstanceId?: string } = {}
 ): TriggerAbility | null {
-  const eventType = clause.timing.event ? TRIGGER_EVENT_TYPES[clause.timing.event] : undefined;
+  const rawEvent = clause.timing.event;
+  const eventType = rawEvent ? TRIGGER_EVENT_TYPES[rawEvent] : undefined;
   if (!eventType || clause.timing.mode === 'CONTINUOUS' || clause.timing.mode === 'ACTIVATED') return null;
   const hasEventSubjectTarget = clause.effects.some(effect => effect.kind === 'destroy_avatar' && effect.target === 'event_subject');
   const targetInstanceIds = options.targetInstanceIds?.length ? options.targetInstanceIds : undefined;
@@ -1994,6 +1999,8 @@ export function toTriggerAbility(
     ...(hasEventSubjectTarget ? { targetFromEvent: 'EVENT_SUBJECT' as const } : {}),
     ...(clause.timing.requiresExactGemPaid ? { requiresExactGemPaid: true } : {}),
     ...(clause.timing.requiresPaidCost ? { requiresPaidCost: true } : {}),
+    ...((rawEvent === 'ON_KILL_AVATAR' || rawEvent === 'AVATAR_DESTROYED_IN_BATTLE') ? { requiresDestroyedDefender: true } : {}),
+    ...(rawEvent === 'CONSTRUCT_DESTROYED' ? { requiresConstructDestroyed: true } : {}),
     ...(clause.timing.phase ? { phase: clause.timing.phase } : {}),
     ...(clause.timing.frequency === 'ONCE_PER_TURN' ? { frequency: 'ONCE_PER_TURN' } : {})
   };

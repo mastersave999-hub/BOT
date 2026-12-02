@@ -236,15 +236,44 @@ export function validateConstructZone(player: Pick<PlayerState, 'constructZone'>
   return null;
 }
 
-export function canUseMagicTypeThisTurn(player: Pick<PlayerState, 'usedMagicTypesThisTurn'>, subtype: NonNullable<import('./types').MagicSubtype>): boolean {
+export function normalizeSymbolText(symbol: string): string {
+  return symbol.replace(/ฤ[าษ]ี/g, 'ฤาษี').trim();
+}
+
+export function canUseMagicTypeThisTurn(
+  player: Pick<PlayerState, 'usedMagicTypesThisTurn' | 'magicRuleOverrides'>,
+  subtype: NonNullable<import('./types').MagicSubtype>
+): boolean {
+  if (subtype === 'Normal' && player.magicRuleOverrides?.unlimitedNormalMagic) {
+    return true;
+  }
   return !player.usedMagicTypesThisTurn.has(subtype);
 }
 
 /** Rule Book 3.2 pp.10-11: ordinary, Modification and Land Magic are own-Main actions; all types share the once-per-turn limit. */
-export function validateMagicPlay(state: GameState, playerId: string, subtype: NonNullable<import('./types').MagicSubtype>, convertedNormalToReact = false): string | null {
+export function validateMagicPlay(
+  state: GameState,
+  playerId: string,
+  subtype: NonNullable<import('./types').MagicSubtype>,
+  convertedNormalToReact = false,
+  card?: Pick<CardInstance, 'card' | 'symbolOverride' | 'layerModifiers'>
+): string | null {
   const player = state.players[playerId];
   if (!player) return 'Player does not exist';
-  if (state.playerOrder[state.currentTurnPlayerIndex] !== playerId) return 'Only the active player may play a Magic card';
+  const isTurnPlayer = state.playerOrder[state.currentTurnPlayerIndex] === playerId;
+  const allowOppTurnSymbols = player.magicRuleOverrides?.allowOpponentTurnMagicSymbols ?? [];
+  const cardSymbol = card
+    ? normalizeSymbolText(calculateEffectiveSymbol(card as CardInstance) ?? card.card.symbol ?? '')
+    : '';
+  const hasOppTurnSymbolOverride =
+    subtype !== 'React' &&
+    !isTurnPlayer &&
+    cardSymbol.length > 0 &&
+    allowOppTurnSymbols.some(sym => cardSymbol.includes(normalizeSymbolText(sym)));
+
+  if (!isTurnPlayer && subtype !== 'React' && !hasOppTurnSymbolOverride) {
+    return 'Only the active player may play a Magic card';
+  }
   if (state.pendingEndPhaseDiscardPlayerId) return 'End Phase discard selection is pending';
   if (state.pendingExitPrevention) return 'Exit-prevention choice is pending';
   if (state.pendingDestructionReplacement) return 'Destruction replacement choice is pending';
@@ -256,7 +285,13 @@ export function validateMagicPlay(state: GameState, playerId: string, subtype: N
     if (!convertedNormalToReact && !state.reactionWindow) return 'React Magic requires a valid response window';
   } else {
     if (state.reactionWindow) return 'A card effect or reaction is currently resolving';
-    if (state.currentPhase !== 'MAIN') return `${subtype} Magic can only be played during your Main Phase`;
+    if (hasOppTurnSymbolOverride) {
+      if (state.currentPhase !== 'MAIN' && state.currentPhase !== 'BATTLE') {
+        return `${subtype} Magic can only be played during opponent's Main or Battle Phase`;
+      }
+    } else if (state.currentPhase !== 'MAIN') {
+      return `${subtype} Magic can only be played during your Main Phase`;
+    }
   }
   if (!canUseMagicTypeThisTurn(player, subtype)) return `${subtype} Magic has already been used this turn`;
   return null;
@@ -553,10 +588,19 @@ export function changeAvatarControl(state: GameState, actorId: string, instanceI
   const capacityError = validateAvatarZone({ avatarZone: destinationZone });
   if (capacityError) return { ok: false, state, reason: capacityError };
 
+  const lockAttackOnControlChange =
+    !isCardAbilitiesBlanked(avatar, state.turnNumber) &&
+    /เมื่อการ์ดใบนี้เปลี่ยนการควบคุม\s*[:：]\s*Avatar\s*(?:ตัวนี้|ใบนี้)\s*ไม่สามารถ(?:สั่ง)?โจมตีได้/.test(avatar.card.mainEffect ?? '');
+  const nextAvatar: CardInstance = {
+    ...avatar,
+    originalOwnerId: getOriginalOwnerId(avatar),
+    controllerId,
+    ...(lockAttackOnControlChange ? { cannotAttackUntilTurnNumber: 999999 } : {})
+  };
   const players = {
     ...state.players,
     [sourcePlayerId]: { ...state.players[sourcePlayerId], avatarZone: state.players[sourcePlayerId].avatarZone.filter(item => item.instanceId !== instanceId) },
-    [controllerId]: { ...destination, avatarZone: [...destination.avatarZone, { ...avatar, originalOwnerId: getOriginalOwnerId(avatar), controllerId }] }
+    [controllerId]: { ...destination, avatarZone: [...destination.avatarZone, nextAvatar] }
   };
   const next = abortCombatIfParticipantsMissing(recomputeContinuousEffects({ ...state, players }));
   const error = validateGameState(next);
@@ -717,6 +761,9 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       abilitiesBlankedUntilTurnNumber: undefined,
       placedOnMagicZoneTurn: undefined,
       readySuppressTurn: undefined,
+      cannotAttackUntilTurnNumber: undefined,
+      cannotAttackContinuous: undefined,
+      attackTargetPolicy: undefined,
       aiCompiledContinuousEffects: undefined,
       aiActivatedClausesThisTurn: undefined
     } : {}),
@@ -827,6 +874,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   });
   if (sourceZone === 'constructZone' && sourcePlayerId) events.push({
     type: 'CONSTRUCT_LEFT', instanceId: card.instanceId, name: card.card.name, playerId: sourcePlayerId,
+    ...(request.destination === 'hell' && (exitCause === 'EFFECT' || exitCause === 'COMBAT') ? { destroyed: true } : {}),
     eventId: `${state.id}:${state.gameEvents?.length ?? 0}:construct-left:${card.instanceId}:${sourcePlayerId}`
   });
   if (request.destination === 'constructZone') events.push({

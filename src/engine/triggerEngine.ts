@@ -19,6 +19,8 @@ export interface TriggerAbility {
   targetFromEvent?: 'EVENT_SUBJECT';
   requiresExactGemPaid?: boolean;
   requiresPaidCost?: boolean;
+  requiresDestroyedDefender?: boolean;
+  requiresConstructDestroyed?: boolean;
   phase?: import('./types').Phase;
   conditions?: EffectCondition[];
   effects: EffectDefinition[];
@@ -90,10 +92,18 @@ export function collectTriggers(state: GameState, event: GameEvent): TriggerMatc
   const actorId = eventActorId(event);
   const subjectId = eventSubjectId(event);
   const sources = allFieldCards(state);
-  if (event.type === 'AVATAR_DESTROYED') {
+  if (event.type === 'AVATAR_DESTROYED' || event.type === 'CONSTRUCT_LEFT') {
     for (const player of Object.values(state.players)) {
       const destroyed = player.hell.find(card => card.instanceId === event.instanceId);
       if (destroyed && !sources.some(card => card.instanceId === destroyed.instanceId)) sources.push(destroyed);
+    }
+  }
+  if (event.type === 'DECK_MILLED') {
+    const milledSet = new Set(event.cardInstanceIds);
+    for (const card of state.players[event.playerId]?.hell ?? []) {
+      if (milledSet.has(card.instanceId) && !sources.some(existing => existing.instanceId === card.instanceId)) {
+        sources.push(card);
+      }
     }
   }
   return sources.flatMap(source => {
@@ -104,7 +114,12 @@ export function collectTriggers(state: GameState, event: GameEvent): TriggerMatc
       .filter(ability => !ability.actorRelation || (actorId !== undefined && (ability.actorRelation === 'SELF'
         ? actorId === source.controllerId : actorId !== source.controllerId)))
       .filter(ability => {
-        if (ability.eventSubject === 'SOURCE') return subjectId === source.instanceId;
+        if (ability.eventSubject === 'SOURCE') {
+          if (event.type === 'DECK_MILLED') {
+            return event.cardInstanceIds.includes(source.instanceId);
+          }
+          return subjectId === source.instanceId;
+        }
         if (ability.eventSubject === 'SOURCE_OR_TARGET') {
           if (event.type === 'ATTACK_DECLARED') {
             return event.attackerId === source.instanceId || event.targetId === source.instanceId;
@@ -115,6 +130,8 @@ export function collectTriggers(state: GameState, event: GameEvent): TriggerMatc
       })
       .filter(ability => !ability.requiresExactGemPaid || (event.type === 'AVATAR_SUMMONED' && event.exactGemPaid === true))
       .filter(ability => !ability.requiresPaidCost || (event.type === 'AVATAR_SUMMONED' && event.paidCost === true))
+      .filter(ability => !ability.requiresDestroyedDefender || (event.type === 'BATTLE_ENDED' && event.destroyedDefender === true))
+      .filter(ability => !ability.requiresConstructDestroyed || (event.type === 'CONSTRUCT_LEFT' && event.destroyed === true))
       .filter(ability => !ability.phase || ((event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') && event.phase === ability.phase))
       .map(ability => ({ ability, source, controllerId: source.controllerId, event }));
   });

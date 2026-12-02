@@ -24,7 +24,7 @@ import { requestGeminiText } from './geminiClient';
  */
 
 /** Bumped whenever COMPILE_SYSTEM_PROMPT or COMPILE_RESPONSE_SCHEMA changes. */
-export const EFFECT_COMPILER_PROMPT_VERSION = '7';
+export const EFFECT_COMPILER_PROMPT_VERSION = '8';
 
 const nameRefSchema = {
   type: 'OBJECT',
@@ -57,7 +57,7 @@ const selectorSchema = {
 const conditionSchema = {
   type: 'OBJECT',
   properties: {
-    kind: { type: 'STRING', enum: ['avatar_name', 'avatar_symbol', 'avatar_color', 'hell_count', 'zone_count', 'construct_name', 'critical', 'face_up_life'] },
+    kind: { type: 'STRING', enum: ['avatar_name', 'avatar_symbol', 'avatar_color', 'hell_count', 'zone_count', 'construct_name', 'critical', 'face_up_life', 'power_threshold', 'cost_comparison'] },
     controller: { type: 'STRING', enum: ['self', 'opponent'] },
     name: nameRefSchema,
     symbol: { type: 'STRING' },
@@ -66,8 +66,10 @@ const conditionSchema = {
     cardType: { type: 'STRING', enum: ['Avatar', 'Construct', 'Magic'] },
     nameIncludes: { type: 'STRING' },
     matching: { type: 'STRING', enum: ['DELIMITED_WORD_SEQUENCE', 'EXACT_CARD_NAME'] },
+    uniqueNames: { type: 'BOOLEAN' },
+    target: { type: 'STRING', enum: ['self', 'any_own_avatar'] },
     zone: { type: 'STRING', enum: ['avatarZone', 'constructZone', 'magicZone', 'hand', 'lifeDeck', 'hell'] },
-    comparison: { type: 'STRING', enum: ['at_least', 'at_most', 'equals'] },
+    comparison: { type: 'STRING', enum: ['at_least', 'at_most', 'equals', 'less_than_self', 'greater_than_self'] },
     value: { type: 'INTEGER' },
     moreThanOpponent: { type: 'BOOLEAN' }
   },
@@ -149,7 +151,18 @@ const leafEffectProperties = {
   expiresAtTurnNumberOffset: { type: 'INTEGER' },
   attackerPowerLessThan: { type: 'INTEGER' },
   sourceCardType: { type: 'STRING', enum: ['Magic'] },
-  phase: { type: 'STRING', enum: ['END'] }
+  phase: { type: 'STRING', enum: ['END'] },
+  scalePerHellCards: {
+    type: 'OBJECT',
+    properties: {
+      controller: { type: 'STRING', enum: ['self', 'opponent'] },
+      everyN: { type: 'INTEGER' },
+      cardType: { type: 'STRING', enum: ['Avatar', 'Construct', 'Magic'] },
+      nameIncludes: { type: 'STRING' },
+      uniqueNames: { type: 'BOOLEAN' }
+    },
+    required: ['controller', 'everyN']
+  }
 } as const
 
 const leafEffectSchema = {
@@ -306,7 +319,9 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
    - เปลี่ยน/ลบ Symbol: "change_symbol" (symbol, target, duration หรือ nullify:true เมื่อ "ลบ Symbol")
    - เปลี่ยนชื่อ Avatar: "change_name" (newName, target, duration) เช่น เปลี่ยนชื่อเป็น "ขี้"
    - มอบ Keyword ("ลูกฮึด", "สามัคคี", "เตะไข่", "ทะลวง", "อมตะ", "โล่มนุษย์", "แทงหลัง"): "grant_keyword" (keyword, target)
-   - เงื่อนไข "ถ้า..."/"หาก...": ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น avatar_name, avatar_symbol, avatar_color, hell_count, zone_count, construct_name, critical, face_up_life (ทุก condition ต้องมี controller:"self"|"opponent")
+   - เงื่อนไข "ถ้า..."/"หาก...": ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น avatar_name, avatar_symbol, avatar_color, hell_count (ใส่ uniqueNames:true เมื่อ "ชื่อแตกต่างกัน"), zone_count, construct_name, critical, face_up_life, power_threshold (target:"self"|"any_own_avatar", comparison:"at_least"|"at_most", value), cost_comparison (comparison:"less_than_self"|"greater_than_self"|"at_most", value) (ทุก condition ต้องมี controller:"self"|"opponent")
+   - เพิ่ม POWER ตามการ์ดในนรกทุกๆ N ใบหรือชื่อไม่ซ้ำ ("ต่อ ... ทุกๆ 10 ใบในนรก"): ใช้ modify_power พร้อม scalePerHellCards: {controller:"self"|"opponent", everyN, cardType?, nameIncludes?, uniqueNames?}
+   - Event Trigger พิเศษ: "ถูกธรณีสูบตกนรก" ใช้ event="DECK_MILLED" (eventSubject:"SOURCE"), "เมื่อ Avatar ใบนี้ทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้" ใช้ event="ON_KILL_AVATAR" (eventSubject:"SOURCE"), "เมื่อ Construct ถูกทำลาย" ใช้ event="CONSTRUCT_DESTROYED"
    - "เลือกปฏิบัติ :" ที่มี 1), 2): ใช้ kind="modal_choice" พร้อม promptLabel, options (อาเรย์ของตัวเลือก แต่ละตัวเลือกเป็นอาเรย์ของ clause ที่ sourceText คัดลอกตรงตัวอักษร) และ executeAllIf (ถ้ามี)
    - ทอยลูกเต๋า ("ทอยลูกเต๋า N ครั้ง"): ใช้ kind="roll_dice" (count: 1 หรือ 2)
      * ออกคู่/ออกคี่: mode="even_odd", onMatchEffects=[ผลเมื่อออกคู่], onMissEffects=[ผลเมื่อออกคี่]
@@ -701,6 +716,11 @@ function normalizeEffect(raw: unknown, mainEffect: string): { effect: unknown; l
         Array.isArray(branch) ? branch.map(opt => normalizeClause(opt, mainEffect, 'Magic')) : branch
       );
     }
+  }
+  if (obj.scalePerHellCards && typeof obj.scalePerHellCards === 'object') {
+    const s = { ...(obj.scalePerHellCards as Record<string, unknown>) };
+    s.everyN = s.everyN !== undefined ? toInt(s.everyN) : 1;
+    obj.scalePerHellCards = s;
   }
   if (obj.selectionSelector !== undefined) {
     obj.selectionSelector = normalizeSelector(obj.selectionSelector);

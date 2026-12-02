@@ -2,7 +2,7 @@ import { matchesCardName } from '../cardTextAdapter';
 import { getOriginalOwnerId, getRemainingAvatarSlots, isHospitalRestrictedThisTurn } from '../gameRules';
 import { canPayGenericGemCost, validateGenericGemPayment } from '../gemPayment';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from '../continuousEffects';
-import { calculateEffectiveSymbol, calculateNetPower } from '../layers';
+import { calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower } from '../layers';
 import {
   resolveEffectPlan,
   type EffectCondition,
@@ -378,7 +378,8 @@ function compileConditionList(
   state: GameState,
   rawConditions: AiEffectClause['conditions'],
   sourceText: string,
-  actorId: string
+  actorId: string,
+  sourceInstanceId?: string
 ): { ok: true; conditions: EffectCondition[] } | AstAdapterFailure {
   const conditions: EffectCondition[] = [];
   for (const condition of rawConditions) {
@@ -397,7 +398,8 @@ function compileConditionList(
         kind: 'player_hell_count', playerId, minimum: condition.minimum,
         ...(condition.cardType ? { cardType: condition.cardType } : {}),
         ...(condition.nameIncludes ? { nameIncludes: condition.nameIncludes } : {}),
-        ...(condition.matching ? { matching: condition.matching } : {})
+        ...(condition.matching ? { matching: condition.matching } : {}),
+        ...(condition.uniqueNames ? { uniqueNames: true } : {})
       });
     } else if (condition.kind === 'zone_count') {
       conditions.push({ kind: 'player_zone_count', playerId, zone: condition.zone, comparison: condition.comparison, value: condition.value });
@@ -411,6 +413,23 @@ function compileConditionList(
         value: condition.value,
         ...(condition.moreThanOpponent ? { moreThanOpponent: true } : {})
       });
+    } else if (condition.kind === 'power_threshold') {
+      conditions.push({
+        kind: 'power_threshold',
+        playerId,
+        target: condition.target ?? 'self',
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        comparison: condition.comparison,
+        value: condition.value
+      });
+    } else if (condition.kind === 'cost_comparison') {
+      conditions.push({
+        kind: 'cost_comparison',
+        playerId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        comparison: condition.comparison,
+        ...(condition.value !== undefined ? { value: condition.value } : {})
+      });
     } else {
       conditions.push({ kind: 'player_is_critical', playerId });
     }
@@ -421,9 +440,10 @@ function compileConditionList(
 function compileConditions(
   state: GameState,
   clause: AiEffectClause,
-  actorId: string
+  actorId: string,
+  sourceInstanceId?: string
 ): { ok: true; conditions: EffectCondition[] } | AstAdapterFailure {
-  return compileConditionList(state, clause.conditions, clause.sourceText, actorId);
+  return compileConditionList(state, clause.conditions, clause.sourceText, actorId, sourceInstanceId);
 }
 
 function compileCostStep(
@@ -674,11 +694,25 @@ function compileEffectStep(
     case 'change_name': {
       const makeStatEffect = (targetId: string): EffectDefinition => {
         if (effect.kind === 'modify_power') {
+          let resolvedScale: { playerId: string; everyN: number; cardType?: string; nameIncludes?: string; uniqueNames?: boolean } | undefined;
+          if (effect.scalePerHellCards) {
+            const scalePid = conditionPlayerId(state, effect.scalePerHellCards.controller, actorId);
+            if (scalePid) {
+              resolvedScale = {
+                playerId: scalePid,
+                everyN: effect.scalePerHellCards.everyN ?? 1,
+                ...(effect.scalePerHellCards.cardType ? { cardType: effect.scalePerHellCards.cardType } : {}),
+                ...(effect.scalePerHellCards.nameIncludes ? { nameIncludes: effect.scalePerHellCards.nameIncludes } : {}),
+                ...(effect.scalePerHellCards.uniqueNames ? { uniqueNames: true } : {})
+              };
+            }
+          }
           return effect.duration === 'PERMANENT'
-            ? { kind: 'modify_power', targetId, amount: effect.amount, permanent: true }
+            ? { kind: 'modify_power', targetId, amount: effect.amount, permanent: true, ...(resolvedScale ? { scalePerHellCards: resolvedScale } : {}) }
             : { kind: 'modify_power', targetId, amount: effect.amount,
               layer: effect.duration === 'END_OF_BATTLE' ? 4 : 1,
-              expiresAt: expiresAtFor(effect.duration) };
+              expiresAt: expiresAtFor(effect.duration),
+              ...(resolvedScale ? { scalePerHellCards: resolvedScale } : {}) };
         }
         if (effect.kind === 'set_power') {
           return {
@@ -1045,7 +1079,7 @@ function compileEffectStep(
       } };
     }
     case 'if_condition': {
-      const compiledConds = compileConditionList(state, effect.conditions, label, actorId);
+      const compiledConds = compileConditionList(state, effect.conditions, label, actorId, context.sourceInstanceId);
       if (compiledConds.ok === false) return compiledConds;
       const passed = compiledConds.conditions.every(c => evaluateEffectConditionAgainstState(state, c));
       const branch = passed ? effect.thenEffects : (effect.elseEffects ?? []);
@@ -1417,7 +1451,7 @@ function compileClauseBodyIntoPlan(
   sequence: NonNullable<EffectPlan['sequence']>,
   stateFlags: { pendingChoiceRequired: boolean }
 ): AstAdapterFailure | null {
-  const compiledConditions = compileConditions(state, clause, actorId);
+  const compiledConditions = compileConditions(state, clause, actorId, context.sourceInstanceId);
   if (compiledConditions.ok === false) return compiledConditions;
   conditions.push(...compiledConditions.conditions);
 
@@ -1712,8 +1746,9 @@ function evaluateEffectConditionAgainstState(state: GameState, condition: Effect
       return !!player?.avatarZone.some(avatar => calculateEffectiveSymbol(avatar)?.includes(condition.symbol));
     case 'player_has_avatar_color':
       return !!player?.avatarZone.some(avatar => avatar.card.color === condition.color);
-    case 'player_hell_count':
-      return !!player && player.hell.filter(card =>
+    case 'player_hell_count': {
+      if (!player) return false;
+      const matched = player.hell.filter(card =>
         (condition.cardType === undefined || card.card.type === condition.cardType) &&
         (condition.nameIncludes === undefined || (condition.matching === 'EXACT_CARD_NAME'
           ? card.card.name.trim() === condition.nameIncludes
@@ -1721,7 +1756,10 @@ function evaluateEffectConditionAgainstState(state: GameState, condition: Effect
             kind: 'quoted-word',
             value: condition.nameIncludes,
             matching: 'DELIMITED_WORD_SEQUENCE'
-          })))).length >= condition.minimum;
+          }))));
+      const count = condition.uniqueNames ? new Set(matched.map(c => c.card.name.trim())).size : matched.length;
+      return count >= condition.minimum;
+    }
     case 'player_zone_count': {
       if (!player) return false;
       const count = player[condition.zone].length;
@@ -1757,6 +1795,29 @@ function evaluateEffectConditionAgainstState(state: GameState, condition: Effect
       if (opponents.length === 0) return false;
       const maxOppFaceUp = Math.max(...opponents.map(opp => opp.lifeDeck.filter(c => c.isFaceUp).length));
       return ownFaceUp > maxOppFaceUp;
+    }
+    case 'power_threshold': {
+      if (!player) return false;
+      const targets = condition.target === 'self'
+        ? player.avatarZone.filter(a => a.instanceId === condition.sourceInstanceId)
+        : player.avatarZone;
+      return targets.some(avatar => {
+        const net = calculateNetPower(avatar);
+        return condition.comparison === 'at_least' ? net >= condition.value : net <= condition.value;
+      });
+    }
+    case 'cost_comparison': {
+      if (!player) return false;
+      const source = condition.sourceInstanceId ? findFieldAvatar(state, condition.sourceInstanceId)?.avatar : undefined;
+      const selfCost = source ? calculateEffectiveCost(source) : 0;
+      const threshold = condition.value ?? selfCost;
+      if (condition.comparison === 'less_than_self') {
+        return player.avatarZone.some(a => calculateEffectiveCost(a) < selfCost);
+      }
+      if (condition.comparison === 'greater_than_self') {
+        return player.avatarZone.some(a => calculateEffectiveCost(a) > selfCost);
+      }
+      return player.avatarZone.some(a => calculateEffectiveCost(a) <= threshold);
     }
   }
 }
@@ -2090,7 +2151,7 @@ function inspectSingleClauseBody(
 ): AstClauseRequirements {
   const { isActivated, isOncePerTurn, usedThisTurn } = meta;
   const actorId = context.actorId;
-  const compiledConditions = compileConditions(state, clause, actorId);
+  const compiledConditions = compileConditions(state, clause, actorId, context.sourceInstanceId);
   if (compiledConditions.ok === false) {
     return {
       clauseIndex,
@@ -2400,7 +2461,7 @@ function inspectSingleClauseBody(
       return null;
     }
     if (effect.kind === 'if_condition') {
-      const compiledIfConds = compileConditionList(state, effect.conditions, clause.sourceText, actorId);
+      const compiledIfConds = compileConditionList(state, effect.conditions, clause.sourceText, actorId, context.sourceInstanceId);
       if (compiledIfConds.ok === false) {
         return {
           clauseIndex,

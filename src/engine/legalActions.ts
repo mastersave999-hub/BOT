@@ -110,7 +110,18 @@ export function deriveLegalHandActions(
 
   // Hand-activated reactive abilities (e.g. BT11-024 เพนกวิ้น ฮัท on opponent LIFE attack)
   // are legal on the opponent's turn and during a LIFE_ATTACK Reaction Window.
+  // Also allow opponent-turn Magic casting when magicRuleOverrides (e.g. ฤาษี ภฤคุ) permits it.
   if (isNotActivePlayer(state, playerId) || state.reactionWindow) {
+    if (handCard.card.type === 'Magic' && !state.reactionWindow) {
+      const subtype = effectiveMagicSubtype(handCard.card);
+      if (!validateMagicPlay(state, playerId, subtype, false, handCard)) {
+        const effectiveCost = getEffectiveCost(state, playerId, handCard);
+        const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, playerId, player.hand);
+        if (canPayCost(player.hand, handCard, effectiveCost, { colorlessGemInstanceIds })) {
+          return [{ kind: 'CAST', label: HAND_ACTION_LABELS.CAST }];
+        }
+      }
+    }
     if (handCard.card.type === 'Avatar') {
       const handAbilities = deriveLegalActivatedAbilities(state, playerId, handCard, 'hand');
       if (handAbilities.some(ability => ability.canActivate)) {
@@ -157,12 +168,12 @@ export function deriveLegalHandActions(
 
   if (handCard.card.type === 'Magic') {
     // A Normal Magic converted to React timing by its own text takes priority.
-    if (normalTreatedAsReact && !validateMagicPlay(state, playerId, 'React', true)) {
+    if (normalTreatedAsReact && !validateMagicPlay(state, playerId, 'React', true, handCard)) {
       return [{ kind: 'CAST_REACT', label: HAND_ACTION_LABELS.CAST_REACT }];
     }
     if (inMainPhase) {
       const subtype = effectiveMagicSubtype(handCard.card);
-      if (!validateMagicPlay(state, playerId, subtype, false)) {
+      if (!validateMagicPlay(state, playerId, subtype, false, handCard)) {
         return [{ kind: 'CAST', label: HAND_ACTION_LABELS.CAST }];
       }
     }
@@ -251,7 +262,7 @@ export function describeBlockedHandReason(
   if (handCard.card.type === 'Magic') {
     const normalTreatedAsReact = canUseNormalMagicAsReactOnOwnBattle(state, playerId, handCard.card);
     if (normalTreatedAsReact) {
-      const reactBlock = validateMagicPlay(state, playerId, 'React', true);
+      const reactBlock = validateMagicPlay(state, playerId, 'React', true, handCard);
       if (reactBlock) {
         // Outside Main Phase the React timing is the only path; inside Main Phase
         // the Normal cast below is what matters, so diagnose that instead.
@@ -262,7 +273,7 @@ export function describeBlockedHandReason(
     }
     if (!inMainPhase) return waitingForMain;
     const subtype = effectiveMagicSubtype(handCard.card);
-    const block = validateMagicPlay(state, playerId, subtype, false);
+    const block = validateMagicPlay(state, playerId, subtype, false, handCard);
     if (!block) return 'ร่ายเวทย์ (Cast) พร้อมใช้';
     if (state.reactionWindow) return 'กำลังแก้ผลการ์ดอื่นอยู่';
     if (!canUseMagicTypeThisTurn(player, subtype)) return `${subtype} Magic ใช้ไปแล้วเทิร์นนี้`;
@@ -298,6 +309,16 @@ export function deriveLegalAvatarActions(
   // completed its first turn (attacks unlock starting Round 2 / turn seatCount + 1).
   if (isAdMuaFirstRoundAttackLocked(state)) return [];
   if (avatar.isRested) return [];
+  if (avatar.cannotAttackContinuous || (avatar.cannotAttackUntilTurnNumber !== undefined && avatar.cannotAttackUntilTurnNumber >= state.turnNumber)) {
+    return [];
+  }
+  if (
+    !(avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) &&
+    /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(avatar.card.mainEffect ?? '') &&
+    !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(avatar.card.mainEffect ?? '')
+  ) {
+    return [];
+  }
   if (isHospitalRestrictedThisTurn(state, playerId, avatar.card.name)) return [];
   return [{ kind: 'DECLARE_ATTACK', label: AVATAR_ACTION_LABELS.DECLARE_ATTACK }];
 }
@@ -549,6 +570,18 @@ export function deriveLegalActivatedAbilities(
     if (!isLandMagic && isHospitalRestrictedThisTurn(state, playerId, sourceCard.card.name)) {
       results.push(buildBlocked('การ์ดที่ขึ้นมือจาก "โรงบาล" ไม่สามารถใช้ความสามารถในเทิร์นนี้'));
       continue;
+    }
+    if (sourceZone === 'avatarZone' && sourceCard.card.type === 'Avatar' && player.activeActionLocks) {
+      const usesMill = clause.effects.some(e => e.kind === 'mill_self') || clause.cost?.kind === 'mill';
+      const usesScout = clause.effects.some(e => e.kind === 'scout_cards');
+      if (usesMill && player.activeActionLocks.blockAvatarMill) {
+        results.push(buildBlocked('ติดสถานะ Overdose ของฝ่ายตรงข้าม — ไม่สามารถใช้ความสามารถ ธรณีสูบ ของ Avatar ได้'));
+        continue;
+      }
+      if (usesScout && player.activeActionLocks.blockAvatarScout) {
+        results.push(buildBlocked('ติดสถานะ Overdose ของฝ่ายตรงข้าม — ไม่สามารถใช้ความสามารถ สอดแนม ของ Avatar ได้'));
+        continue;
+      }
     }
 
     const lifeAttackReactive =

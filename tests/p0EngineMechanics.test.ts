@@ -405,9 +405,9 @@ describe('P0 Safeguards: AI Bot, Multiplayer Command & Prompt v7 Cache Invalidat
     ).toBe(false);
   });
 
-  it('invalidates v6 cached card compilations under Prompt v7 cache keys', () => {
-    expect(EFFECT_CACHE_PROMPT_VERSION).toBe('7');
-    const v7Key = buildCacheKey({
+  it('invalidates v6 cached card compilations under Prompt v7+ cache keys', () => {
+    expect(Number(EFFECT_CACHE_PROMPT_VERSION)).toBeGreaterThanOrEqual(7);
+    const currentKey = buildCacheKey({
       printId: 'POOP-KING',
       mainEffect: 'เปลี่ยนชื่อ Avatar ฝ่ายตรงข้าม 1 ใบเป็น "ขี้"',
       context: currentCacheVersionContext('gemini-3.8-flash')
@@ -417,7 +417,7 @@ describe('P0 Safeguards: AI Bot, Multiplayer Command & Prompt v7 Cache Invalidat
       mainEffect: 'เปลี่ยนชื่อ Avatar ฝ่ายตรงข้าม 1 ใบเป็น "ขี้"',
       context: { ...currentCacheVersionContext('gemini-3.8-flash'), promptVersion: '6' }
     });
-    expect(v7Key).toContain(':prompt7:');
-    expect(v7Key).not.toBe(v6Key);
+    expect(currentKey).toContain(`:prompt${EFFECT_CACHE_PROMPT_VERSION}:`);
+    expect(currentKey).not.toBe(v6Key);
   });
 });

@@ -3381,7 +3381,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
     if (handCard.card.type === 'Magic') {
       const subtype = normalTreatedAsReact ? 'React' : effectiveMagicSubtype(handCard.card);
-      const restriction = validateMagicPlay(gameState, meId, subtype, normalTreatedAsReact);
+      const restriction = validateMagicPlay(gameState, meId, subtype, normalTreatedAsReact, handCard);
       if (restriction) {
         showNotification(restriction);
         return;
@@ -3627,7 +3627,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
     if (handCard.card.type === 'Magic') {
       const subtype = playAsReact ? 'React' : effectiveMagicSubtype(handCard.card);
-      const restriction = validateMagicPlay(gameState, meId, subtype, playAsReact);
+      const restriction = validateMagicPlay(gameState, meId, subtype, playAsReact, handCard);
       if (restriction) {
         showNotification(restriction);
         return;
