@@ -11,7 +11,7 @@ import type { GameState, Phase } from '../../engine/types';
 export const OFFICIAL_PHASE_ORDER: readonly Phase[] = ['DRAW', 'MAIN', 'BATTLE', 'END'] as const;
 
 /** Total visual duration of the non-blocking cinematic callout (ms). */
-export const PHASE_OVERLAY_DURATION_MS = 1150;
+export const PHASE_OVERLAY_DURATION_MS = 2200;
 
 export interface PhaseTransitionEvent {
   /** Monotonic key uniquely identifying this phase transition instance. */

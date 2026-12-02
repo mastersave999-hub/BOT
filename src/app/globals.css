@@ -446,10 +446,10 @@ body {
   0% {
     opacity: 0;
   }
-  16% {
+  14% {
     opacity: 1;
   }
-  80% {
+  78% {
     opacity: 1;
   }
   100% {
@@ -463,12 +463,12 @@ body {
     transform: scaleX(0.25) scaleY(0.6);
   }
   18% {
-    opacity: 0.9;
+    opacity: 0.95;
     transform: scaleX(1.08) scaleY(1);
   }
-  42% {
-    opacity: 0.25;
-    transform: scaleX(1) scaleY(1);
+  55% {
+    opacity: 0.32;
+    transform: scaleX(1.02) scaleY(1);
   }
   100% {
     opacity: 0;
@@ -481,12 +481,12 @@ body {
     opacity: 0;
     transform: scaleX(0);
   }
-  18% {
+  14% {
     opacity: 1;
     transform: scaleX(1);
   }
-  80% {
-    opacity: 0.9;
+  78% {
+    opacity: 0.92;
     transform: scaleX(1);
   }
   100% {
@@ -498,32 +498,32 @@ body {
 @keyframes bot-phase-title {
   0% {
     opacity: 0;
-    transform: translate3d(-44px, 0, 0) skewX(-10deg) scale(1.08);
+    transform: translate3d(-52px, 0, 0) skewX(-10deg) scale(1.1);
   }
-  18% {
+  14% {
     opacity: 1;
     transform: translate3d(0, 0, 0) skewX(-6deg) scale(1);
   }
-  80% {
+  78% {
     opacity: 1;
-    transform: translate3d(4px, 0, 0) skewX(-6deg) scale(1);
+    transform: translate3d(6px, 0, 0) skewX(-6deg) scale(1.02);
   }
   100% {
     opacity: 0;
-    transform: translate3d(36px, 0, 0) skewX(-8deg) scale(0.96);
+    transform: translate3d(40px, 0, 0) skewX(-8deg) scale(0.96);
   }
 }
 
 @keyframes bot-phase-sub {
   0% {
     opacity: 0;
-    transform: translate3d(32px, 0, 0);
+    transform: translate3d(36px, 0, 0);
   }
-  20% {
+  16% {
     opacity: 1;
     transform: translate3d(0, 0, 0);
   }
-  80% {
+  78% {
     opacity: 1;
     transform: translate3d(0, 0, 0);
   }
@@ -534,28 +534,28 @@ body {
 }
 
 .bot-phase-backdrop {
-  animation: bot-phase-backdrop 1150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: bot-phase-backdrop 2200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .bot-phase-flash {
-  animation: bot-phase-flash 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: bot-phase-flash 950ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .bot-phase-beam {
-  animation: bot-phase-beam 1150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: bot-phase-beam 2200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .bot-phase-title {
-  animation: bot-phase-title 1150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: bot-phase-title 2200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .bot-phase-sub {
-  animation: bot-phase-sub 1150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: bot-phase-sub 2200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .bot-phase-backdrop {
-    animation: bot-phase-backdrop 650ms ease both;
+    animation: bot-phase-backdrop 1100ms ease both;
   }
   .bot-phase-flash {
     display: none;
@@ -563,7 +563,7 @@ body {
   .bot-phase-beam,
   .bot-phase-title,
   .bot-phase-sub {
-    animation: bot-phase-backdrop 650ms ease both;
+    animation: bot-phase-backdrop 1100ms ease both;
   }
 }
 

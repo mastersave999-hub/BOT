@@ -51,8 +51,8 @@ describe('Cinematic Phase Transition Overlay (Rulebook 3.2)', () => {
   it('uses strictly the 4 official Battle of Talingchan phases in Rulebook 3.2 order', () => {
     expect(OFFICIAL_PHASE_ORDER).toEqual(['DRAW', 'MAIN', 'BATTLE', 'END']);
     expect(Object.keys(PHASE_VISUAL_SPECS)).toEqual(['DRAW', 'MAIN', 'BATTLE', 'END']);
-    expect(PHASE_OVERLAY_DURATION_MS).toBeGreaterThanOrEqual(800);
-    expect(PHASE_OVERLAY_DURATION_MS).toBeLessThanOrEqual(1500);
+    expect(PHASE_OVERLAY_DURATION_MS).toBeGreaterThanOrEqual(1500);
+    expect(PHASE_OVERLAY_DURATION_MS).toBeLessThanOrEqual(2500);
   });
 
   it('deduplicates re-renders and changes key only when phase, turn, seat, or match actually changes', () => {
