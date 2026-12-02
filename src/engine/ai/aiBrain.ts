@@ -178,7 +178,8 @@ function applyLlmDecision(
   switch (option.kind) {
     case 'SUMMON':
     case 'CAST':
-    case 'SET': {
+    case 'SET':
+    case 'ACTIVATE_HAND': {
       const card = state.players[aiPlayerId]?.hand.find(item => item.instanceId === option.cardInstanceId);
       if (!card) return null;
       const result = applyHandAction(state, aiPlayerId, card, option.kind as HandActionKind, {

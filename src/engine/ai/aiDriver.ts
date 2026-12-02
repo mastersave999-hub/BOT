@@ -44,7 +44,7 @@ import { resolveHellChoice } from '../hellChoice';
 import { resolveModalChoice } from '../modalChoice';
 import { isKd01015EligibleAvatar } from '../modalContinuation';
 import { autoApproveManualOverride, classifyCard } from '../hybridMode';
-import { eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, nextPhaseAfterMain, transitionGamePhase } from '../turnEngine';
+import { eliminateDeckedOutPlayers, eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, nextPhaseAfterMain, transitionGamePhase } from '../turnEngine';
 import { applyMulligan } from '../mulligan';
 
 /**
@@ -97,19 +97,8 @@ function isFaceUpAvatarOnField(state: GameState, instanceId: string): boolean {
 }
 
 /** Deck-out (DUEL) / elimination (AD_MUA) win detection shared by every step. */
-function detectDeckOut(state: GameState): { state: GameState; winnerId?: string } {
-  const deckOutPlayer = state.playerOrder.find(id => {
-    const player = state.players[id];
-    return player && player.deck.filter(card => card.card.type !== 'Life').length === 0;
-  });
-  if (!deckOutPlayer) return { state };
-  if (state.mode === 'AD_MUA') {
-    const elimination = eliminatePlayer(state, deckOutPlayer, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
-    const winnerId = elimination.winnerId ??
-      (elimination.state.playerOrder.length === 1 ? elimination.state.playerOrder[0] : undefined);
-    return { state: elimination.state, winnerId: winnerId ?? undefined };
-  }
-  return { state, winnerId: otherPlayerId(state, deckOutPlayer) };
+function detectDeckOut(state: GameState): { state: GameState; eliminatedIds: string[]; winnerId?: string } {
+  return eliminateDeckedOutPlayers(state, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
 }
 
 /** Parse "X ... lost the game" combat events into eliminations / a winner id. */
@@ -1583,7 +1572,17 @@ function runAiDrawStep(state: GameState, aiPlayerId: string): AiStepOutcome {
       winnerId: deckOut.winnerId
     };
   }
-  return { kind: 'APPLIED', state: appendEventLog(nextState, logs, 'AI_TURN', aiPlayerId), logs };
+  const aiEliminated = deckOut.eliminatedIds.includes(aiPlayerId);
+  return {
+    kind: aiEliminated ? 'DONE' : 'APPLIED',
+    state: appendEventLog(
+      deckOut.state,
+      aiEliminated ? [...logs, `${ai.name} การ์ดในเด็คหมดและถูกกำจัดออกจากเกม`] : logs,
+      'AI_TURN',
+      aiPlayerId
+    ),
+    logs
+  };
 }
 
 export function advanceFromPhase(state: GameState, aiPlayerId: string, phase: 'MAIN' | 'BATTLE'): AiStepOutcome {
@@ -1603,6 +1602,18 @@ export function advanceFromPhase(state: GameState, aiPlayerId: string, phase: 'M
     };
   }
   return applyAiDeferredAction(state, { type: 'ADVANCE_PHASE', actorId: aiPlayerId, nextPhase }, aiPlayerId);
+}
+
+function detectTransitionDeckOut(
+  before: GameState,
+  after: GameState
+): { state: GameState; eliminatedIds: string[]; winnerId?: string } {
+  const newlyEmptied = after.playerOrder.some(id => {
+    const beforeCount = before.players[id]?.deck.filter(c => c.card.type !== 'Life').length ?? 0;
+    const afterCount = after.players[id]?.deck.filter(c => c.card.type !== 'Life').length ?? 0;
+    return beforeCount > 0 && afterCount === 0;
+  });
+  return newlyEmptied ? detectDeckOut(after) : { state: after, eliminatedIds: [] };
 }
 
 function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiStepOutcome | null {
@@ -1665,7 +1676,14 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
       if (!activated.ok) continue;
       const recomputed = recomputeContinuousAuras(activated.state);
       const logs = [`${ai.name} สั่งใช้ความสามารถของ "${card.card.name}" (${ability.label})`];
-      return { kind: 'APPLIED', state: appendEventLog(recomputed, logs, 'ABILITY', aiPlayerId), logs };
+      const deckOut = detectTransitionDeckOut(state, appendEventLog(recomputed, logs, 'ABILITY', aiPlayerId));
+      const aiEliminated = deckOut.eliminatedIds.includes(aiPlayerId);
+      return {
+        kind: deckOut.winnerId || aiEliminated ? 'DONE' : 'APPLIED',
+        state: deckOut.state,
+        logs,
+        winnerId: deckOut.winnerId
+      };
     }
   }
   return null;
@@ -1675,7 +1693,16 @@ function runAiMainStep(state: GameState, aiPlayerId: string): AiStepOutcome {
   const choice = chooseMainPhaseAction(state, aiPlayerId);
   if (choice) {
     const result = applyHandAction(state, aiPlayerId, choice.card, choice.kind);
-    if (result) return { kind: 'APPLIED', state: result.state, logs: result.logs };
+    if (result) {
+      const deckOut = detectTransitionDeckOut(state, result.state);
+      const aiEliminated = deckOut.eliminatedIds.includes(aiPlayerId);
+      return {
+        kind: deckOut.winnerId || aiEliminated ? 'DONE' : 'APPLIED',
+        state: deckOut.state,
+        logs: result.logs,
+        winnerId: deckOut.winnerId
+      };
+    }
   }
   const activated = tryAiFieldActivatedAbility(state, aiPlayerId);
   if (activated) return activated;
@@ -1779,7 +1806,12 @@ export function applyAiAttackDeclaration(
   }
   return applyAiDeferredAction(
     declared,
-    { type: 'START_ATTACK', actorId: aiPlayerId, sourceCard: declaredAttacker },
+    {
+      type: 'START_ATTACK',
+      actorId: aiPlayerId,
+      sourceCard: declaredAttacker,
+      ...(preferredTargetId ? { preferredTargetId } : {})
+    },
     aiPlayerId
   );
 }
@@ -1828,21 +1860,41 @@ function resolveMulliganForAi(state: GameState, aiPlayerId: string): AiStepOutco
 
 /** True when the AI owns the next decision in the current state. */
 export function shouldAiAct(state: GameState, aiPlayerId: string): boolean {
-  if (state.pendingMulliganPlayerId === aiPlayerId) return true;
-  if (state.pendingEndPhaseDiscardPlayerId === aiPlayerId) return true;
-  if (state.pendingDeckChoice?.authorizedViewerId === aiPlayerId) return true;
-  if (state.pendingHellChoice?.authorizedViewerId === aiPlayerId) return true;
-  if (state.pendingModalChoice?.authorizedViewerId === aiPlayerId) return true;
-  if (state.pendingManualOverride && state.pendingManualOverride.actorId !== aiPlayerId) {
+  // Eliminated Ad-Mua seats must never be scheduled.
+  if (!state.playerOrder.includes(aiPlayerId)) return false;
+  // Every pending decision gate is exclusive: never fall through to the turn
+  // player while another seat owns the current gate, or multi-AI matches stall.
+  if (state.pendingMulliganPlayerId) {
+    return state.pendingMulliganPlayerId === aiPlayerId;
+  }
+  if (state.pendingEndPhaseDiscardPlayerId) {
+    return state.pendingEndPhaseDiscardPlayerId === aiPlayerId;
+  }
+  if (state.pendingDeckChoice) {
+    return state.pendingDeckChoice.authorizedViewerId === aiPlayerId;
+  }
+  if (state.pendingHellChoice) {
+    return state.pendingHellChoice.authorizedViewerId === aiPlayerId;
+  }
+  if (state.pendingModalChoice) {
+    return state.pendingModalChoice.authorizedViewerId === aiPlayerId;
+  }
+  if (state.pendingManualOverride) {
     // Multi-approver Ad-Mua: a seat that already responded must not block the scheduler.
     const pending = state.pendingManualOverride;
+    if (pending.actorId === aiPlayerId) return false;
+    if (pending.requiredApproverIds && !pending.requiredApproverIds.includes(aiPlayerId)) return false;
     return !pending.approvals.includes(aiPlayerId) && !pending.rejections.includes(aiPlayerId);
   }
-  if (state.pendingDeckSearchVerification?.verifierPlayerIds.includes(aiPlayerId)) return true;
-  if (state.pendingExitPrevention?.preventionPlayerId === aiPlayerId &&
-    !state.pendingExitPrevention.usedActivatedPrevention) return true;
-  const window = state.reactionWindow;
-  if (window && window.priorityPlayerId === aiPlayerId && !window.pendingReaction) return true;
+  if (state.pendingDeckSearchVerification) {
+    return state.pendingDeckSearchVerification.verifierPlayerIds.includes(aiPlayerId);
+  }
+  if (state.pendingExitPrevention && !state.pendingExitPrevention.usedActivatedPrevention) {
+    return state.pendingExitPrevention.preventionPlayerId === aiPlayerId;
+  }
+  if (state.reactionWindow) {
+    return state.reactionWindow.priorityPlayerId === aiPlayerId && !state.reactionWindow.pendingReaction;
+  }
   return state.playerOrder[state.currentTurnPlayerIndex] === aiPlayerId;
 }
 

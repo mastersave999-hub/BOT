@@ -154,12 +154,12 @@ describe('PR3: summary pods activate for 3-4 player matches on compact phones', 
     expect(p3.constructCount).toBe(1);
   });
 
-  it('flags the สาหัส warning once LIFE drops to 2 or below', () => {
+  it('flags the สาหัส badge strictly per Rulebook 3.2 when all LIFE cards are face-up (0 remaining)', () => {
     const state = makeAdMuaState({
       players: {
         p1: makePlayer('p1', 'Player 1', 0),
-        p2: makePlayer('p2', 'Player 2', 1, 2),
-        p3: makePlayer('p3', 'Player 3', 2, 3),
+        p2: makePlayer('p2', 'Player 2', 1, 0),
+        p3: makePlayer('p3', 'Player 3', 2, 2),
         p4: makePlayer('p4', 'Player 4', 3)
       }
     });
@@ -169,8 +169,9 @@ describe('PR3: summary pods activate for 3-4 player matches on compact phones', 
       selectedAttackerId: null
     });
     expect(pods.find(pod => pod.playerId === 'p2')!.isCritical).toBe(true);
-    expect(pods.find(pod => pod.playerId === 'p2')!.lifeRemaining).toBe(2);
+    expect(pods.find(pod => pod.playerId === 'p2')!.lifeRemaining).toBe(0);
     expect(pods.find(pod => pod.playerId === 'p3')!.isCritical).toBe(false);
+    expect(pods.find(pod => pod.playerId === 'p3')!.lifeRemaining).toBe(2);
   });
 
   it('marks every surviving opponent targetable while an attacker is selected', () => {

@@ -38,7 +38,7 @@ const cardFlagsSchema = z.object({
 const cardSummarySchema = z.object({
   instanceId: z.string().min(1).max(160),
   name: z.string().max(300),
-  type: z.enum(['Avatar', 'Construct', 'Magic', 'Life']),
+  type: z.enum(['Avatar', 'Construct', 'Magic', 'Life', 'Token']),
   subtype: z.string().max(80).nullable().optional(),
   cost: z.number(),
   gem: z.number(),
@@ -60,7 +60,7 @@ const lifeDeckSchema = z.object({
 
 const actionOptionSchema = z.object({
   actionId: z.string().min(1).max(200),
-  kind: z.enum(['SUMMON', 'CAST', 'SET', 'CAST_REACT', 'DECLARE_ATTACK', 'DECK_CHOICE', 'HELL_CHOICE', 'DISCARD', 'PASS']),
+  kind: z.enum(['SUMMON', 'CAST', 'SET', 'CAST_REACT', 'ACTIVATE_HAND', 'DECLARE_ATTACK', 'DECK_CHOICE', 'HELL_CHOICE', 'DISCARD', 'PASS']),
   cardInstanceId: z.string().max(160).optional(),
   cardName: z.string().max(300).optional(),
   targetHint: z.string().max(300).optional(),
@@ -156,7 +156,8 @@ const DECISION_RESPONSE_SCHEMA = {
 
 const SYSTEM_PROMPT = `คุณคือผู้เล่น AI ในเกมการ์ด "Battle of Talingchan" (กติกาการ Official Rulebook v3.2)
 ตัดสินใจเลือก actionId ที่ดีที่สุดจากรายการ legal actions เท่านั้น โดยยึดกติกา v3.2 ที่สำคัญดังนี้:
-- เทิร์นที่ 1 (T1) ห้ามประกาศโจมตีทุกกรณี
+- เทิร์นที่ 1 (T1) ของโหมด Duel ห้ามเข้า Battle Phase / ห้ามประกาศโจมตี
+- โหมดอัดมั่ว (mode === "AD_MUA", 3-4 คน): รอบที่ 1 ห้ามโจมตีทุกคนจนกว่าผู้เล่นคนสุดท้ายของรอบจะจบเทิร์น (เริ่มโจมตีได้รอบที่ 2), เมื่อผู้เล่นคนใดแพ้ (LIFE หมดหรือเด็คหมด) จะถูกกำจัดทันทีและเกมดำเนินต่อจนเหลือผู้รอดชีวิตคนสุดท้าย — พิจารณาคู่แข่งทุกคนใน opponents[] และเลือกเป้าใน targetIds (ระบุ instanceId ของ Avatar/Construct หรือ "<playerId>:LIFE" เมื่อโจมตี LIFE คู่แข่งคนที่ต้องการ)
 - โซน: Avatar Zone สูงสุด 4 ใบปกติ / 6 ใบเมื่อมี Token, Construct Zone ชื่อการ์ดซ้ำกันได้ไม่เกิน 3 ชื่อ, Land Magic Zone 1 ใบเท่านั้น
 - จ่าย Cost ด้วย GEM ให้ครบจำนวนและตรงสีพอดี (colorless เช่น "สภาแบงค์" ใช้แทนสีใดก็ได้) และไม่ควรเผาการ์ดทรงพลังเป็น GEM โดยไม่จำเป็น
 - การแก้ผลเป็นแบบ All-or-Nothing (Rulebook pp.12-13), ค้นเด็คแล้วต้องสับเด็คทันทีตามกติกา, จบ End Phase มือเกิน 7 ใบต้องทิ้งส่วนเกิน

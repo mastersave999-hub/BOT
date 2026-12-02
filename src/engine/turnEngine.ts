@@ -43,8 +43,19 @@ export function clearAiActivatedClausesForTurn(state: GameState): GameState {
   return changed ? { ...state, players, landMagicZone } : state;
 }
 
+/**
+ * Ad-Mua Rule 1 (Global Round 1 no-attack): no player may enter Battle Phase or
+ * declare an attack until every original seat has completed its first turn
+ * (turns 1..seatCount; attacks unlock starting Round 2 / turn seatCount + 1).
+ * Uses the original seat count in `state.players` so a Round-1 elimination
+ * cannot release the lock early.
+ */
+export function isAdMuaFirstRoundAttackLocked(state: GameState): boolean {
+  return state.mode === 'AD_MUA' && state.turnNumber <= Object.keys(state.players).length;
+}
+
 export function nextPhaseAfterMain(state: GameState, playerId: string): 'BATTLE' | 'END' {
-  return isFirstPlayerFirstTurn(state, playerId) ? 'END' : 'BATTLE';
+  return isFirstPlayerFirstTurn(state, playerId) || isAdMuaFirstRoundAttackLocked(state) ? 'END' : 'BATTLE';
 }
 
 /**
@@ -391,8 +402,11 @@ export function finishEndPhaseTurn(state: GameState): GameState {
 }
 
 /**
- * Ad-Mua rule 5: an eliminated player's cards leave the game immediately and the
- * turn order closes up. The last surviving player is reported as the winner.
+ * Ad-Mua Rule 2/3/4: an eliminated player's cards leave the game immediately
+ * (while any surviving opponent's captured cards return to their original owner's
+ * Hell), pending gates referencing the eliminated seat are cleaned up, continuous
+ * auras recompute, and turn order closes up. The last surviving player is reported
+ * as the winner.
  */
 export function eliminatePlayer(
   state: GameState,
@@ -412,49 +426,305 @@ export function eliminatePlayer(
   const eliminated = state.players[playerId];
   if (!eliminated) return { state, winnerId: null };
 
+  const zoneNames = ['deck', 'hand', 'lifeDeck', 'avatarZone', 'constructZone', 'magicZone', 'hell', 'darkDimension'] as const;
+
   const transaction = runGameTransaction(state, draft => {
     let nextState = draft;
-    const zoneNames = ['deck', 'hand', 'lifeDeck', 'avatarZone', 'constructZone', 'magicZone', 'hell', 'darkDimension'] as const;
-    const cardIds = zoneNames.flatMap(zone => eliminated[zone].map(card => card.instanceId));
-    if (draft.landMagicZone?.ownerId === playerId) cardIds.push(draft.landMagicZone.instanceId);
-    for (const instanceId of cardIds) {
+    const survivingSet = new Set(playerOrder);
+
+    // 1. Return any surviving opponent's cards sitting in the eliminated player's
+    // zones (e.g., captured Avatars) to their original owner's Hell; remove all
+    // cards owned by the eliminated player from their own zones.
+    const ownZoneCards = zoneNames.flatMap(zone => (nextState.players[playerId]?.[zone] ?? []).map(card => card));
+    for (const card of ownZoneCards) {
+      const originalOwnerId = card.originalOwnerId ?? card.ownerId;
+      const returnToSurvivorHell = originalOwnerId !== playerId && survivingSet.has(originalOwnerId);
       const movement = moveCardBetweenZones(nextState, {
-        instanceId, actorId: playerId, destination: 'removedFromGame', effectMove: true
+        instanceId: card.instanceId,
+        actorId: playerId,
+        destination: returnToSurvivorHell ? 'hell' : 'removedFromGame',
+        ...(returnToSurvivorHell ? { destinationPlayerId: originalOwnerId } : {}),
+        effectMove: true,
+        skipExitPrevention: true
       });
       if (!movement.ok) return null;
       nextState = movement.state;
     }
 
-    const clearedPlayer: PlayerState = {
-      ...nextState.players[playerId],
-      deck: [], hand: [], lifeDeck: [], avatarZone: [], constructZone: [], magicZone: [], hell: [], darkDimension: []
-    };
-    return {
+    // 2. Remove any cards originally owned by the eliminated player currently
+    // controlled/held in another player's zones (e.g., captured by an opponent).
+    const foreignOwnedIds: string[] = [];
+    for (const otherId of Object.keys(nextState.players)) {
+      if (otherId === playerId) continue;
+      const otherPlayer = nextState.players[otherId];
+      if (!otherPlayer) continue;
+      for (const zone of zoneNames) {
+        for (const card of otherPlayer[zone]) {
+          if ((card.originalOwnerId ?? card.ownerId) === playerId) {
+            foreignOwnedIds.push(card.instanceId);
+          }
+        }
+      }
+    }
+    for (const instanceId of foreignOwnedIds) {
+      const movement = moveCardBetweenZones(nextState, {
+        instanceId,
+        actorId: playerId,
+        destination: 'removedFromGame',
+        effectMove: true,
+        skipExitPrevention: true
+      });
+      if (!movement.ok) return null;
+      nextState = movement.state;
+    }
+
+    // 3. Handle shared Land Magic Zone owned or controlled by the eliminated player.
+    if (nextState.landMagicZone) {
+      const landOwnerId = nextState.landMagicZone.originalOwnerId ?? nextState.landMagicZone.ownerId;
+      if (landOwnerId === playerId) {
+        const movement = moveCardBetweenZones(nextState, {
+          instanceId: nextState.landMagicZone.instanceId,
+          actorId: playerId,
+          destination: 'removedFromGame',
+          effectMove: true,
+          skipExitPrevention: true
+        });
+        if (!movement.ok) return null;
+        nextState = movement.state;
+      } else if (nextState.landMagicZone.controllerId === playerId && survivingSet.has(landOwnerId)) {
+        const movement = moveCardBetweenZones(nextState, {
+          instanceId: nextState.landMagicZone.instanceId,
+          actorId: playerId,
+          destination: 'hell',
+          destinationPlayerId: landOwnerId,
+          effectMove: true,
+          skipExitPrevention: true
+        });
+        if (!movement.ok) return null;
+        nextState = movement.state;
+      }
+    }
+
+    // 4. Strip any attachments originally owned by the eliminated player from
+    // surviving players' field cards.
+    const stripOwnedAttachments = (card: CardInstance): CardInstance => ({
+      ...card,
+      attachedInstances: card.attachedInstances
+        .filter(att => (att.originalOwnerId ?? att.ownerId) !== playerId)
+        .map(stripOwnedAttachments)
+    });
+    const cleanedPlayers: Record<string, PlayerState> = Object.fromEntries(
+      Object.entries(nextState.players).map(([pid, player]) => {
+        if (pid === playerId) {
+          return [pid, {
+            ...player,
+            deck: [], hand: [], lifeDeck: [], avatarZone: [], constructZone: [], magicZone: [], hell: [], darkDimension: [],
+            pendingLifeEffects: []
+          }];
+        }
+        return [pid, {
+          ...player,
+          avatarZone: player.avatarZone.map(stripOwnedAttachments),
+          constructZone: player.constructZone.map(stripOwnedAttachments),
+          magicZone: player.magicZone.map(stripOwnedAttachments)
+        }];
+      })
+    );
+
+    // 5. Clean up pending states that reference the eliminated player so the
+    // remaining seats never deadlock.
+    const battleContext =
+      nextState.battleContext &&
+      (wasActive || nextState.battleContext.targetPlayerId === playerId || playerOrder.length <= 1)
+        ? undefined
+        : nextState.battleContext;
+
+    const reactionWindow = (() => {
+      const rw = nextState.reactionWindow;
+      if (!rw) return undefined;
+      if (playerOrder.length <= 1 || wasActive || rw.turnOwnerId === playerId) return undefined;
+      if (rw.pendingReaction?.playerId === playerId) return undefined;
+      const nextPriorityOrder = (rw.priorityOrder ?? nextState.playerOrder).filter(id => id !== playerId && survivingSet.has(id));
+      const nextPassed = rw.passedPlayerIds.filter(id => id !== playerId && survivingSet.has(id));
+      const nextRootPassed = rw.rootTimingPassedPlayerIds?.filter(id => id !== playerId && survivingSet.has(id));
+      const nextPriorityPlayer = rw.priorityPlayerId === playerId
+        ? nextPriorityOrder.find(id => !nextPassed.includes(id))
+        : rw.priorityPlayerId;
+      if (!nextPriorityPlayer || nextPriorityOrder.length === 0) return undefined;
+      return {
+        ...rw,
+        priorityOrder: nextPriorityOrder,
+        priorityPlayerId: nextPriorityPlayer,
+        passedPlayerIds: nextPassed,
+        ...(nextRootPassed ? { rootTimingPassedPlayerIds: nextRootPassed } : {}),
+        revision: (rw.revision ?? 0) + 1
+      };
+    })();
+
+    const pendingMulliganPlayerId = nextState.pendingMulliganPlayerId === playerId
+      ? playerOrder.find(id => !(nextState.mulliganCompletedPlayerIds ?? []).includes(id))
+      : nextState.pendingMulliganPlayerId;
+
+    const pendingEndPhaseDiscardPlayerId = nextState.pendingEndPhaseDiscardPlayerId === playerId
+      ? undefined
+      : nextState.pendingEndPhaseDiscardPlayerId;
+    const pendingEndPhaseDiscardRevision = pendingEndPhaseDiscardPlayerId
+      ? nextState.pendingEndPhaseDiscardRevision
+      : undefined;
+
+    const pendingDeckChoice = nextState.pendingDeckChoice &&
+      (nextState.pendingDeckChoice.actorId === playerId ||
+        nextState.pendingDeckChoice.deckOwnerId === playerId ||
+        nextState.pendingDeckChoice.authorizedViewerId === playerId)
+      ? undefined
+      : nextState.pendingDeckChoice;
+
+    const pendingHellChoice = nextState.pendingHellChoice &&
+      (nextState.pendingHellChoice.actorId === playerId ||
+        nextState.pendingHellChoice.playerId === playerId ||
+        nextState.pendingHellChoice.authorizedViewerId === playerId)
+      ? undefined
+      : nextState.pendingHellChoice;
+
+    const pendingModalChoice = nextState.pendingModalChoice &&
+      (nextState.pendingModalChoice.actorId === playerId ||
+        nextState.pendingModalChoice.playerId === playerId ||
+        nextState.pendingModalChoice.authorizedViewerId === playerId)
+      ? undefined
+      : nextState.pendingModalChoice;
+
+    const pendingExitPrevention = nextState.pendingExitPrevention?.preventionPlayerId === playerId
+      ? undefined
+      : nextState.pendingExitPrevention;
+
+    const pendingDeckSearchVerification = (() => {
+      const pending = nextState.pendingDeckSearchVerification;
+      if (!pending) return undefined;
+      if (pending.searcherId === playerId || pending.deckOwnerId === playerId) return undefined;
+      const remaining = pending.verifierPlayerIds.filter(id => id !== playerId && survivingSet.has(id));
+      return remaining.length > 0 ? { ...pending, verifierPlayerIds: remaining } : undefined;
+    })();
+
+    const pendingManualOverride = (() => {
+      const pending = nextState.pendingManualOverride;
+      if (!pending) return undefined;
+      if (pending.actorId === playerId || playerOrder.length <= 1) return undefined;
+      const remainingRequired = pending.requiredApproverIds?.filter(id => id !== playerId && survivingSet.has(id));
+      if (remainingRequired && remainingRequired.length === 0) return undefined;
+      return {
+        ...pending,
+        ...(remainingRequired ? { requiredApproverIds: remainingRequired } : {}),
+        approvals: pending.approvals.filter(id => id !== playerId),
+        rejections: pending.rejections.filter(id => id !== playerId)
+      };
+    })();
+
+    const prevRoundStartId = nextState.roundStartPlayerId ?? nextState.playerOrder[0];
+    const nextRoundStartPlayerId = prevRoundStartId === playerId && playerOrder.length > 0
+      ? playerOrder[eliminatedIndex % playerOrder.length]
+      : prevRoundStartId;
+    const wrapsRound = wasActive && playerOrder.length > 0 && prevRoundStartId !== playerId &&
+      playerOrder[currentTurnPlayerIndex] === nextRoundStartPlayerId;
+    const nextRoundNumber = wrapsRound ? nextState.roundNumber + 1 : nextState.roundNumber;
+
+    const updatedState: GameState = {
       ...nextState,
       playerOrder,
       currentTurnPlayerIndex,
       currentPhase: wasActive ? 'DRAW' : nextState.currentPhase,
       turnNumber: wasActive ? nextState.turnNumber + 1 : nextState.turnNumber,
-      players: { ...nextState.players, [playerId]: clearedPlayer },
+      roundNumber: nextRoundNumber,
+      roundStartPlayerId: nextRoundStartPlayerId,
+      players: cleanedPlayers,
+      battleContext,
+      reactionWindow,
+      pendingMulliganPlayerId,
+      pendingEndPhaseDiscardPlayerId,
+      pendingEndPhaseDiscardRevision,
+      pendingDeckChoice,
+      pendingHellChoice,
+      pendingModalChoice,
+      pendingExitPrevention,
+      pendingDeckSearchVerification,
+      pendingManualOverride,
+      temporaryControlChanges: nextState.temporaryControlChanges?.filter(
+        entry => entry.previousControllerId !== playerId && entry.temporaryControllerId !== playerId
+      ),
+      pendingDelayedSummons: nextState.pendingDelayedSummons?.filter(entry => entry.playerId !== playerId),
+      pendingMagicZoneReturns: nextState.pendingMagicZoneReturns?.filter(entry => entry.playerId !== playerId),
       eliminatedPlayerIds: [...(nextState.eliminatedPlayerIds ?? []), playerId],
       eliminations: [...(nextState.eliminations ?? []), {
         playerId,
         roundNumber: nextState.roundNumber,
         reason
       }],
-      // When the round starter is eliminated, the next surviving player in turn
-      // order opens the following rounds.
-      roundStartPlayerId: nextState.roundStartPlayerId === playerId && playerOrder.length > 0
-        ? playerOrder[eliminatedIndex % playerOrder.length]
-        : nextState.roundStartPlayerId,
-      eventLog: [...nextState.eventLog, {
-        timestamp: Date.now(),
-        type: 'PLAYER_ELIMINATED',
-        description: `${eliminated.name} ${reason}`,
-        actorId: playerId
-      }]
+      eventLog: [
+        ...nextState.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'PLAYER_ELIMINATED',
+          description: `${eliminated.name} ${reason}`,
+          actorId: playerId
+        },
+        ...(wrapsRound ? [{
+          timestamp: Date.now(),
+          type: 'ROUND_STARTED',
+          description: `เริ่มรอบที่ ${nextRoundNumber}`,
+          actorId: playerOrder[currentTurnPlayerIndex]
+        }] : [])
+      ]
     };
-  });
+
+    return recomputeContinuousEffects(updatedState);
+  }, [], { allowPendingPlayerChoice: true });
   if (!transaction.ok) return { state, winnerId: null };
   return { state: transaction.state, winnerId: playerOrder.length === 1 ? playerOrder[0] : null };
 }
+
+/**
+ * Shared deck-out resolution for both DUEL and AD_MUA:
+ * - AD_MUA: eliminates every surviving player whose Main Deck hit 0 cards and
+ *   reports a winner only when a single survivor remains.
+ * - DUEL: reports the opposing player as winner as soon as a player's deck hits 0.
+ */
+export function eliminateDeckedOutPlayers(
+  state: GameState,
+  reason = 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม'
+): { state: GameState; eliminatedIds: string[]; winnerId?: string } {
+  let nextState = state;
+  const eliminatedIds: string[] = [];
+  let winnerId: string | undefined;
+
+  if (nextState.mode === 'AD_MUA') {
+    const emptyIds = nextState.playerOrder.filter(id => {
+      const player = nextState.players[id];
+      return player && player.deck.filter(card => card.card.type !== 'Life').length === 0;
+    });
+    for (const emptyId of emptyIds) {
+      if (!nextState.playerOrder.includes(emptyId) || nextState.playerOrder.length <= 1) break;
+      const elimination = eliminatePlayer(nextState, emptyId, reason);
+      nextState = elimination.state;
+      eliminatedIds.push(emptyId);
+      if (elimination.winnerId) {
+        winnerId = elimination.winnerId;
+        break;
+      }
+    }
+    if (!winnerId && nextState.playerOrder.length === 1) {
+      winnerId = nextState.playerOrder[0];
+    }
+    return { state: nextState, eliminatedIds, winnerId };
+  }
+
+  const deckOutPlayer = nextState.playerOrder.find(id => {
+    const player = nextState.players[id];
+    return player && player.deck.filter(card => card.card.type !== 'Life').length === 0;
+  });
+  if (!deckOutPlayer) return { state: nextState, eliminatedIds };
+  return {
+    state: nextState,
+    eliminatedIds,
+    winnerId: nextState.playerOrder.find(id => id !== deckOutPlayer)
+  };
+}
+

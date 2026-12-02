@@ -4,6 +4,7 @@ import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype } from './reactionEngine';
 import { classifyCard } from './hybridMode';
 import { matchesCardName, parseCardNameRules, parseCardText, type CardTextCondition, type CardTextEffect, type CardTextSelector, type CardTextZone, type ParsedCardTextClause } from './cardTextAdapter';
+import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -292,21 +293,15 @@ export function deriveLegalAvatarActions(
   if (state.currentPhase !== 'BATTLE') return [];
   if (blockedByPendingChoice(state)) return [];
   if (state.battleContext) return [];
-  // AD_MUA first round: no player may attack until the last player of the round
-  // has taken a turn. The original seat count is used (the players record keeps
-  // eliminated Ad-Mua players), so a round-1 elimination cannot release the lock early.
-  if (state.mode === 'AD_MUA' && state.turnNumber < Object.keys(state.players).length) return [];
+  // AD_MUA Global Round 1: no player may attack until every original seat has
+  // completed its first turn (attacks unlock starting Round 2 / turn seatCount + 1).
+  if (isAdMuaFirstRoundAttackLocked(state)) return [];
   if (avatar.isRested) return [];
   if (isHospitalRestrictedThisTurn(state, playerId, avatar.card.name)) return [];
   return [{ kind: 'DECLARE_ATTACK', label: AVATAR_ACTION_LABELS.DECLARE_ATTACK }];
 }
 
-function checkClauseCondition(state: GameState, actorId: string, condition: CardTextCondition): string | null {
-  const targetPlayerId = condition.controller === 'self'
-    ? actorId
-    : state.playerOrder.find(id => id !== actorId);
-  const targetPlayer = targetPlayerId ? state.players[targetPlayerId] : undefined;
-  if (!targetPlayer) return 'ไม่พบผู้เล่นตามเงื่อนไข';
+function checkConditionForPlayer(targetPlayer: GameState['players'][string], condition: CardTextCondition): string | null {
   if (condition.kind === 'construct_name') {
     const ok = targetPlayer.constructZone.some(c =>
       matchesCardName(c.nameOverride ?? c.card.name, condition.name, parseCardNameRules(c.card)));
@@ -339,6 +334,26 @@ function checkClauseCondition(state: GameState, actorId: string, condition: Card
     return targetPlayer.isCritical ? null : 'ต้องอยู่ในสถานะสาหัส';
   }
   return null;
+}
+
+function checkClauseCondition(state: GameState, actorId: string, condition: CardTextCondition): string | null {
+  if (condition.controller === 'self') {
+    const targetPlayer = state.players[actorId];
+    return targetPlayer ? checkConditionForPlayer(targetPlayer, condition) : 'ไม่พบผู้เล่นตามเงื่อนไข';
+  }
+  // Ad-Mua: opponent-scoped conditions pass if ANY surviving opponent satisfies them.
+  const opponents = state.playerOrder
+    .filter(id => id !== actorId)
+    .map(id => state.players[id])
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  if (opponents.length === 0) return 'ไม่พบผู้เล่นตามเงื่อนไข';
+  let firstError: string | null = null;
+  for (const opponent of opponents) {
+    const err = checkConditionForPlayer(opponent, condition);
+    if (err === null) return null;
+    if (!firstError) firstError = err;
+  }
+  return firstError;
 }
 
 function zoneLabelForInstance(state: GameState, instanceId: string): { zoneName: 'avatarZone' | 'constructZone' | 'magicZone' | 'hell' | 'deck' | 'hand' | 'lifeDeck'; label: CardTextZone; specificFieldLabel?: CardTextZone } | null {

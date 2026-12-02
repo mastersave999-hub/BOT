@@ -285,7 +285,9 @@ export function avatarHasKeyword(avatar: CardInstance, keyword: string, turnNumb
  * modifiers across all Avatars on the battlefield.
  */
 export function recomputeContinuousAuras(state: GameState): GameState {
-  const newPlayers: Record<string, PlayerState> = {};
+  // Preserve eliminated Ad-Mua seats in state.players so original seat count,
+  // PeerJS player-key validation, and spectator/eliminated UI badges stay intact.
+  const newPlayers: Record<string, PlayerState> = { ...state.players };
 
   // Gather Land Magic aura
   const landCard = state.landMagicZone?.card;

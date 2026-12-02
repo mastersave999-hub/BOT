@@ -33,7 +33,7 @@ import { CardView } from './CardView';
 import { CardDetailModal } from './CardDetailModal';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
 import { ReactionWindowBanner } from './ReactionWindowBanner';
-import { executeDrawPhase, eliminatePlayer, finishEndPhaseTurn, mainPhaseAdvanceLabel, nextPhaseAfterMain, transitionGamePhase } from '../../engine/turnEngine';
+import { eliminateDeckedOutPlayers, executeDrawPhase, eliminatePlayer, finishEndPhaseTurn, isAdMuaFirstRoundAttackLocked, mainPhaseAdvanceLabel, nextPhaseAfterMain, transitionGamePhase } from '../../engine/turnEngine';
 import {
   battlePower,
   computeBattleNetPowerStep4,
@@ -597,7 +597,7 @@ const OpponentSummaryPod: React.FC<{
         </span>
         <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
           <span>AVATAR {pod.avatarCount}/4</span>
-          <span className={!pod.isEliminated && pod.isCritical ? 'font-bold text-red-300' : ''}>
+          <span className={!pod.isEliminated && (pod.isCritical || pod.lifeRemaining <= 2) ? 'font-bold text-red-300' : ''}>
             LIFE {pod.lifeRemaining}/{pod.lifeTotal}
           </span>
         </span>
@@ -742,8 +742,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   );
   const isEliminated = !gameState.playerOrder.includes(meId);
   const activePlayerId = gameState.playerOrder[gameState.currentTurnPlayerIndex];
-  const isAttackLockedInFirstRound =
-    gameState.mode === 'AD_MUA' && gameState.turnNumber < Object.keys(gameState.players).length;
+  const isAttackLockedInFirstRound = isAdMuaFirstRoundAttackLocked(gameState);
   // Phase 6: rapid-tap dispatch guard and two-step attack confirmation tracking.
   const dispatchGuardRef = useRef<DispatchGuard>(EMPTY_DISPATCH_GUARD);
   const [attackCommittedId, setAttackCommittedId] = useState<string | null>(null);
@@ -1248,24 +1247,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         // Ignore stale host echo of an earlier move from the same turn when the guest has already progressed locally.
         return;
       }
-      if (isHost && msg.state.reactionWindow) {
-        const incomingWindow = msg.state.reactionWindow;
+      const authoritativeView = isHost && senderPlayerId
+        ? restoreHiddenZonesFromCanonical(msg.state, gameState, senderPlayerId)
+        : msg.state;
+      if (isHost && authoritativeView.reactionWindow) {
+        const incomingWindow = authoritativeView.reactionWindow;
         const activePlayerBeforeSync = gameState.playerOrder[gameState.currentTurnPlayerIndex];
         const isTriggerWindow =
-          incomingWindow.id.startsWith(`${msg.state.id}:${msg.state.reactionSequence}:trigger:`) &&
+          incomingWindow.id.startsWith(`${authoritativeView.id}:${authoritativeView.reactionSequence}:trigger:`) &&
           (incomingWindow.chain?.length ?? 0) > 0 &&
           incomingWindow.chain.every(entry => entry.entryType === 'TRIGGER_ABILITY');
         const isStandardWindow =
           (incomingWindow.chain?.length ?? 0) === 0 &&
           incomingWindow.revision === 0 &&
-          incomingWindow.id === `${msg.state.id}:${msg.state.reactionSequence}:${incomingWindow.trigger.type}`;
+          incomingWindow.id === `${authoritativeView.id}:${authoritativeView.reactionSequence}:${incomingWindow.trigger.type}`;
         if (
           !senderPlayerId ||
           incomingWindow.passedPlayerIds.length !== 0 ||
           !!incomingWindow.pendingReaction ||
           (!isStandardWindow && !isTriggerWindow) ||
           incomingWindow.revision < 0 ||
-          !isReactionWindowStructurallyValid(msg.state) ||
+          !isReactionWindowStructurallyValid(authoritativeView) ||
           (!isTriggerWindow && incomingWindow.trigger.actorId !== activePlayerBeforeSync) ||
           senderPlayerId !== activePlayerBeforeSync ||
           incomingWindow.turnOwnerId !== activePlayerBeforeSync ||
@@ -1274,20 +1276,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             ...gameState.playerOrder.slice(0, gameState.currentTurnPlayerIndex),
             activePlayerBeforeSync
           ]) ||
-          msg.state.id !== gameState.id ||
-          msg.state.reactionSequence !== (gameState.reactionSequence ?? 0) + 1 ||
-          msg.state.currentTurnPlayerIndex !== gameState.currentTurnPlayerIndex ||
-          (!isTriggerWindow && msg.state.currentPhase !== gameState.currentPhase) ||
-          msg.state.turnNumber !== gameState.turnNumber ||
-          JSON.stringify(msg.state.playerOrder) !== JSON.stringify(gameState.playerOrder)
+          authoritativeView.id !== gameState.id ||
+          authoritativeView.reactionSequence !== (gameState.reactionSequence ?? 0) + 1 ||
+          authoritativeView.currentTurnPlayerIndex !== gameState.currentTurnPlayerIndex ||
+          (!isTriggerWindow && authoritativeView.currentPhase !== gameState.currentPhase) ||
+          authoritativeView.turnNumber !== gameState.turnNumber ||
+          JSON.stringify(authoritativeView.playerOrder) !== JSON.stringify(gameState.playerOrder)
         ) {
           sendAuthoritativeResync();
           return;
         }
       }
-      const authoritativeView = isHost && senderPlayerId
-        ? restoreHiddenZonesFromCanonical(msg.state, gameState, senderPlayerId)
-        : msg.state;
       const nextState = preserveOwnLifeCardIdentities(authoritativeView, gameState, meId);
       const guestNeedsCanonicalChoiceData = !!(
         (nextState.pendingDeckChoice && nextState.pendingDeckChoice.deckOwnerId !== senderPlayerId) ||
@@ -1297,8 +1296,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         // Store the exact post-restoration state object so the SYNC effect never echoes Host SYNCs back.
         baselineStateRef.current = nextState;
       } else if (!guestNeedsCanonicalChoiceData) {
-        // Avoid echoing back to the sender (prevents infinite ping-pong SYNC storm); relay to other guests in Ad-Mua.
-        if (nextState.playerOrder.length > 2 && senderPlayerId) {
+        // Avoid echoing back to the sender (prevents infinite ping-pong SYNC storm);
+        // keep relaying to all other guests (including eliminated spectators) in 3-4 player Ad-Mua rooms.
+        if (Object.keys(nextState.players).length > 2 && senderPlayerId) {
           link.send({ type: 'SYNC', state: nextState, winner: msg.winner }, { excludePlayerId: senderPlayerId });
         }
         baselineStateRef.current = nextState;
@@ -1359,6 +1359,40 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       setWinnerName(next.players[next.playerOrder[0]].name);
     }
   }, [gameState, leftTick, winnerName]);
+
+  // Authoritative deck-out safeguard (local matches + online host): whenever any
+  // surviving player's Main Deck transitions to 0 cards from any effect (Mill,
+  // Draw Magic, Juti, End Phase draw, Deck Choice), eliminate them (Ad-Mua) or
+  // crown the opponent (Duel) immediately.
+  const prevDeckCountsRef = useRef<Record<string, number>>(
+    Object.fromEntries(
+      Object.entries(initialState.players).map(([pid, p]) => [
+        pid,
+        p.deck.filter(card => card.card.type !== 'Life').length
+      ])
+    )
+  );
+  useEffect(() => {
+    const currentCounts = Object.fromEntries(
+      Object.entries(gameState.players).map(([pid, p]) => [
+        pid,
+        p.deck.filter(card => card.card.type !== 'Life').length
+      ])
+    );
+    const prevCounts = prevDeckCountsRef.current;
+    prevDeckCountsRef.current = currentCounts;
+    if (winnerName || gameState.pendingMulliganPlayerId) return;
+    if (isOnline && !isHost) return;
+    const newlyEmptied = gameState.playerOrder.some(
+      pid => (prevCounts[pid] ?? 0) > 0 && currentCounts[pid] === 0
+    );
+    if (!newlyEmptied) return;
+    const resolved = eliminateDeckedOutPlayers(gameState, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
+    if (resolved.state !== gameState) setGameState(resolved.state);
+    if (resolved.winnerId) {
+      setWinnerName(resolved.state.players[resolved.winnerId]?.name ?? resolved.winnerId);
+    }
+  }, [gameState, isHost, isOnline, winnerName]);
 
   // Follow whoever is taking their turn so their moves are visible without manual switching.
   useEffect(() => {
@@ -2683,17 +2717,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
     let nextState = recomputeContinuousAuras(executeDrawPhase(gameState));
-    if (nextState.players[meId].deck.length === 0 && gameState.players[meId].deck.length === 0) {
-      if (gameState.mode === 'AD_MUA') {
-        const elimination = eliminatePlayer(nextState, meId, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
-        nextState = elimination.state;
-        if (elimination.winnerId) setWinnerName(nextState.players[elimination.winnerId].name);
-      } else {
-        setWinnerName(opponent.name);
-      }
+    const deckOut = eliminateDeckedOutPlayers(nextState, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
+    nextState = deckOut.state;
+    if (deckOut.winnerId) {
+      setWinnerName(nextState.players[deckOut.winnerId]?.name ?? deckOut.winnerId);
     }
     setGameState(nextState);
-    showNotification('จั่วการ์ดและตื่น Avatar ทั้งหมดแล้ว — เข้าสู่ Main Phase');
+    if (deckOut.eliminatedIds.includes(meId)) {
+      showNotification('การ์ดในเด็คหมดแล้ว — คุณถูกกำจัดออกจากเกม');
+    } else {
+      showNotification('จั่วการ์ดและตื่น Avatar ทั้งหมดแล้ว — เข้าสู่ Main Phase');
+    }
   };
 
   // Tap-the-deck draw: same engine action as the Draw button, plus a card-back
@@ -2990,13 +3024,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (gameState.currentPhase === 'MAIN') {
       // The button label and this transition share one source of truth: nextPhaseAfterMain().
       const phase = nextPhaseAfterMain(gameState, meId);
-      const firstPlayerSkipsBattle = phase === 'END';
+      const skipsBattle = phase === 'END';
+      const skipLog = isAttackLockedInFirstRound
+        ? `${me.name} ข้าม Battle Phase ในรอบที่ 1 (โหมดอัดมั่ว)`
+        : `${me.name} ข้าม Battle Phase ในเทิร์นแรก`;
+      const skipNotice = isAttackLockedInFirstRound
+        ? 'โหมดอัดมั่ว: รอบที่ 1 ห้ามโจมตี — ข้าม Battle Phase เข้าสู่ End Phase'
+        : 'เทิร์นแรกของผู้เล่นคนแรก — ข้าม Battle Phase เข้าสู่ End Phase';
       setGameState(prev => appendLogs(
         transitionGamePhase(prev, meId, phase),
-        [firstPlayerSkipsBattle ? `${me.name} ข้าม Battle Phase ในเทิร์นแรก` : `${me.name} เข้าสู่ Battle Phase`],
+        [skipsBattle ? skipLog : `${me.name} เข้าสู่ Battle Phase`],
         'PHASE_CHANGE'
       ));
-      showNotification(firstPlayerSkipsBattle ? 'เทิร์นแรกของผู้เล่นคนแรก — ข้าม Battle Phase เข้าสู่ End Phase' : 'เข้าสู่ Battle Phase!');
+      showNotification(skipsBattle ? skipNotice : 'เข้าสู่ Battle Phase!');
     } else if (gameState.currentPhase === 'BATTLE') {
       setSelectedAttackerId(null);
       setAttackCommittedId(null);
@@ -4631,9 +4671,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             )
           : [];
         const reactiveAbilities = [...reactiveHandAbilities, ...reactiveFieldAbilities];
+        const defendingPlayerId = gameState.battleContext?.targetPlayerId;
+        const isPotentialDefender = rw.trigger.actorId !== meId && (!defendingPlayerId || defendingPlayerId === meId);
         const hasBodyguardOrShield = isMyPriority && me.avatarZone.some(a =>
-          (!a.isRested && avatarHasKeyword(a, 'โล่มนุษย์', gameState.turnNumber) && (rw.trigger.type === 'ATTACK_DECLARED' || rw.trigger.type === 'AVATAR_TARGETED')) ||
-          (a.preventionShields?.some(s => s.kind === 'DESTRUCTION' && s.mode === 'ACTIVATED' && s.usesRemaining !== 0) && rw.trigger.type === 'AVATAR_WOULD_BE_DESTROYED')
+          (isPotentialDefender && !a.isRested && avatarHasKeyword(a, 'โล่มนุษย์', gameState.turnNumber) && (rw.trigger.type === 'ATTACK_DECLARED' || rw.trigger.type === 'AVATAR_TARGETED')) ||
+          ((!rw.trigger.targetInstanceId || rw.trigger.targetInstanceId === a.instanceId) &&
+            a.preventionShields?.some(s => s.kind === 'DESTRUCTION' && s.mode === 'ACTIVATED' && s.usesRemaining !== 0) &&
+            rw.trigger.type === 'AVATAR_WOULD_BE_DESTROYED')
         );
         return (
           <ReactionWindowBanner
@@ -4686,8 +4730,30 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       )}
 
       {isEliminated && !winnerName && (
-        <div role="status" className="bg-red-950 text-red-200 text-xs font-semibold px-4 py-1.5 z-30 border-b border-red-800">
-          คุณถูกกำจัดออกจากเกมแล้ว — กำลังรับชมจนจบเกม
+        <div role="status" className="bg-red-950 text-red-200 text-xs font-semibold px-4 py-1.5 z-30 border-b border-red-800 flex flex-wrap items-center justify-between gap-2">
+          <span>คุณถูกกำจัดออกจากเกมแล้ว — กำลังรับชมจนจบเกม</span>
+          {!isOnline && (onRestartMatch || onExitToMenu) && (
+            <div className="flex items-center gap-1.5">
+              {onRestartMatch && (
+                <button
+                  type="button"
+                  onClick={onRestartMatch}
+                  className="rounded-md border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/30"
+                >
+                  เริ่มเกมใหม่
+                </button>
+              )}
+              {onExitToMenu && (
+                <button
+                  type="button"
+                  onClick={onExitToMenu}
+                  className="rounded-md border border-red-400/50 bg-red-900/60 px-2.5 py-0.5 text-[11px] font-bold text-red-100 transition hover:bg-red-800/80"
+                >
+                  กลับหน้าหลัก
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -4700,7 +4766,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
 
       {isAttackLockedInFirstRound && !isEliminated && (
         <div role="status" className="bg-purple-950 text-purple-200 text-[11px] px-4 py-1 z-30 border-b border-purple-800">
-          โหมดอัดมั่ว: รอบแรกห้ามโจมตี จนกว่าผู้เล่นคนสุดท้ายของรอบจะได้เล่นเทิร์น (เทิร์น {gameState.turnNumber}/{Object.keys(gameState.players).length})
+          โหมดอัดมั่ว: รอบที่ 1 ห้ามโจมตีและข้าม Battle Phase จนกว่าทุกคนจะจบเทิร์นแรก (เทิร์น {gameState.turnNumber}/{Object.keys(gameState.players).length})
         </div>
       )}
 

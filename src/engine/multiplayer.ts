@@ -477,7 +477,8 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     )) return false;
   }
   const firstPlayerFirstTurn = previous.turnNumber === 1 && activePlayerId === previous.playerOrder[0];
-  if (previous.currentPhase === 'MAIN' && firstPlayerFirstTurn && incoming.currentPhase === 'BATTLE') return false;
+  const adMuaRoundOneLock = previous.mode === 'AD_MUA' && previous.turnNumber <= Object.keys(previous.players).length;
+  if (previous.currentPhase === 'MAIN' && (firstPlayerFirstTurn || adMuaRoundOneLock) && incoming.currentPhase === 'BATTLE') return false;
   return true;
 }
 

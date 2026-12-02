@@ -443,8 +443,8 @@ describe('Rulebook v3.2 Construct Combat & Targeting', () => {
       playerOrder: ['p1', 'p2', 'p3', 'p4'],
       currentTurnPlayerIndex: 0,
       currentPhase: 'BATTLE',
-      turnNumber: 4, // Round 1 lock lifted
-      roundNumber: 1,
+      turnNumber: 5, // Round 1 lock lifted (Round 2)
+      roundNumber: 2,
       roundStartPlayerId: 'p1',
       players: {
         p1: makePlayer('p1', 0, { avatarZone: [p1Attacker] }),

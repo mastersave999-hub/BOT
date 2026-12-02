@@ -3149,11 +3149,14 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     }
     const milledAvatars = directMilled.filter(c => c.card.type === 'Avatar').length;
     if (milledAvatars < 4) return next;
-    const oppId = next.playerOrder.find(id => id !== effect.playerId);
-    const oppAvatars = oppId ? (next.players[oppId]?.avatarZone ?? []) : [];
-    const debuffTarget = effect.debuffTargetId
-      ? oppAvatars.find(a => a.instanceId === effect.debuffTargetId)
-      : oppAvatars[0];
+    const allOppAvatars = next.playerOrder
+      .filter(id => id !== effect.playerId)
+      .flatMap(id => (next.players[id]?.avatarZone ?? []).map(avatar => ({ ownerId: id, avatar })));
+    const debuffEntry = effect.debuffTargetId
+      ? allOppAvatars.find(entry => entry.avatar.instanceId === effect.debuffTargetId)
+      : allOppAvatars[0];
+    const oppId = debuffEntry?.ownerId;
+    const debuffTarget = debuffEntry?.avatar;
     if (debuffTarget && oppId) {
       const targeting = preventTargeting(next, plan.actorId, debuffTarget.instanceId);
       if (targeting.prevented) {
@@ -3230,11 +3233,17 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     }
     const milledAvatars = directMilled.filter(c => c.card.type === 'Avatar').length;
     if (milledAvatars < 4) return next;
-    const oppId = next.playerOrder.find(id => id !== effect.playerId);
-    const oppAvatars = oppId ? (next.players[oppId]?.avatarZone ?? []) : [];
-    const target = effect.targetAvatarId
-      ? oppAvatars.find(a => a.instanceId === effect.targetAvatarId)
-      : oppAvatars[0];
+    const preferredOppId = next.battleContext?.targetPlayerId && next.battleContext.targetPlayerId !== effect.playerId
+      ? next.battleContext.targetPlayerId
+      : undefined;
+    const allOppAvatars = next.playerOrder
+      .filter(id => id !== effect.playerId)
+      .flatMap(id => (next.players[id]?.avatarZone ?? []).map(avatar => ({ ownerId: id, avatar })));
+    const targetEntry = effect.targetAvatarId
+      ? allOppAvatars.find(entry => entry.avatar.instanceId === effect.targetAvatarId)
+      : (preferredOppId ? allOppAvatars.find(entry => entry.ownerId === preferredOppId) : undefined) ?? allOppAvatars[0];
+    const oppId = targetEntry?.ownerId;
+    const target = targetEntry?.avatar;
     if (!target || !oppId) return next;
     const targeting = preventTargeting(next, plan.actorId, target.instanceId);
     if (targeting.prevented) return targeting.state;
@@ -3353,8 +3362,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   bt11_069_malware_zone: ({ state, plan, effect }) => {
     if (effect.kind !== 'bt11_069_malware_zone') return null;
     const player = state.players[effect.playerId];
-    const opponentId = state.playerOrder.find(id => id !== effect.playerId);
-    if (!player || !opponentId) return null;
+    const survivingOpponents = state.playerOrder.filter(id => id !== effect.playerId && (state.players[id]?.deck.length ?? 0) > 0);
+    if (!player || survivingOpponents.length === 0) return null;
     const eligibleHell = player.hell.filter(
       c => c.card.type === 'Avatar' && cardMatchesName(c, 'ไวรัส') && !c.card.isOnlyOne
     );
@@ -3371,12 +3380,19 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       cause: 'EFFECT'
     });
     if (!banished.ok) return null;
-    return executeMillWithHooks(banished.state, {
-      actorId: effect.playerId,
-      targetPlayerId: opponentId,
-      count: 1,
-      sourceCardName: 'มัลแวร์โซน'
-    });
+    let next = banished.state;
+    // In Ad-Mua, "ฝ่ายตรงข้าม" on Malware Zone applies mill 1 to every surviving opponent.
+    for (const opponentId of survivingOpponents) {
+      const milled = executeMillWithHooks(next, {
+        actorId: effect.playerId,
+        targetPlayerId: opponentId,
+        count: 1,
+        sourceCardName: 'มัลแวร์โซน'
+      });
+      if (!milled) return null;
+      next = milled;
+    }
+    return next;
   },
   bt09_030_lapine_hell_activate: ({ state, plan, effect }) => {
     if (effect.kind !== 'bt09_030_lapine_hell_activate') return null;

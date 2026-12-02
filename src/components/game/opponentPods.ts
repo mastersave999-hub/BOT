@@ -75,7 +75,7 @@ export function buildOpponentPods(state: GameState, meId: string, options: Oppon
       isActiveTurn: !isEliminated && options.activePlayerId === playerId,
       isFocused: !isEliminated && options.focusedOpponentId === playerId,
       isTargetable: !isEliminated && !!options.selectedAttackerId,
-      isCritical: (player?.isCritical ?? false) || lifeDeck.filter(card => !card.isFaceUp).length <= 2,
+      isCritical: (player?.isCritical ?? false) || (lifeDeck.length > 0 && lifeDeck.every(card => card.isFaceUp)),
       avatarCount: player?.avatarZone.filter(card => card.card.type === 'Avatar').length ?? 0,
       lifeRemaining: lifeDeck.filter(card => !card.isFaceUp).length,
       lifeTotal: lifeDeck.length,

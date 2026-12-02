@@ -1070,8 +1070,16 @@ export function useExitPrevention(state: GameState, playerId: string, sourceCard
   const nextPlayers = { ...state.players, [ownerId]: { ...owner, [zone]: owner[zone].map(card =>
     card.instanceId === target.instanceId ? { ...card, preventionShields: nextShields } : card) } };
   const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
-  const opponentPlayerId = state.playerOrder.find(id => id !== activePlayerId);
-  if (!activePlayerId || !opponentPlayerId) return { ok: false, state, reason: 'Exit prevention requires a supported Duel Reaction Window' };
+  const actorIndex = state.playerOrder.indexOf(playerId);
+  if (!activePlayerId || actorIndex === -1 || state.playerOrder.length < 2) {
+    return { ok: false, state, reason: 'Exit prevention requires at least two surviving players' };
+  }
+  const priorityOrder = [
+    ...state.playerOrder.slice(actorIndex + 1),
+    ...state.playerOrder.slice(0, actorIndex + 1)
+  ];
+  const priorityPlayerId = priorityOrder[0];
+  if (!priorityPlayerId) return { ok: false, state, reason: 'Exit prevention requires a valid priority player' };
   const sequence = (state.reactionSequence ?? 0) + 1;
   const trigger = { type: 'ABILITY_USED' as const, actorId: playerId, targetInstanceId: sourceCardId, sourceInstanceId: sourceCardId };
   const chainEntry = {
@@ -1096,9 +1104,9 @@ export function useExitPrevention(state: GameState, playerId: string, sourceCard
       id: `${state.id}:${sequence}:ABILITY_USED`,
       trigger,
       turnOwnerId: activePlayerId,
-      priorityPlayerId: opponentPlayerId,
+      priorityPlayerId,
       passedPlayerIds: [],
-      priorityOrder: [opponentPlayerId, activePlayerId],
+      priorityOrder,
       chain: [chainEntry],
       revision: 0
     }

@@ -389,11 +389,15 @@ export function isReactionWindowStructurallyValid(state: GameState): boolean {
     window.passedPlayerIds.every((playerId, index) => playerId === expectedPassed[index]);
   if (!validPriority) return false;
   if (window.passedPlayerIds.length > 0 || window.pendingReaction) return true;
+  // Attack declarations always open opponent priority (forceOpen: true in Playmat)
+  // so every opponent receives a chance to react or bluff regardless of hand contents.
+  if (window.trigger.type === 'ATTACK_DECLARED') return true;
   return (window.chain?.length ?? 0) > 0 || state.playerOrder.some(playerId => {
     const candidateWindow = { ...window, priorityPlayerId: playerId };
-    return state.players[playerId]?.hand.some(({ card }) =>
+    const hasHandReact = state.players[playerId]?.hand.some(({ card }) =>
       getReactionEligibility({ ...state, reactionWindow: candidateWindow }, playerId, card).eligible
     );
+    return hasHandReact || hasEligibleReactiveFieldOrHandAbility(state, playerId, candidateWindow);
   });
 }
 
@@ -510,6 +514,7 @@ function hasEligibleReactiveFieldOrHandAbility(
   // 1) Activated destruction-prevention shields on field (Rule Book 3.2 p.24)
   if (trigger.type === 'AVATAR_WOULD_BE_DESTROYED') {
     const hasActivatedShield = player.avatarZone.some(avatar =>
+      (!trigger.targetInstanceId || avatar.instanceId === trigger.targetInstanceId) &&
       avatar.preventionShields?.some(shield =>
         shield.kind === 'DESTRUCTION' && shield.mode === 'ACTIVATED' && shield.usesRemaining !== 0
       )
@@ -517,8 +522,11 @@ function hasEligibleReactiveFieldOrHandAbility(
     if (hasActivatedShield) return true;
   }
 
-  // 1b) Awake โล่มนุษย์ (Bodyguard) on defending player's Avatar Zone during attack declaration / targeting
-  if ((trigger.type === 'ATTACK_DECLARED' || trigger.type === 'AVATAR_TARGETED') && trigger.actorId !== playerId) {
+  // 1b) Awake โล่มนุษย์ (Bodyguard) on defending player's Avatar Zone during attack declaration / targeting.
+  // In Ad-Mua, once a target player is confirmed (AVATAR_TARGETED), only that defending seat's Bodyguard applies.
+  const defendingPlayerId = state.battleContext?.targetPlayerId;
+  const isPotentialDefender = trigger.actorId !== playerId && (!defendingPlayerId || defendingPlayerId === playerId);
+  if ((trigger.type === 'ATTACK_DECLARED' || trigger.type === 'AVATAR_TARGETED') && isPotentialDefender) {
     const hasAwakeBodyguard = player.avatarZone.some(avatar =>
       !avatar.isRested &&
       (avatar.abilitiesBlankedUntilTurnNumber === undefined || avatar.abilitiesBlankedUntilTurnNumber < state.turnNumber) &&
@@ -529,7 +537,8 @@ function hasEligibleReactiveFieldOrHandAbility(
   }
 
   // 2) Hand-activated LIFE_ATTACK responses (e.g. BT11-024 เพนกวิ้น ฮัท while Critical)
-  if (trigger.type === 'LIFE_ATTACK' && trigger.actorId !== playerId && player.isCritical) {
+  // Scoped to the defending player whose LIFE is actually being attacked in Ad-Mua.
+  if (trigger.type === 'LIFE_ATTACK' && isPotentialDefender && player.isCritical) {
     const hasLifeHandAbility = player.hand.some(card => {
       if (card.card.type !== 'Avatar') return false;
       const parsed = parseCardText(card.card);

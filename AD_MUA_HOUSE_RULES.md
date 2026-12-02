@@ -7,17 +7,24 @@ engine. PR2 (LLM brain) and PR3 (UI polish) build on top of these invariants —
 do not change them without updating this file and the tests in
 `tests/adMuaPr1EngineAndMultiAi.test.ts`.
 
-## Rule 1 — Global Round 1: no attacks
+## Rule 1 — Global Round 1: no Battle Phase / no attacks
 
-No player may declare an attack until **every** player has taken their first
-turn (the last player of Round 1 has finished their turn).
+No player may enter Battle Phase or declare an attack until **every** player
+has taken their first turn (the last player of Round 1 has finished their turn,
+so attacks unlock starting Round 2 / `turnNumber > seatCount`).
 
-- Engine: `deriveLegalAvatarActions` in `src/engine/legalActions.ts` returns no
-  actions while `state.mode === 'AD_MUA' && state.turnNumber < seatCount`.
+- Engine: `isAdMuaFirstRoundAttackLocked` in `src/engine/turnEngine.ts` returns
+  `true` while `state.mode === 'AD_MUA' && state.turnNumber <= seatCount`.
+  - `nextPhaseAfterMain` skips `BATTLE` straight to `END` during Global Round 1.
+  - `deriveLegalAvatarActions`, `canDeclareAttack`, and `declareAttack` reject
+    attacks during Global Round 1.
+  - `isLegalGameStateSync` rejects `MAIN -> BATTLE` transitions during Global
+    Round 1 over PeerJS.
 - `seatCount` is the **original** seat count (`Object.keys(state.players).length`),
   not the surviving `playerOrder.length`, so a Round-1 elimination cannot
   release the lock early.
-- UI: `Playmat.tsx` derives the same condition for its attack-lock messaging.
+- UI: `Playmat.tsx` derives `isAttackLockedInFirstRound` from
+  `isAdMuaFirstRoundAttackLocked(gameState)`.
 
 ## Rule 2 — Elimination removes the player and all of their cards
 

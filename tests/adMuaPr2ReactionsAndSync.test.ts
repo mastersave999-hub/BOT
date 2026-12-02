@@ -463,4 +463,22 @@ describe('PR2: elimination-safe PeerJS state sync', () => {
     };
     expect(isLegalGameStateSync(previous, previous, 'p1')).toBe(true);
   });
+
+  it('rejects MAIN -> BATTLE transition during Ad-Mua Round 1 (including the last seat)', () => {
+    const previous = makeAdMuaState({ currentPhase: 'MAIN', currentTurnPlayerIndex: 3, turnNumber: 4, roundNumber: 1 });
+    const incoming: GameState = { ...previous, currentPhase: 'BATTLE' };
+    expect(isLegalGameStateSync(previous, incoming, 'p4')).toBe(false);
+  });
+
+  it('accepts a force-opened ATTACK_DECLARED Reaction Window even when nobody holds a React Magic', () => {
+    const base = makeAdMuaState({ currentPhase: 'BATTLE', currentTurnPlayerIndex: 1, turnNumber: 5, roundNumber: 2 });
+    const opened = openReactionWindow(
+      base,
+      { type: 'ATTACK_DECLARED', actorId: 'p2', targetInstanceId: 'p2-a1', sourceInstanceId: 'p2-a1' },
+      { type: 'START_ATTACK', actorId: 'p2', sourceCard: base.players.p2.avatarZone[0] },
+      { forceOpen: true }
+    );
+    expect(opened.reactionWindow).toBeDefined();
+    expect(isReactionWindowStructurallyValid(opened)).toBe(true);
+  });
 });

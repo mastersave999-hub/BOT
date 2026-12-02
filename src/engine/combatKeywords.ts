@@ -6,6 +6,7 @@ import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { openReactionWindow } from './reactionEngine';
+import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
 
 export { abortCombatIfParticipantsMissing };
 
@@ -165,6 +166,7 @@ export function isUnityBlockedByConstruct(state: GameState, playerId: string): b
 }
 
 export function canDeclareAttack(state: GameState, attackerId: string, target: AttackTarget): boolean {
+  if (isAdMuaFirstRoundAttackLocked(state)) return false;
   const found = findAvatar(state, attackerId);
   if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex] || !state.players[target.playerId] || !state.playerOrder.includes(target.playerId)) return false;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return false;
@@ -242,6 +244,7 @@ export function describeShieldRedirect(state: GameState, attackerId: string, tar
  */
 export function declareAttack(state: GameState, attackerId: string, target?: AttackTarget): GameState | null {
   if (state.battleContext) return null;
+  if (isAdMuaFirstRoundAttackLocked(state)) return null;
   const found = findAvatar(state, attackerId);
   if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex]) return null;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return null;

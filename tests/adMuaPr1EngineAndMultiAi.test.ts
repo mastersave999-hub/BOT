@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { createLocalMatchState, type LocalMatchSide } from '../src/engine/localMatch.js';
-import { eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, transitionGamePhase } from '../src/engine/turnEngine.js';
+import { eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, isAdMuaFirstRoundAttackLocked, nextPhaseAfterMain, transitionGamePhase } from '../src/engine/turnEngine.js';
 import { applyMulligan } from '../src/engine/mulligan.js';
 import { deriveLegalAvatarActions } from '../src/engine/legalActions.js';
-import { applyAiDeferredAction } from '../src/engine/ai/aiDriver.js';
+import { declareAttack } from '../src/engine/combatKeywords.js';
+import { recomputeContinuousAuras } from '../src/engine/abilityEngine.js';
+import { applyAiDeferredAction, runAiTurnStep, shouldAiAct } from '../src/engine/ai/aiDriver.js';
 import { buildAiContext } from '../src/engine/ai/aiContextBuilder.js';
 import { GameState, PlayerState, CardInstance, Card } from '../src/engine/types.js';
 
@@ -211,31 +213,96 @@ describe('Ad-Mua elimination lifecycle', () => {
 });
 
 describe('Ad-Mua Global Round 1 no-battle lock', () => {
-  it('blocks attacks for every seat until the last player has taken a turn', () => {
-    for (let turnNumber = 1; turnNumber < 4; turnNumber += 1) {
+  it('blocks attacks and skips Battle Phase for every seat across all of Round 1 (turns 1..seatCount), unlocking on Round 2', () => {
+    for (let turnNumber = 1; turnNumber <= 4; turnNumber += 1) {
       const state = makeAdMuaState({
         currentPhase: 'BATTLE',
         currentTurnPlayerIndex: turnNumber - 1,
         turnNumber
       });
+      const activeId = state.playerOrder[turnNumber - 1];
+      expect(isAdMuaFirstRoundAttackLocked(state)).toBe(true);
+      expect(nextPhaseAfterMain({ ...state, currentPhase: 'MAIN' }, activeId)).toBe('END');
       for (const playerId of state.playerOrder) {
         for (const avatar of state.players[playerId].avatarZone) {
           expect(deriveLegalAvatarActions(state, playerId, avatar)).toEqual([]);
         }
       }
+      expect(declareAttack(state, state.players[activeId].avatarZone[0].instanceId)).toBeNull();
     }
-    // Turn 4 = the last seat's first turn is over → attacks unlock.
-    const unlocked = makeAdMuaState({ currentPhase: 'BATTLE', currentTurnPlayerIndex: 0, turnNumber: 4 });
+    // Turn 5 (Round 2, p1's second turn) = all 4 seats finished Turn 1 → Battle & attacks unlock.
+    const unlocked = makeAdMuaState({ currentPhase: 'BATTLE', currentTurnPlayerIndex: 0, turnNumber: 5, roundNumber: 2 });
+    expect(isAdMuaFirstRoundAttackLocked(unlocked)).toBe(false);
+    expect(nextPhaseAfterMain({ ...unlocked, currentPhase: 'MAIN' }, 'p1')).toBe('BATTLE');
     expect(deriveLegalAvatarActions(unlocked, 'p1', unlocked.players.p1.avatarZone[0]))
       .toEqual([{ kind: 'DECLARE_ATTACK', label: 'ประกาศโจมตี (Attack)' }]);
   });
 
   it('does not release the lock early when a Round-1 player is eliminated', () => {
-    let state = makeAdMuaState({ currentPhase: 'BATTLE', currentTurnPlayerIndex: 1, turnNumber: 3 });
+    let state = makeAdMuaState({ currentPhase: 'BATTLE', currentTurnPlayerIndex: 1, turnNumber: 4 });
     state = eliminatePlayer(state, 'p1').state;
-    // playerOrder is now 3 seats but the original seat count is still 4.
-    expect(state.turnNumber < Object.keys(state.players).length).toBe(true);
+    // playerOrder is now 3 seats but the original seat count in state.players is still 4.
+    expect(Object.keys(state.players)).toHaveLength(4);
+    expect(isAdMuaFirstRoundAttackLocked(state)).toBe(true);
     expect(deriveLegalAvatarActions(state, 'p2', state.players.p2.avatarZone[0])).toEqual([]);
+  });
+});
+
+describe('Ad-Mua elimination & aura / scheduler integrity regressions', () => {
+  it('preserves eliminated seats in state.players across recomputeContinuousAuras', () => {
+    const state = makeAdMuaState({ currentTurnPlayerIndex: 0, turnNumber: 5, roundNumber: 2 });
+    const eliminated = eliminatePlayer(state, 'p2', 'LIFE หมด').state;
+    const recomputed = recomputeContinuousAuras(eliminated);
+    expect(Object.keys(recomputed.players).sort()).toEqual(['p1', 'p2', 'p3', 'p4']);
+    expect(recomputed.playerOrder).toEqual(['p1', 'p3', 'p4']);
+    expect(recomputed.players.p2.avatarZone).toEqual([]);
+  });
+
+  it('increments roundNumber when the active last seat of a round is eliminated', () => {
+    const state = makeAdMuaState({ currentTurnPlayerIndex: 3, currentPhase: 'DRAW', turnNumber: 4, roundNumber: 1, roundStartPlayerId: 'p1' });
+    const { state: next } = eliminatePlayer(state, 'p4', 'เด็คหมด');
+    expect(next.playerOrder[next.currentTurnPlayerIndex]).toBe('p1');
+    expect(next.roundNumber).toBe(2);
+    expect(next.turnNumber).toBe(5);
+    expect(next.eventLog.some(e => e.type === 'ROUND_STARTED')).toBe(true);
+  });
+
+  it('eliminates an AI that decks out during Draw Phase instead of keeping it at 0 deck', () => {
+    const base = makeAdMuaState({ currentTurnPlayerIndex: 1, currentPhase: 'DRAW', turnNumber: 5, roundNumber: 2 });
+    const p2OneCard = { ...base.players.p2, deck: [base.players.p2.deck[0]], hand: [makeInstance('p2-h1', 'p2'), makeInstance('p2-h2', 'p2'), makeInstance('p2-h3', 'p2')] };
+    const state: GameState = { ...base, players: { ...base.players, p2: p2OneCard } };
+    const outcome = runAiTurnStep(state, 'p2');
+    expect(outcome.kind).toBe('DONE');
+    expect(outcome.winnerId).toBeUndefined();
+    expect(outcome.state.playerOrder).toEqual(['p1', 'p3', 'p4']);
+    expect(outcome.state.eliminatedPlayerIds).toContain('p2');
+  });
+
+  it('prevents multi-AI scheduler deadlock when a non-turn AI holds Reaction Window priority or Mulligan', () => {
+    const state = makeAdMuaState({
+      currentTurnPlayerIndex: 1, // p2's turn
+      currentPhase: 'MAIN',
+      turnNumber: 5,
+      roundNumber: 2,
+      reactionWindow: {
+        id: 'rw-1',
+        trigger: { type: 'AVATAR_SUMMONED', actorId: 'p2', targetInstanceId: 'p2-a1' },
+        turnOwnerId: 'p2',
+        priorityPlayerId: 'p3',
+        passedPlayerIds: [],
+        priorityOrder: ['p3', 'p4', 'p1', 'p2'],
+        chain: [],
+        revision: 0
+      }
+    });
+    const aiIds = ['p2', 'p3', 'p4'];
+    expect(shouldAiAct(state, 'p2')).toBe(false);
+    expect(shouldAiAct(state, 'p3')).toBe(true);
+    expect(aiIds.find(id => shouldAiAct(state, id))).toBe('p3');
+
+    // Eliminated AI must never be scheduled even when a manual override is pending.
+    const elimState = eliminatePlayer(state, 'p4').state;
+    expect(shouldAiAct(elimState, 'p4')).toBe(false);
   });
 });
 
