@@ -1986,7 +1986,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     source: CardInstance,
     ast: AiEffectAst,
     clauseIndex: number,
-    selection?: { costInstanceIds: string[]; selectedTargetIds: string[]; selectedModalOptionIndex?: number }
+    selection?: { costInstanceIds: string[]; selectedTargetIds: string[]; selectedModalOptionIndex?: number; diceRollResults?: number[] }
   ) => {
     const logType = source.card.type === 'Construct' ? 'CONSTRUCT' : source.card.type === 'Magic' ? 'MAGIC_LAND' : 'ABILITY';
     void attemptActivatedClauseExecution(gameState, source, clauseIndex, {
@@ -1996,7 +1996,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       ...(selection?.selectedTargetIds.length ? { selectedTargetIds: selection.selectedTargetIds } : {}),
       ...(selection?.selectedModalOptionIndex !== undefined
         ? { selectedModalOptionIndex: selection.selectedModalOptionIndex }
-        : {})
+        : {}),
+      ...(selection?.diceRollResults?.length ? { diceRollResults: selection.diceRollResults } : {})
     }).then(outcome => {
       if (outcome.outcome === 'NEEDS_INPUT') {
         setInspectedCard(null);
@@ -2009,12 +2010,15 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           baseState: outcome.state,
           ...(selection?.selectedModalOptionIndex !== undefined
             ? { selectedModalOptionIndex: selection.selectedModalOptionIndex }
-            : {})
+            : {}),
+          ...(selection?.diceRollResults?.length ? { diceRollResults: selection.diceRollResults } : {})
         });
         showNotification(
-          outcome.requirements.modalPrompt
-            ? `กรุณาเลือกปฏิบัติสำหรับ "${source.card.name}"`
-            : `กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`
+          outcome.requirements.dicePrompt
+            ? `กรุณากดทอยลูกเต๋าสำหรับ "${source.card.name}"`
+            : outcome.requirements.modalPrompt
+              ? `กรุณาเลือกปฏิบัติสำหรับ "${source.card.name}"`
+              : `กรุณาเลือก Cost / เป้าหมายสำหรับ "${source.card.name}"`
         );
         return;
       }
@@ -2055,7 +2059,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           showNotification(`สั่งใช้ความสามารถ "${source.card.name}" — เปิด Reaction Window`);
           return;
         }
-        const logged = appendLogs(outcome.state, outcome.logs, logType);
+        const diceLog = selection?.diceRollResults?.length
+          ? [`🎲 ${me.name} ทอยลูกเต๋าได้ [${selection.diceRollResults.join(', ')}]`]
+          : [];
+        const logged = appendLogs(outcome.state, [...diceLog, ...outcome.logs], logType);
         setGameState(openAvatarSummonedWindowForNewAvatars(gameState, logged));
         showNotification(`สั่งใช้ความสามารถ "${source.card.name}" สำเร็จ`);
       }
@@ -2176,15 +2183,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     costInstanceIds: string[];
     selectedTargetIds: string[];
     selectedModalOptionIndex?: number;
+    diceRollResults?: number[];
   }) => {
     if (!pendingAiPrompt) return;
     const prompt = pendingAiPrompt;
     setPendingAiPrompt(null);
     const chosenModalIndex = selection.selectedModalOptionIndex ?? prompt.selectedModalOptionIndex;
+    const rolledDice = selection.diceRollResults?.length ? selection.diceRollResults : prompt.diceRollResults;
     if (prompt.mode === 'ACTIVATE') {
       executeAiActivatedAction(prompt.sourceCard, prompt.ast, prompt.requirements.clauseIndex, {
         ...selection,
-        ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {})
+        ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {}),
+        ...(rolledDice?.length ? { diceRollResults: rolledDice } : {})
       });
       return;
     }
@@ -2198,12 +2208,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       selectedTargetIds: selection.selectedTargetIds,
       startClauseIndex: prompt.requirements.clauseIndex,
       ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {}),
+      ...(rolledDice?.length ? { diceRollResults: rolledDice } : {}),
       ...(prompt.triggerEvent ? { triggerEvent: prompt.triggerEvent } : {}),
       ...(prompt.includeJuti !== undefined ? { includeJuti: prompt.includeJuti } : {})
     }).then(outcome => {
       if (outcome.outcome === 'EXECUTED') {
         const cleaned = finalizeMagicIfDone(outcome.state, prompt.sourceCard, prompt.finalizeMagicCast);
-        const logged = appendLogs(recomputeContinuousAuras(cleaned), [...(prompt.preLogs ?? []), ...outcome.logs], prompt.logType);
+        const diceLog = rolledDice?.length ? [`🎲 ${me.name} ทอยลูกเต๋าได้ [${rolledDice.join(', ')}]`] : [];
+        const logged = appendLogs(
+          recomputeContinuousAuras(cleaned),
+          [...(prompt.preLogs ?? []), ...diceLog, ...outcome.logs],
+          prompt.logType
+        );
         setGameState(openAvatarSummonedWindowForNewAvatars(liveBase, logged));
         showNotification(`AI แก้ผล "${prompt.sourceCard.card.name}" สำเร็จ`);
         return;
@@ -2217,7 +2233,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           requirements: outcome.requirements,
           baseState: outcome.state,
           preLogs: [...(prompt.preLogs ?? []), ...(outcome.logs ?? [])],
-          ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {})
+          ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {}),
+          ...(rolledDice?.length ? { diceRollResults: rolledDice } : {})
         });
         return;
       }

@@ -79,6 +79,7 @@ export const AI_EFFECT_KINDS = [
   'suppress_ready_after_attack',
   'grant_destruction_shield',
   'grant_control_change_immunity',
+  'roll_dice',
   'modal_choice'
 ] as const;
 
@@ -331,9 +332,22 @@ const ifConditionEffectSchema = z.object({
   elseEffects: z.array(leafEffectSchema).max(6).optional()
 });
 
+const rollDiceEffectSchema = z.object({
+  kind: z.literal('roll_dice'),
+  count: z.number().int().min(1).max(2).default(1),
+  mode: z.enum(['even_odd', 'exact', 'at_least', 'scale_power', 'scale_scout']).default('even_odd'),
+  targetValue: z.number().int().min(1).max(6).optional(),
+  onMatchEffects: z.array(leafEffectSchema).max(6).optional(),
+  onMissEffects: z.array(leafEffectSchema).max(6).optional(),
+  target: z.enum(['source_avatar', 'selected_avatar']).optional(),
+  duration: z.enum(['END_OF_BATTLE', 'END_OF_TURN', 'NEXT_DRAW_PHASE', 'PERMANENT']).optional(),
+  destination: z.enum(['hand', 'deck_top', 'deck_bottom', 'hell']).optional()
+});
+
 const nonModalEffectSchema = z.discriminatedUnion('kind', [
   ...leafEffectVariants,
-  ifConditionEffectSchema
+  ifConditionEffectSchema,
+  rollDiceEffectSchema
 ]);
 
 /** Mirrors `ContinuousPowerEffect` from types.ts — no new aura primitives. */
@@ -368,6 +382,7 @@ export const modalOptionClauseSchema = z.strictObject({
 const effectSchema = z.discriminatedUnion('kind', [
   ...leafEffectVariants,
   ifConditionEffectSchema,
+  rollDiceEffectSchema,
   z.object({
     kind: z.literal('modal_choice'),
     promptLabel: z.string().min(1).max(200),

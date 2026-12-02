@@ -89,6 +89,8 @@ export interface RuntimeFallbackOptions {
   costInstanceIds?: string[];
   /** Player-chosen option index (0-based) for AI AST modal_choice ("เลือกปฏิบัติ"). */
   selectedModalOptionIndex?: number;
+  /** Player-rolled dice results (1..6) for AI AST roll_dice ("ทอยลูกเต๋า"). */
+  diceRollResults?: number[];
   eventSubjectInstanceId?: string;
   /** Avatar trigger timing when invoking runtimeFallback on summon, attack, or destroy. */
   triggerEvent?: AiAvatarTriggerEvent;
@@ -488,6 +490,7 @@ export async function attemptActivatedClauseExecution(
     ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
     ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
     ...(options.selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex: options.selectedModalOptionIndex } : {}),
+    ...(options.diceRollResults?.length ? { diceRollResults: options.diceRollResults } : {}),
     ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
   };
 
@@ -581,6 +584,7 @@ export async function attemptInteractivePlacementResolution(
     ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
     ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
     ...(options.selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex: options.selectedModalOptionIndex } : {}),
+    ...(options.diceRollResults?.length ? { diceRollResults: options.diceRollResults } : {}),
     ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
   };
 
@@ -919,6 +923,7 @@ function executeCompiledAst(
     ...(options.selectedTargetIds?.length ? { selectedTargetIds: options.selectedTargetIds } : {}),
     ...(options.costInstanceIds?.length ? { costInstanceIds: options.costInstanceIds } : {}),
     ...(options.selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex: options.selectedModalOptionIndex } : {}),
+    ...(options.diceRollResults?.length ? { diceRollResults: options.diceRollResults } : {}),
     ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
   };
 

@@ -212,7 +212,7 @@ export type EffectDefinition =
   | { kind: 'cc01_019_silent_lieutenant_lock'; playerId: string; sourceCardId: string; targetId: string }
   | { kind: 'bt05_074_free_summon_cost4'; playerId: string; handAvatarId?: string }
   | { kind: 'set_avatar_rest'; targetId: string; rested: boolean }
-  | { kind: 'discard_cards'; playerId: string; count: number; random?: boolean }
+  | { kind: 'discard_cards'; playerId: string; count: number; random?: boolean; instanceIds?: string[] }
   | { kind: 'summon_from_hand'; playerId: string; instanceId: string; rested?: boolean }
   | { kind: 'grant_destruction_shield'; targetId: string; attackerPowerLessThan?: number; sourceCardType?: 'Magic' }
   | { kind: 'grant_control_change_immunity'; targetId: string };
@@ -3929,7 +3929,16 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const toDiscardCount = Math.min(effect.count, player.hand.length);
     const candidates = [...player.hand];
     const picked: CardInstance[] = [];
-    if (effect.random) {
+    if (effect.instanceIds?.length) {
+      if (new Set(effect.instanceIds).size !== effect.instanceIds.length || effect.instanceIds.length !== toDiscardCount) {
+        return null;
+      }
+      for (const id of effect.instanceIds) {
+        const card = player.hand.find(c => c.instanceId === id);
+        if (!card) return null;
+        picked.push(card);
+      }
+    } else if (effect.random) {
       const rand = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:discard:${effect.playerId}`);
       for (let i = 0; i < toDiscardCount && candidates.length > 0; i += 1) {
         const idx = Math.floor(rand() * candidates.length);

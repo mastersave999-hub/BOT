@@ -428,7 +428,7 @@ describe('AST engine adapter expanded coverage', () => {
           effects: [{ kind: 'discard_cards', player: 'self', count: 1 }]
         })
       ]),
-      { actorId: 'p1', selectedTargetIds: ['p2-a1', 'p1-h-summon'] }
+      { actorId: 'p1', selectedTargetIds: ['p2-a1', 'p1-h-summon', 'p1-h-discard'] }
     );
 
     expect(res.ok).toBe(true);
@@ -635,3 +635,149 @@ describe('Multi-clause placement resume with startClauseIndex', () => {
     expect(resumed.state.players.p2.hell.map(c => c.instanceId)).toEqual(['p2-target']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 6. Interactive Player Hand Discard Choice (No silent left-to-right auto-discard)
+// ---------------------------------------------------------------------------
+
+describe('Interactive player hand discard choice', () => {
+  it('prompts the player to choose which hand card to discard when hand has > count cards and discards ONLY the chosen card', async () => {
+    const magicCard = makeCard({
+      printId: 'UNVERIFIED-DISC-1',
+      name: 'เวทเลือกทิ้ง',
+      type: 'Magic',
+      subtype: 'Normal',
+      mainEffect: 'ทิ้งการ์ดบนมือ 1 ใบ'
+    });
+    const magicInst = makeInstance(magicCard, 'p1-m-disc', 'p1');
+    const state = buildState([
+      {
+        id: 'p1',
+        hand: [
+          makeInstance(makeCard({ name: 'เก็บไว้' }), 'p1-keep', 'p1'),
+          makeInstance(makeCard({ name: 'ใบที่อยากทิ้ง' }), 'p1-drop', 'p1')
+        ],
+        magicZone: [magicInst]
+      },
+      { id: 'p2' }
+    ]);
+
+    const ast = makeAst('UNVERIFIED-DISC-1', [
+      makeClause({
+        sourceText: 'ทิ้งการ์ดบนมือ 1 ใบ',
+        effects: [{ kind: 'discard_cards', player: 'self', count: 1 }]
+      })
+    ]);
+
+    const first = await attemptInteractivePlacementResolution(state, magicInst, { actorId: 'p1', ast });
+    expect(first.outcome).toBe('NEEDS_INPUT');
+    if (first.outcome !== 'NEEDS_INPUT') return;
+    expect(first.requirements.targetPrompt?.requiredCount).toBe(1);
+    expect(first.requirements.targetPrompt?.candidateIds).toEqual(['p1-keep', 'p1-drop']);
+
+    const resolved = await attemptInteractivePlacementResolution(first.state, magicInst, {
+      actorId: 'p1',
+      ast,
+      selectedTargetIds: ['p1-drop']
+    });
+    expect(resolved.outcome).toBe('EXECUTED');
+    if (resolved.outcome !== 'EXECUTED') return;
+    expect(resolved.state.players.p1.hand.map(c => c.instanceId)).toEqual(['p1-keep']);
+    expect(resolved.state.players.p1.hell.map(c => c.instanceId)).toEqual(['p1-drop']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. Interactive Dice Rolling (roll_dice)
+// ---------------------------------------------------------------------------
+
+describe('Interactive dice roll (roll_dice) prompt & resolution', () => {
+  it('pauses with dicePrompt before rolling, then executes even/odd branch based on player dice roll', async () => {
+    const diceMagic = makeCard({
+      printId: 'UNVERIFIED-DICE-1',
+      name: 'ลูกเต๋าแห่งโชคชะตา',
+      type: 'Magic',
+      subtype: 'Normal',
+      mainEffect: 'ทอยลูกเต๋า 1 ครั้ง ถ้าออกคู่ จั่วการ์ด 2 ใบ ถ้าออกคี่ โม่ 1 ใบ'
+    });
+    const inst = makeInstance(diceMagic, 'p1-dice-m', 'p1');
+    const state = buildState([
+      {
+        id: 'p1',
+        deck: [
+          makeInstance(makeCard({ name: 'D1' }), 'p1-d1', 'p1'),
+          makeInstance(makeCard({ name: 'D2' }), 'p1-d2', 'p1')
+        ],
+        magicZone: [inst]
+      },
+      { id: 'p2' }
+    ]);
+
+    const ast = makeAst('UNVERIFIED-DICE-1', [
+      makeClause({
+        sourceText: diceMagic.mainEffect,
+        effects: [
+          {
+            kind: 'roll_dice',
+            count: 1,
+            mode: 'even_odd',
+            onMatchEffects: [{ kind: 'draw_self', count: 2 }],
+            onMissEffects: [{ kind: 'mill_self', count: 1 }]
+          }
+        ]
+      })
+    ]);
+
+    // Step 1: Must pause and ask player to roll dice
+    const promptOutcome = await attemptInteractivePlacementResolution(state, inst, { actorId: 'p1', ast });
+    expect(promptOutcome.outcome).toBe('NEEDS_INPUT');
+    if (promptOutcome.outcome !== 'NEEDS_INPUT') return;
+    expect(promptOutcome.requirements.dicePrompt).toMatchObject({ count: 1, mode: 'even_odd' });
+
+    // Step 2a: Even roll (4) -> draws 2 cards
+    const evenRes = await attemptInteractivePlacementResolution(state, inst, {
+      actorId: 'p1',
+      ast,
+      diceRollResults: [4]
+    });
+    expect(evenRes.outcome).toBe('EXECUTED');
+    if (evenRes.outcome === 'EXECUTED') {
+      expect(evenRes.state.players.p1.hand).toHaveLength(2);
+      expect(evenRes.state.players.p1.hell).toHaveLength(0);
+    }
+
+    // Step 2b: Odd roll (3) -> mills 1 card
+    const oddRes = await attemptInteractivePlacementResolution(state, inst, {
+      actorId: 'p1',
+      ast,
+      diceRollResults: [3]
+    });
+    expect(oddRes.outcome).toBe('EXECUTED');
+    if (oddRes.outcome === 'EXECUTED') {
+      expect(oddRes.state.players.p1.hand).toHaveLength(0);
+      expect(oddRes.state.players.p1.hell).toHaveLength(1);
+    }
+  });
+
+  it('scales Avatar POWER by the exact player-rolled dice value in scale_power mode', () => {
+    const diceAvatar = makeInstance(makeCard({ name: 'นักพนัน', power: 2 }), 'p1-gambler', 'p1');
+    const state = buildState([{ id: 'p1', avatarZone: [diceAvatar] }, { id: 'p2' }]);
+
+    const res = executeAstOneShot(
+      state,
+      makeAst('UNVERIFIED-DICE-2', [
+        makeClause({
+          sourceText: 'ทอยลูกเต๋า 1 ครั้ง เพิ่ม POWER ตามแต้มลูกเต๋าจนจบเทิร์น',
+          effects: [{ kind: 'roll_dice', count: 1, mode: 'scale_power', target: 'source_avatar', duration: 'END_OF_TURN' }]
+        })
+      ]),
+      { actorId: 'p1', sourceInstanceId: 'p1-gambler', diceRollResults: [5] }
+    );
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(calculateNetPower(res.state.players.p1.avatarZone[0])).toBe(7); // 2 + 5
+    }
+  });
+});
+

@@ -267,8 +267,8 @@ describe('Phase 9.1 /api/ai/resolve-card route', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps the interpreter timeout within the 5 second budget', () => {
-    expect(RESOLVE_CARD_TIMEOUT_MS).toBeLessThanOrEqual(5000);
+  it('keeps the interpreter timeout within the 10 second budget', () => {
+    expect(RESOLVE_CARD_TIMEOUT_MS).toBeLessThanOrEqual(10000);
   });
 
   it('returns a validated compile candidate for a real catalog card', async () => {

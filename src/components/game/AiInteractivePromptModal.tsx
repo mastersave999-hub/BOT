@@ -1,7 +1,24 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { Check, Coins, Crosshair, Flame, Layers, ListChecks, ShieldAlert, Wrench, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Coins,
+  Crosshair,
+  Dice1,
+  Dice2,
+  Dice3,
+  Dice4,
+  Dice5,
+  Dice6,
+  Dices,
+  Flame,
+  Layers,
+  ListChecks,
+  ShieldAlert,
+  Wrench,
+  X
+} from 'lucide-react';
 import type { CardInstance, GameState } from '../../engine/types';
 import type { AiEffectAst } from '../../engine/ai/effectAst';
 import {
@@ -11,6 +28,8 @@ import {
 } from '../../engine/ai/astEngineAdapter';
 import { validateGenericGemPayment } from '../../engine/gemPayment';
 import { calculateNetPower } from '../../engine/layers';
+
+const DICE_FACES = [Dice1, Dice2, Dice3, Dice4, Dice5, Dice6] as const;
 
 export interface PendingAiInteractivePrompt {
   sourceCard: CardInstance;
@@ -23,6 +42,7 @@ export interface PendingAiInteractivePrompt {
   triggerEvent?: 'AVATAR_SUMMONED' | 'ATTACK_DECLARED' | 'AVATAR_DESTROYED';
   includeJuti?: boolean;
   selectedModalOptionIndex?: number;
+  diceRollResults?: number[];
   finalizeMagicCast?: boolean;
 }
 
@@ -33,6 +53,7 @@ interface AiInteractivePromptModalProps {
     costInstanceIds: string[];
     selectedTargetIds: string[];
     selectedModalOptionIndex?: number;
+    diceRollResults?: number[];
   }) => void;
   onCancel: () => void;
   onFallbackManual?: () => void;
@@ -85,9 +106,39 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
   onCancel,
   onFallbackManual
 }) => {
-  const { costPrompt, targetPrompt, modalPrompt, sourceText } = prompt.requirements;
+  const { costPrompt, targetPrompt, modalPrompt, dicePrompt, sourceText } = prompt.requirements;
   const [selectedCosts, setSelectedCosts] = useState<string[]>([]);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const [diceRolling, setDiceRolling] = useState<boolean>(false);
+  const [tumblingFaces, setTumblingFaces] = useState<number[]>(() =>
+    Array.from({ length: dicePrompt?.count ?? 1 }, () => 1)
+  );
+  const [rolledResults, setRolledResults] = useState<number[] | null>(
+    () => (prompt.diceRollResults?.length ? prompt.diceRollResults : null)
+  );
+  const diceTimersRef = useRef<{ tick?: ReturnType<typeof setInterval>; stop?: ReturnType<typeof setTimeout> }>({});
+
+  useEffect(() => () => {
+    if (diceTimersRef.current.tick) clearInterval(diceTimersRef.current.tick);
+    if (diceTimersRef.current.stop) clearTimeout(diceTimersRef.current.stop);
+  }, []);
+
+  const handleRollDice = () => {
+    if (!dicePrompt || diceRolling || rolledResults) return;
+    const count = dicePrompt.count;
+    const finalRolls = Array.from({ length: count }, () => Math.floor(Math.random() * 6) + 1);
+    setDiceRolling(true);
+    diceTimersRef.current.tick = setInterval(() => {
+      setTumblingFaces(Array.from({ length: count }, () => Math.floor(Math.random() * 6) + 1));
+    }, 80);
+    diceTimersRef.current.stop = setTimeout(() => {
+      if (diceTimersRef.current.tick) clearInterval(diceTimersRef.current.tick);
+      setTumblingFaces(finalRolls);
+      setRolledResults(finalRolls);
+      setDiceRolling(false);
+    }, 850);
+  };
+
   const defaultModalIndex = useMemo(
     () => prompt.selectedModalOptionIndex ?? modalPrompt?.options.find(opt => opt.legal)?.index,
     [modalPrompt, prompt.selectedModalOptionIndex]
@@ -122,8 +173,11 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
     selectedModalOptionIndex !== undefined &&
     modalPrompt.options.some(opt => opt.index === selectedModalOptionIndex && opt.legal)
   );
+  const diceReady = !dicePrompt || (
+    !diceRolling && !!rolledResults && rolledResults.length >= dicePrompt.count
+  );
   const targetsReady = !targetPrompt || selectedTargets.length === targetPrompt.requiredCount;
-  const canConfirm = costValidation.ready && modalReady && targetsReady;
+  const canConfirm = costValidation.ready && modalReady && diceReady && targetsReady;
 
   const toggleCost = (id: string) => {
     if (!costPrompt) return;
@@ -372,6 +426,65 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
           </div>
         )}
 
+        {/* Step 2.5: Interactive Dice Roller (ทอยลูกเต๋า) */}
+        {dicePrompt && (
+          <div className="rounded-xl border border-amber-400/50 bg-slate-950/80 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                <Dices className="w-4 h-4 text-amber-400" />
+                {dicePrompt.label}
+              </p>
+              {rolledResults && (
+                <span className="rounded-full border border-emerald-400/60 bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                  รวม {rolledResults.reduce((s, r) => s + r, 0)} · {rolledResults.every(r => r % 2 === 0) ? 'ออกคู่ (EVEN)' : 'ออกคี่ (ODD)'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-center gap-4 py-2">
+              {Array.from({ length: dicePrompt.count }, (_, idx) => {
+                const faceVal = rolledResults ? rolledResults[idx] : (tumblingFaces[idx] ?? 1);
+                const FaceIcon = DICE_FACES[Math.max(0, Math.min(5, faceVal - 1))];
+                return (
+                  <div
+                    key={idx}
+                    className={`flex flex-col items-center gap-1 rounded-2xl border px-4 py-3 transition ${
+                      rolledResults
+                        ? 'border-amber-400 bg-amber-950/40 shadow-[0_0_20px_rgba(251,191,36,0.3)]'
+                        : diceRolling
+                          ? 'border-amber-500/60 bg-slate-900 animate-bounce'
+                          : 'border-slate-700 bg-slate-900/80'
+                    }`}
+                  >
+                    <FaceIcon
+                      className={`h-12 w-12 ${
+                        rolledResults ? 'text-amber-300' : diceRolling ? 'text-amber-400/80' : 'text-slate-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="text-sm font-black text-white">
+                      {rolledResults ? faceVal : diceRolling ? '...' : '?'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {!rolledResults && (
+              <button
+                type="button"
+                disabled={diceRolling}
+                onClick={handleRollDice}
+                data-testid="ai-roll-dice-button"
+                className="w-full rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 disabled:opacity-50 py-2.5 text-xs font-black text-slate-950 flex items-center justify-center gap-2 shadow-lg transition"
+              >
+                <Dices className="w-4 h-4" />
+                {diceRolling ? 'กำลังทอยลูกเต๋า...' : `กดทอยลูกเต๋า (${dicePrompt.count} ลูก)`}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-1.5 text-[10px] text-slate-400 flex items-center gap-1.5">
           <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           ระบบจะจ่าย Cost และแก้ผลพร้อมกันแบบ All-or-Nothing ตาม Rulebook v3.2 หากกดยกเลิกจะไม่เสียทรัพยากรใดๆ
@@ -384,12 +497,13 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
             onClick={() => onConfirm({
               costInstanceIds: costValidation.effectiveIds,
               selectedTargetIds: selectedTargets,
-              ...(selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex } : {})
+              ...(selectedModalOptionIndex !== undefined ? { selectedModalOptionIndex } : {}),
+              ...(rolledResults?.length ? { diceRollResults: rolledResults } : {})
             })}
             className="flex-1 min-w-[140px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 px-3 py-2 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
           >
             <Check className="w-4 h-4" />
-            ยืนยันสั่งใช้ความสามารถ
+            {dicePrompt && rolledResults ? 'ยืนยันผลลูกเต๋าและดำเนินการต่อ' : 'ยืนยันสั่งใช้ความสามารถ'}
           </button>
           <button
             type="button"

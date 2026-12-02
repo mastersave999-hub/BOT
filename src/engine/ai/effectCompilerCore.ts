@@ -24,7 +24,7 @@ import { requestGeminiText } from './geminiClient';
  */
 
 /** Bumped whenever COMPILE_SYSTEM_PROMPT or COMPILE_RESPONSE_SCHEMA changes. */
-export const EFFECT_COMPILER_PROMPT_VERSION = '5';
+export const EFFECT_COMPILER_PROMPT_VERSION = '6';
 
 const nameRefSchema = {
   type: 'OBJECT',
@@ -163,7 +163,11 @@ const nonModalEffectSchema = {
     kind: { type: 'STRING', enum: AI_EFFECT_KINDS.filter(k => k !== 'modal_choice') },
     conditions: { type: 'ARRAY', items: conditionSchema },
     thenEffects: { type: 'ARRAY', items: leafEffectSchema },
-    elseEffects: { type: 'ARRAY', items: leafEffectSchema }
+    elseEffects: { type: 'ARRAY', items: leafEffectSchema },
+    mode: { type: 'STRING', enum: ['even_odd', 'exact', 'at_least', 'scale_power', 'scale_scout'] },
+    targetValue: { type: 'INTEGER', minimum: 1, maximum: 6 },
+    onMatchEffects: { type: 'ARRAY', items: leafEffectSchema },
+    onMissEffects: { type: 'ARRAY', items: leafEffectSchema }
   },
   required: ['kind']
 } as const
@@ -214,6 +218,10 @@ const effectSchema = {
     conditions: { type: 'ARRAY', items: conditionSchema },
     thenEffects: { type: 'ARRAY', items: leafEffectSchema },
     elseEffects: { type: 'ARRAY', items: leafEffectSchema },
+    mode: { type: 'STRING', enum: ['even_odd', 'exact', 'at_least', 'scale_power', 'scale_scout'] },
+    targetValue: { type: 'INTEGER', minimum: 1, maximum: 6 },
+    onMatchEffects: { type: 'ARRAY', items: leafEffectSchema },
+    onMissEffects: { type: 'ARRAY', items: leafEffectSchema },
     promptLabel: { type: 'STRING' },
     options: { type: 'ARRAY', items: { type: 'ARRAY', items: modalOptionClauseSchema } },
     executeAllIf: conditionSchema
@@ -297,6 +305,12 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
    - มอบ Keyword ("ลูกฮึด", "สามัคคี", "เตะไข่", "ทะลวง", "อมตะ", "โล่มนุษย์", "แทงหลัง"): "grant_keyword" (keyword, target)
    - เงื่อนไข "ถ้า..."/"หาก...": ใช้ clause.conditions หรือ kind="if_condition" (conditions + thenEffects + elseEffects) เช่น avatar_name, avatar_symbol, avatar_color, hell_count, zone_count, construct_name, critical, face_up_life (ทุก condition ต้องมี controller:"self"|"opponent")
    - "เลือกปฏิบัติ :" ที่มี 1), 2): ใช้ kind="modal_choice" พร้อม promptLabel, options (อาเรย์ของตัวเลือก แต่ละตัวเลือกเป็นอาเรย์ของ clause ที่ sourceText คัดลอกตรงตัวอักษร) และ executeAllIf (ถ้ามี)
+   - ทอยลูกเต๋า ("ทอยลูกเต๋า N ครั้ง"): ใช้ kind="roll_dice" (count: 1 หรือ 2)
+     * ออกคู่/ออกคี่: mode="even_odd", onMatchEffects=[ผลเมื่อออกคู่], onMissEffects=[ผลเมื่อออกคี่]
+     * ออกเลขที่ระบุ (เช่น "ถ้าออก 4"): mode="exact", targetValue=4, onMatchEffects=[ผลเมื่อออกเลขนั้น], onMissEffects=[ผลเมื่อออกเลขอื่น]
+     * ออกตั้งแต่ X ขึ้นไป: mode="at_least", targetValue=X, onMatchEffects=[...], onMissEffects=[...]
+     * เพิ่ม POWER ตามผลลัพธ์ลูกเต๋า: mode="scale_power", target="source_avatar"|"selected_avatar", duration="END_OF_TURN"|"END_OF_BATTLE"
+     * สอดแนมตามจำนวนผลลัพธ์ลูกเต๋า: mode="scale_scout", destination="hand"|"deck_top"|"deck_bottom"|"hell"
 6. ชื่อการ์ดในเครื่องหมายคำพูด "..." เช่น Avatar "กุ่ย", "ฮอล" หรือ "นาย": ใส่ใน selector.name และ selector.alternateNames โดยใช้ {"kind":"quoted-word","value":"กุ่ย","matching":"DELIMITED_WORD_SEQUENCE"}
 
 ตัวอย่างการแปลงที่ถูกต้อง:
@@ -311,6 +325,9 @@ export const COMPILE_SYSTEM_PROMPT = `คุณคือ "AI Card Effect Compile
 
 ตัวอย่าง 4 (Juti + Token): "จุติ : สร้าง Token \"ลูกสมุน\" POWER 2 สีแดง 1 ตัว"
 -> {"status":"COMPILE_CANDIDATE","printId":"EX-TOK","clauses":[{"sourceText":"จุติ : สร้าง Token \"ลูกสมุน\" POWER 2 สีแดง 1 ตัว","timing":{"mode":"AUTOMATIC","event":"AVATAR_SUMMONED","eventSubject":"SOURCE","requiresExactGemPaid":true},"conditions":[],"effects":[{"kind":"create_token","tokenName":"ลูกสมุน","power":2,"color":"แดง","count":1}],"continuousEffects":[],"unresolved":[]}],"unsupportedReasons":[]}
+
+ตัวอย่าง 5 (Roll Dice): "เทิร์นละครั้ง สั่งใช้ : ทอยลูกเต๋า 1 ครั้ง POWER ของ Avatar ใบนี้จะเพิ่มขึ้นตามผลลัพธ์ของลูกเต๋าที่ออกจนจบเทิร์น"
+-> {"status":"COMPILE_CANDIDATE","printId":"EX-DICE","clauses":[{"sourceText":"เทิร์นละครั้ง สั่งใช้ : ทอยลูกเต๋า 1 ครั้ง POWER ของ Avatar ใบนี้จะเพิ่มขึ้นตามผลลัพธ์ของลูกเต๋าที่ออกจนจบเทิร์น","timing":{"mode":"ACTIVATED","frequency":"ONCE_PER_TURN"},"conditions":[],"effects":[{"kind":"roll_dice","count":1,"mode":"scale_power","target":"source_avatar","duration":"END_OF_TURN"}],"continuousEffects":[],"unresolved":[]}],"unsupportedReasons":[]}
 
 หากมีส่วนที่ซับซ้อนจนไม่มี effect kind รองรับจริงๆ ให้ระบุใน unresolved ของ clause นั้น ห้ามเดามั่ว ตอบเป็น JSON เดียวเท่านั้น`
 
@@ -661,6 +678,17 @@ function normalizeEffect(raw: unknown, mainEffect: string): { effect: unknown; l
     }
     if (Array.isArray(obj.elseEffects)) {
       obj.elseEffects = obj.elseEffects.map(sub => normalizeEffect(sub, mainEffect).effect);
+    }
+  }
+  if (obj.kind === 'roll_dice') {
+    if (obj.targetValue !== undefined) obj.targetValue = toInt(obj.targetValue);
+    if (obj.count === undefined) obj.count = 1;
+    if (obj.mode === undefined) obj.mode = 'even_odd';
+    if (Array.isArray(obj.onMatchEffects)) {
+      obj.onMatchEffects = obj.onMatchEffects.map(sub => normalizeEffect(sub, mainEffect).effect);
+    }
+    if (Array.isArray(obj.onMissEffects)) {
+      obj.onMissEffects = obj.onMissEffects.map(sub => normalizeEffect(sub, mainEffect).effect);
     }
   }
   if (obj.kind === 'modal_choice') {

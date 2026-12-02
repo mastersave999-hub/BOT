@@ -39,6 +39,20 @@ const MODEL_RETRYABLE_REASONS = new Set([
   'GEMINI_HTTP_500'
 ])
 
+const ESCALATABLE_QUALITY_REASONS = new Set([
+  'INVALID_JSON',
+  'INVALID_SCHEMA',
+  'EMPTY_CLAUSE'
+])
+
+function isComplexCardText(effectText: string): boolean {
+  return (
+    effectText.length > 150 ||
+    effectText.includes('\n') ||
+    /เลือกปฏิบัติ|ทอยลูกเต๋า|ทอยเต๋า|หาก|ถ้า/.test(effectText)
+  )
+}
+
 const bodySchema = z.strictObject({
   printId: z.string().min(1).max(40)
 })
@@ -76,13 +90,15 @@ export async function POST(request: Request) {
 
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) return fallbackResponse('MISSING_API_KEY')
-  const primaryModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim()
-  const candidateModels = [...new Set([primaryModel, ...FALLBACK_MODELS])]
 
   const card = catalog.find(item => item.printId === printId)
   if (!card) return fallbackResponse('CARD_NOT_FOUND', 404)
   const effectText = cardEffectText(card.mainEffect)
   if (!effectText) return fallbackResponse('NO_EFFECT_TEXT')
+
+  const envModel = process.env.GEMINI_MODEL?.trim()
+  const primaryModel = envModel || (isComplexCardText(effectText) ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite')
+  const candidateModels = [...new Set([primaryModel, ...FALLBACK_MODELS])]
 
   let result = await compileCardEffect({
     apiKey,
@@ -98,6 +114,23 @@ export async function POST(request: Request) {
     result = await compileCardEffect({
       apiKey,
       model: candidateModels[0],
+      timeoutMs: RESOLVE_CARD_TIMEOUT_MS,
+      printId,
+      cardType: card.type,
+      subtype: card.subtype ?? null,
+      mainEffect: effectText
+    })
+  }
+  // If flash-lite struggled with JSON/schema structure, escalate once to gemini-3.8-flash.
+  if (
+    !result.ok &&
+    result.reason &&
+    ESCALATABLE_QUALITY_REASONS.has(result.reason) &&
+    candidateModels[0] !== 'gemini-3.8-flash'
+  ) {
+    result = await compileCardEffect({
+      apiKey,
+      model: 'gemini-3.8-flash',
       timeoutMs: RESOLVE_CARD_TIMEOUT_MS,
       printId,
       cardType: card.type,

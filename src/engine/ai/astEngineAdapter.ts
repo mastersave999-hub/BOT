@@ -84,6 +84,7 @@ export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'grant_destruction_shield',
   'grant_control_change_immunity',
   'if_condition',
+  'roll_dice',
   'modal_choice'
 ] as const;
 
@@ -155,6 +156,11 @@ export interface AstAdapterContext {
    * `executeAllIf` is not active. NEVER taken from the AI output.
    */
   selectedModalOptionIndex?: number;
+  /**
+   * Player-rolled dice results (1..6 per die) from the interactive Dice Roller
+   * for `roll_dice` ("ทอยลูกเต๋า") clauses.
+   */
+  diceRollResults?: number[];
 }
 
 export type AstAdapterResult =
@@ -1162,8 +1168,19 @@ function compileEffectStep(
         return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" discards from "${effect.player}" but surviving opponents are ambiguous`);
       }
       const hand = state.players[targetPlayerId]?.hand ?? [];
-      if (hand.length === 0) {
+      const eligibleHand = hand.filter(c => c.instanceId !== context.sourceInstanceId);
+      if (eligibleHand.length === 0) {
         return fail('NO_LEGAL_TARGET', `Clause "${label}" requires discarding from hand but hand is empty`);
+      }
+      let instanceIds: string[] | undefined;
+      if (effect.player === 'self' && !effect.random && eligibleHand.length > effect.count) {
+        const ids = takeTargets(targetQueue, effect.count, clause);
+        if (ids.ok === false) return ids;
+        const handSet = new Set(eligibleHand.map(c => c.instanceId));
+        if (ids.ids.some(id => !handSet.has(id)) || new Set(ids.ids).size !== ids.ids.length) {
+          return fail('ILLEGAL_TARGET', `Selected discard cards are not legal cards in ${actorId}'s hand`);
+        }
+        instanceIds = ids.ids;
       }
       return {
         ok: true,
@@ -1171,8 +1188,31 @@ function compileEffectStep(
           kind: 'discard_cards',
           playerId: targetPlayerId,
           count: effect.count,
-          ...(effect.random !== undefined ? { random: effect.random } : {})
+          ...(effect.random !== undefined ? { random: effect.random } : {}),
+          ...(instanceIds ? { instanceIds } : {})
         }
+      };
+    }
+    case 'roll_dice': {
+      const rolls = context.diceRollResults;
+      const needed = effect.count ?? 1;
+      if (!rolls || rolls.length < needed || rolls.slice(0, needed).some(r => !Number.isInteger(r) || r < 1 || r > 6)) {
+        return fail('MISSING_TARGET_BINDING', `Clause "${label}" requires rolling ${needed} die/dice first`);
+      }
+      const resolvedSubEffects = resolveRollDiceSubEffects(effect, rolls.slice(0, needed));
+      const compiledEffects: EffectDefinition[] = [];
+      let pendingChoice = false;
+      for (const sub of resolvedSubEffects) {
+        const subResult = compileEffectStep(state, clause, sub, actorId, context, targetQueue, candidates, sharedAvatarTarget);
+        if (subResult.ok === false) return subResult;
+        if (subResult.pendingChoice) pendingChoice = true;
+        if (subResult.effects) compiledEffects.push(...subResult.effects);
+        else if (subResult.effect) compiledEffects.push(subResult.effect);
+      }
+      return {
+        ok: true,
+        ...(pendingChoice ? { pendingChoice: true } : {}),
+        effects: compiledEffects
       };
     }
     case 'set_avatar_rest': {
@@ -1573,6 +1613,13 @@ export interface AstModalPrompt {
   options: AstModalPromptOption[];
 }
 
+export interface AstDicePrompt {
+  count: number;
+  mode: 'even_odd' | 'exact' | 'at_least' | 'scale_power' | 'scale_scout';
+  targetValue?: number;
+  label: string;
+}
+
 export interface AstClauseRequirements {
   clauseIndex: number;
   sourceText: string;
@@ -1585,6 +1632,34 @@ export interface AstClauseRequirements {
   costPrompt?: AstCostPrompt;
   targetPrompt?: AstTargetPrompt;
   modalPrompt?: AstModalPrompt;
+  dicePrompt?: AstDicePrompt;
+}
+
+type RollDiceEffectAst = Extract<AstEffect, { kind: 'roll_dice' }>;
+
+export function resolveRollDiceSubEffects(effect: RollDiceEffectAst, rolls: number[]): AstEffect[] {
+  const total = rolls.reduce((sum, r) => sum + r, 0);
+  if (effect.mode === 'scale_power') {
+    return [{
+      kind: 'modify_power',
+      amount: total,
+      target: effect.target ?? 'source_avatar',
+      duration: effect.duration ?? 'END_OF_TURN'
+    } as AstEffect];
+  }
+  if (effect.mode === 'scale_scout') {
+    return [{
+      kind: 'scout_cards',
+      count: total,
+      ...(effect.destination ? { destination: effect.destination } : {})
+    } as AstEffect];
+  }
+  const matched = effect.mode === 'even_odd'
+    ? rolls.every(r => r % 2 === 0)
+    : effect.mode === 'exact'
+      ? rolls.some(r => r === (effect.targetValue ?? 6))
+      : total >= (effect.targetValue ?? 4);
+  return ((matched ? effect.onMatchEffects : effect.onMissEffects) ?? []) as AstEffect[];
 }
 
 export type ActiveFieldZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone';
@@ -1738,6 +1813,16 @@ function staticEffectSupportFailure(effect: AstEffect): { code: AstAdapterFailur
       if (subFail) return subFail;
     }
     for (const sub of effect.elseEffects ?? []) {
+      const subFail = staticEffectSupportFailure(sub as AstEffect);
+      if (subFail) return subFail;
+    }
+  }
+  if (effect.kind === 'roll_dice') {
+    for (const sub of effect.onMatchEffects ?? []) {
+      const subFail = staticEffectSupportFailure(sub as AstEffect);
+      if (subFail) return subFail;
+    }
+    for (const sub of effect.onMissEffects ?? []) {
       const subFail = staticEffectSupportFailure(sub as AstEffect);
       if (subFail) return subFail;
     }
@@ -2216,6 +2301,7 @@ function inspectSingleClauseBody(
   let targetKind: 'AVATAR' | 'CONSTRUCT' | 'CARD' = 'AVATAR';
   let targetCandidatePool: string[] | null = null;
   let modalPrompt: AstModalPrompt | undefined;
+  let dicePrompt: AstDicePrompt | undefined;
 
   const inspectEffectRequirements = (effect: AstEffect): AstClauseRequirements | null => {
     if (effect.kind === 'modal_choice') {
@@ -2571,12 +2657,52 @@ function inspectSingleClauseBody(
           reason: 'ไม่สามารถระบุฝ่ายตรงข้ามสำหรับทิ้งการ์ดบนมือได้ชัดเจน'
         };
       }
-      if ((state.players[targetPlayerId]?.hand.length ?? 0) === 0) {
+      const eligibleHand = (state.players[targetPlayerId]?.hand ?? [])
+        .filter(c => c.instanceId !== context.sourceInstanceId);
+      if (eligibleHand.length === 0) {
         return {
           clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
           status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
           reason: 'ไม่มีการ์ดบนมือให้ทิ้ง'
         };
+      }
+      if (effect.player === 'self' && !effect.random && eligibleHand.length > effect.count) {
+        const handIds = eligibleHand.map(c => c.instanceId);
+        requiredTargetCount += effect.count;
+        targetKind = 'CARD';
+        targetCandidatePool = targetCandidatePool
+          ? targetCandidatePool.filter(id => handIds.includes(id))
+          : handIds;
+      }
+      return null;
+    }
+    if (effect.kind === 'roll_dice') {
+      const needed = effect.count ?? 1;
+      const rolls = context.diceRollResults;
+      const hasValidRolls = !!rolls && rolls.length >= needed &&
+        rolls.slice(0, needed).every(r => Number.isInteger(r) && r >= 1 && r <= 6);
+      if (!hasValidRolls) {
+        const modeHint = effect.mode === 'even_odd'
+          ? 'ออกคู่ / ออกคี่'
+          : effect.mode === 'exact'
+            ? `ทอยให้ได้แต้ม ${effect.targetValue ?? 6}`
+            : effect.mode === 'at_least'
+              ? `ทอยให้ได้ตั้งแต่ ${effect.targetValue ?? 4} ขึ้นไป`
+              : effect.mode === 'scale_power'
+                ? 'เพิ่ม POWER ตามแต้มลูกเต๋า'
+                : 'สอดแนมตามจำนวนแต้มลูกเต๋า';
+        dicePrompt = {
+          count: needed,
+          mode: effect.mode,
+          ...(effect.targetValue !== undefined ? { targetValue: effect.targetValue } : {}),
+          label: `กดทอยลูกเต๋า ${needed} ลูก (${modeHint})`
+        };
+        return null;
+      }
+      const activeSubEffects = resolveRollDiceSubEffects(effect, rolls.slice(0, needed));
+      for (const sub of activeSubEffects) {
+        const subIssue = inspectEffectRequirements(sub);
+        if (subIssue) return subIssue;
       }
       return null;
     }
@@ -2796,10 +2922,11 @@ function inspectSingleClauseBody(
     isActivated,
     isOncePerTurn,
     usedThisTurn,
-    status: costPrompt || targetPrompt || modalPrompt ? 'NEEDS_INPUT' : 'READY',
+    status: costPrompt || targetPrompt || modalPrompt || dicePrompt ? 'NEEDS_INPUT' : 'READY',
     ...(costPrompt ? { costPrompt } : {}),
     ...(targetPrompt ? { targetPrompt } : {}),
-    ...(modalPrompt ? { modalPrompt } : {})
+    ...(modalPrompt ? { modalPrompt } : {}),
+    ...(dicePrompt ? { dicePrompt } : {})
   };
 }
 
