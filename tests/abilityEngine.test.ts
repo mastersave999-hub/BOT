@@ -47,9 +47,9 @@ function makeInstance(card: Card, ownerId = 'p1', instanceId = 'inst-1'): CardIn
 
 describe('Ability Engine', () => {
   it('audits and parses every checked-in card record and resolves a real catalog ability', () => {
-    expect(cardCatalog).toHaveLength(2014);
+    expect(cardCatalog).toHaveLength(2105);
     const parsedCatalog = (cardCatalog as Card[]).map(card => parseCardAbility(card));
-    expect(parsedCatalog).toHaveLength(2014);
+    expect(parsedCatalog).toHaveLength(2105);
 
     const ishvara = (cardCatalog as Card[]).find(card => card.printId === 'SD01-001')!;
     const source = makeInstance(ishvara, 'p1', 'real-ishvara');

@@ -67,11 +67,11 @@ export function isHospitalRestrictedThisTurn(
   return map[cardName] === state.turnNumber || map[normalized] === state.turnNumber;
 }
 
-/** Validates player-level summon restrictions (e.g. BT09-018 emblem & CC01-059 โรงบาล turn lock). */
+/** Validates player-level summon restrictions (e.g. BT09-018 emblem, CC01-059 โรงบาล turn lock, เครื่องบิน Super Air lock). */
 export function validateAvatarSummonRules(
   state: Pick<GameState, 'players' | 'turnNumber'>,
   playerId: string,
-  card: Pick<CardInstance, 'card' | 'nameOverride' | 'symbolOverride' | 'layerModifiers'> & { instanceId?: string },
+  card: Pick<CardInstance, 'card' | 'nameOverride' | 'symbolOverride' | 'layerModifiers'> & { instanceId?: string; additionalNames?: string[] },
   options?: { fromZone?: 'hand' | 'hell' | 'deck' | 'magicZone'; viaSourceCardId?: string }
 ): string | null {
   const player = state.players[playerId];
@@ -89,6 +89,12 @@ export function validateAvatarSummonRules(
   }
   if (card.card.type === 'Avatar' && isHospitalRestrictedThisTurn(state, playerId, card.card.name)) {
     return `"${card.card.name}" ขึ้นมือจาก "โรงบาล" — ไม่สามารถอัญเชิญได้ในเทิร์นนี้`;
+  }
+  if (card.card.type === 'Avatar' && player.superAirOnlySummonUntilTurn === state.turnNumber) {
+    const names = [getEffectiveCardName(card), ...(card.additionalNames ?? [])];
+    if (!names.some(name => name.includes('Super Air'))) {
+      return 'ผลของ "เครื่องบิน Super Air" จำกัดให้อัญเชิญได้แค่ Avatar "Super Air" เท่านั้นในเทิร์นนี้';
+    }
   }
   const restriction = player.summonRestriction;
   if (restriction && card.card.type === 'Avatar') {
@@ -241,13 +247,55 @@ export function normalizeSymbolText(symbol: string): string {
 }
 
 export function canUseMagicTypeThisTurn(
-  player: Pick<PlayerState, 'usedMagicTypesThisTurn' | 'magicRuleOverrides'>,
-  subtype: NonNullable<import('./types').MagicSubtype>
+  player: Pick<PlayerState, 'usedMagicTypesThisTurn' | 'magicRuleOverrides' | 'extraNormalMagicUsesThisTurn'>,
+  subtype: NonNullable<import('./types').MagicSubtype>,
+  card?: Pick<CardInstance, 'card'> | Card
 ): boolean {
-  if (subtype === 'Normal' && player.magicRuleOverrides?.unlimitedNormalMagic) {
-    return true;
+  if (subtype === 'Normal') {
+    if (player.magicRuleOverrides?.unlimitedNormalMagic) return true;
+    if (!player.usedMagicTypesThisTurn.has('Normal')) return true;
+    const cardName = card ? ('card' in card ? card.card.name : card.name) : undefined;
+    if (cardName) {
+      const quota = player.magicRuleOverrides?.extraNormalMagicCardQuota?.[cardName] ?? 0;
+      const used = player.extraNormalMagicUsesThisTurn?.[cardName] ?? 0;
+      if (used < quota) return true;
+    }
+    return false;
   }
   return !player.usedMagicTypesThisTurn.has(subtype);
+}
+
+/**
+ * Records a Magic card play against the player's per-turn Magic quotas.
+ * When a Normal Magic matches an active card-specific extra quota (e.g. CC03-020 คุณโทนี่),
+ * the bonus quota is consumed first so any play order works seamlessly.
+ */
+export function recordMagicTypeUsage(
+  player: Pick<PlayerState, 'usedMagicTypesThisTurn' | 'magicRuleOverrides' | 'extraNormalMagicUsesThisTurn'>,
+  subtype: NonNullable<import('./types').MagicSubtype>,
+  card?: Pick<CardInstance, 'card'> | Card
+): {
+  usedMagicTypesThisTurn: Set<import('./types').MagicSubtype>;
+  extraNormalMagicUsesThisTurn?: Record<string, number>;
+} {
+  const cardName = card ? ('card' in card ? card.card.name : card.name) : undefined;
+  if (subtype === 'Normal' && cardName) {
+    const quota = player.magicRuleOverrides?.extraNormalMagicCardQuota?.[cardName] ?? 0;
+    const used = player.extraNormalMagicUsesThisTurn?.[cardName] ?? 0;
+    if (quota > 0 && used < quota) {
+      return {
+        usedMagicTypesThisTurn: new Set(player.usedMagicTypesThisTurn),
+        extraNormalMagicUsesThisTurn: {
+          ...(player.extraNormalMagicUsesThisTurn ?? {}),
+          [cardName]: used + 1
+        }
+      };
+    }
+  }
+  return {
+    usedMagicTypesThisTurn: new Set([...player.usedMagicTypesThisTurn, subtype]),
+    ...(player.extraNormalMagicUsesThisTurn ? { extraNormalMagicUsesThisTurn: { ...player.extraNormalMagicUsesThisTurn } } : {})
+  };
 }
 
 /** Rule Book 3.2 pp.10-11: ordinary, Modification and Land Magic are own-Main actions; all types share the once-per-turn limit. */
@@ -293,7 +341,16 @@ export function validateMagicPlay(
       return `${subtype} Magic can only be played during your Main Phase`;
     }
   }
-  if (!canUseMagicTypeThisTurn(player, subtype)) return `${subtype} Magic has already been used this turn`;
+  if (!canUseMagicTypeThisTurn(player, subtype, card)) return `${subtype} Magic has already been used this turn`;
+  if (card && /สามารถใช้การ์ดนี้ได้ถ้าในเทิร์นนี้เรายังไม่ได้อัญเชิญ\s*Avatar\s*หรือ\s*อัญเชิญแค่\s*Avatar\s*"Super Air"\s*เท่านั้น/.test(card.card.mainEffect ?? '')) {
+    const summonedNames = player.summonedAvatarNamesThisTurn ?? [];
+    if (summonedNames.some(name => !name.includes('Super Air'))) {
+      return 'สามารถใช้ "เครื่องบิน Super Air" ได้เฉพาะเทิร์นที่ยังไม่ได้อัญเชิญ Avatar หรืออัญเชิญแค่ Avatar "Super Air" เท่านั้น';
+    }
+    if (getRemainingAvatarSlots(player) <= 0) {
+      return 'Avatar Zone เต็ม ไม่สามารถอัญเชิญ "เครื่องบิน Super Air" ลงสนามได้';
+    }
+  }
   return null;
 }
 
@@ -503,7 +560,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -752,6 +809,10 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       })
     } : {}),
     ...(leavingFieldCompletely ? {
+      ...(card.originalCardBeforeTransform ? {
+        card: card.originalCardBeforeTransform,
+        originalCardBeforeTransform: undefined
+      } : {}),
       controllerId: originalOwnerId,
       isRested: false,
       layerModifiers: [],
@@ -824,7 +885,15 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     const destinationCards = effectiveDestination === 'deck' && effectiveDeckPosition === 'top'
       ? [cardToPlace, ...currentZone]
       : [...currentZone, cardToPlace];
-    players[destinationPlayerId] = { ...destinationPlayer, [effectiveDestination]: destinationCards };
+    const nextSummonedNames =
+      effectiveDestination === 'avatarZone' && sourceZone !== 'avatarZone' && cardToPlace.card.type === 'Avatar'
+        ? [...(destinationPlayer.summonedAvatarNamesThisTurn ?? []), getEffectiveCardName(cardToPlace)]
+        : destinationPlayer.summonedAvatarNamesThisTurn;
+    players[destinationPlayerId] = {
+      ...destinationPlayer,
+      [effectiveDestination]: destinationCards,
+      ...(nextSummonedNames !== undefined ? { summonedAvatarNamesThisTurn: nextSummonedNames } : {})
+    };
   }
   for (const attached of detachedAttachments) {
     const owner = players[getOriginalOwnerId(attached)];

@@ -250,6 +250,11 @@ export type EffectDefinition =
     }
   | { kind: 'send_to_hell'; targetId: string }
   | { kind: 'bt05_059_black_code'; playerId: string; targetPlayerId?: string; sacrificeIds?: string[] }
+  | { kind: 'super_air_plane_summon'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'cc03_019_mammoth_juti'; playerId: string; sourceInstanceId?: string; banishHellPlaneId?: string; deckPlaneId?: string }
+  | { kind: 'cc03_019_mammoth_last_words'; playerId: string; sourceInstanceId?: string; returnToBottom?: boolean }
+  | { kind: 'cc03_020_tony_juti'; playerId: string; sourceInstanceId?: string; darkPlaneId?: string }
+  | { kind: 'cc03_044_bkk_moon'; playerId: string; targetId: string; sourceInstanceId?: string; planeInstanceId?: string; handSummonId?: string }
   | { kind: 'summon_from_deck'; playerId: string; instanceId?: string; nameIncludes?: string; banishTypeFromDeck?: Card['type']; banishInstanceId?: string; summonedByCardName?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
@@ -4427,6 +4432,299 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         expectedRevision
       }
     };
+  },
+  super_air_plane_summon: ({ state, plan, effect }) => {
+    if (effect.kind !== 'super_air_plane_summon') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    if ((player.summonedAvatarNamesThisTurn ?? []).some(name => !name.includes('Super Air'))) {
+      return null;
+    }
+    if (getRemainingAvatarSlots(player) <= 0) return null;
+    const sourceId = effect.sourceInstanceId ?? plan.sourceInstanceId;
+    if (!sourceId) return null;
+    const inMagic = player.magicZone.find(card => card.instanceId === sourceId);
+    const inHand = !inMagic ? player.hand.find(card => card.instanceId === sourceId) : undefined;
+    const source = inMagic ?? inHand;
+    if (!source) return null;
+    const originalCard = source.originalCardBeforeTransform ?? source.card;
+    const transformedCard: Card = {
+      ...originalCard,
+      type: 'Avatar',
+      subtype: null,
+      symbol: 'หุ่นยนต์',
+      cost: 5,
+      gem: 0,
+      gemColor: null,
+      power: 5
+    };
+    const transformedInstance: CardInstance = {
+      ...source,
+      card: transformedCard,
+      originalCardBeforeTransform: originalCard,
+      isFaceUp: true,
+      isRested: false,
+      placedOnMagicZoneTurn: undefined
+    };
+    const staged: GameState = {
+      ...state,
+      players: {
+        ...state.players,
+        [effect.playerId]: {
+          ...player,
+          ...(inMagic
+            ? { magicZone: player.magicZone.map(card => card.instanceId === source.instanceId ? transformedInstance : card) }
+            : { hand: player.hand.map(card => card.instanceId === source.instanceId ? transformedInstance : card) })
+        }
+      }
+    };
+    const moved = moveCardBetweenZones(staged, {
+      instanceId: source.instanceId,
+      actorId: effect.playerId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    if (!moved.ok) return null;
+    const updatedPlayer = moved.state.players[effect.playerId];
+    if (!updatedPlayer) return null;
+    return recomputeContinuousEffects({
+      ...moved.state,
+      players: {
+        ...moved.state.players,
+        [effect.playerId]: {
+          ...updatedPlayer,
+          superAirOnlySummonUntilTurn: moved.state.turnNumber
+        }
+      }
+    });
+  },
+  cc03_019_mammoth_juti: ({ state, effect }) => {
+    if (effect.kind !== 'cc03_019_mammoth_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const hellPlane = effect.banishHellPlaneId
+      ? player.hell.find(card => card.instanceId === effect.banishHellPlaneId && card.card.type === 'Magic' && cardMatchesName(card, 'เครื่องบิน Super Air'))
+      : player.hell.find(card => card.card.type === 'Magic' && cardMatchesName(card, 'เครื่องบิน Super Air'));
+    if (!hellPlane) return state;
+    const banished = moveCardBetweenZones(state, {
+      instanceId: hellPlane.instanceId,
+      actorId: effect.playerId,
+      destination: 'darkDimension',
+      destinationPlayerId: getOriginalOwnerId(hellPlane),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!banished.ok) return null;
+    let next = banished.state;
+    const afterBanishPlayer = next.players[effect.playerId];
+    if (!afterBanishPlayer) return null;
+    const deckPlane = effect.deckPlaneId
+      ? afterBanishPlayer.deck.find(card => card.instanceId === effect.deckPlaneId && card.card.type === 'Magic' && cardMatchesName(card, 'เครื่องบิน Super Air'))
+      : afterBanishPlayer.deck.find(card => card.card.type === 'Magic' && cardMatchesName(card, 'เครื่องบิน Super Air'));
+    if (deckPlane) {
+      const searched = moveCardBetweenZones(next, {
+        instanceId: deckPlane.instanceId,
+        actorId: effect.playerId,
+        destination: 'hand',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!searched.ok) return null;
+      next = searched.state;
+    }
+    const postPlayer = next.players[effect.playerId];
+    if (!postPlayer) return null;
+    const shuffledDeck = [...postPlayer.deck];
+    const random = deterministicRandom(`${next.id}:${next.turnNumber}:${next.gameEvents?.length ?? 0}:cc03-019-juti:${hellPlane.instanceId}`);
+    for (let i = shuffledDeck.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      [shuffledDeck[i], shuffledDeck[j]] = [shuffledDeck[j], shuffledDeck[i]];
+    }
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...postPlayer,
+          deck: shuffledDeck
+        }
+      }
+    };
+    const baseSeq = next.gameEvents?.length ?? 0;
+    return appendGameEvents(next, [
+      {
+        type: 'DECK_SEARCHED',
+        deckOwnerId: effect.playerId,
+        actorId: effect.playerId,
+        destination: 'hand',
+        ...(deckPlane ? { instanceId: deckPlane.instanceId, found: true } : { found: false }),
+        eventId: `${next.id}:${baseSeq}:cc03-019-search:${hellPlane.instanceId}`
+      },
+      {
+        type: 'DECK_SHUFFLED',
+        playerId: effect.playerId,
+        cardCount: shuffledDeck.length,
+        eventId: `${next.id}:${baseSeq + 1}:cc03-019-shuffle:${hellPlane.instanceId}`
+      }
+    ]);
+  },
+  cc03_019_mammoth_last_words: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc03_019_mammoth_last_words') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const darkPlane = player.darkDimension.find(card => cardMatchesName(card, 'เครื่องบิน Super Air'));
+    if (!darkPlane) return state;
+    if (effect.returnToBottom === false) return state;
+    if (effect.returnToBottom === true) {
+      const moved = moveCardBetweenZones(state, {
+        instanceId: darkPlane.instanceId,
+        actorId: effect.playerId,
+        destination: 'deck',
+        destinationPlayerId: getOriginalOwnerId(darkPlane),
+        deckPosition: 'bottom',
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      return moved.ok ? moved.state : null;
+    }
+    if (state.pendingModalChoice || state.pendingHellChoice || state.pendingDeckChoice || state.pendingTopDeckGuess) {
+      return state;
+    }
+    const modalRev = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: modalRev,
+      pendingModalChoice: {
+        kind: 'CC03_019_LAST_WORDS',
+        playerId: effect.playerId,
+        actorId: effect.playerId,
+        authorizedViewerId: effect.playerId,
+        ...(effect.sourceInstanceId ?? plan.sourceInstanceId ? { sourceCardInstanceId: effect.sourceInstanceId ?? plan.sourceInstanceId } : {}),
+        sourceCardName: 'คุณแมมมอธ นักบิน Super Air',
+        promptLabel: 'คำสั่งเสีย (คุณแมมมอธ): นำ "เครื่องบิน Super Air" 1 ใบจากมิติมืดกลับเข้าใต้ Deck หรือไม่?',
+        options: [
+          { index: 1, label: 'นำ "เครื่องบิน Super Air" 1 ใบจากมิติมืดกลับเข้าใต้ Deck', legal: true },
+          { index: 2, label: 'ไม่ใช้ความสามารถ (คงไว้ในมิติมืด)', legal: true }
+        ],
+        expectedRevision: modalRev
+      }
+    };
+  },
+  cc03_020_tony_juti: ({ state, effect }) => {
+    if (effect.kind !== 'cc03_020_tony_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const darkPlane = effect.darkPlaneId
+      ? player.darkDimension.find(card => card.instanceId === effect.darkPlaneId && card.card.type === 'Magic' && cardMatchesName(card, 'เครื่องบิน Super Air'))
+      : player.darkDimension.find(card => card.card.type === 'Magic' && cardMatchesName(card, 'เครื่องบิน Super Air'));
+    if (!darkPlane) return state;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: darkPlane.instanceId,
+      actorId: effect.playerId,
+      destination: 'hand',
+      destinationPlayerId: effect.playerId,
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    return moved.ok ? moved.state : null;
+  },
+  cc03_044_bkk_moon: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc03_044_bkk_moon') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const plane = effect.planeInstanceId
+      ? player.avatarZone.find(card => card.instanceId === effect.planeInstanceId && cardMatchesName(card, 'เครื่องบิน Super Air'))
+      : player.avatarZone.find(card => cardMatchesName(card, 'เครื่องบิน Super Air'));
+    if (!plane) return null;
+    const oppTarget = findAvatar(state, effect.targetId);
+    if (!oppTarget || oppTarget.playerId === effect.playerId) return null;
+    const targetingCheck = preventTargeting(state, effect.playerId, oppTarget.avatar.instanceId);
+    if (targetingCheck.prevented) return targetingCheck.state;
+
+    // 1) Destroy 1 own "เครื่องบิน Super Air" on Avatar Zone (auto-reverts to Magic in Hell).
+    const destroyedPlane = moveCardBetweenZones(state, {
+      instanceId: plane.instanceId,
+      actorId: effect.playerId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(plane),
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!destroyedPlane.ok) return null;
+    let next = destroyedPlane.state;
+
+    // 2) Put the selected opponent Avatar on top of its original owner's Deck.
+    const bouncedToDeck = moveCardBetweenZones(next, {
+      instanceId: oppTarget.avatar.instanceId,
+      actorId: effect.playerId,
+      destination: 'deck',
+      destinationPlayerId: getOriginalOwnerId(oppTarget.avatar),
+      deckPosition: 'top',
+      effectMove: true,
+      cause: 'EFFECT'
+    });
+    if (!bouncedToDeck.ok) return null;
+    next = bouncedToDeck.state;
+
+    // 3) Optional: summon 1 Avatar "Super Air" from own Hand to Avatar Zone.
+    const updatedPlayer = next.players[effect.playerId];
+    if (!updatedPlayer || getRemainingAvatarSlots(updatedPlayer) <= 0) return next;
+    const eligibleHandAvatars = updatedPlayer.hand.filter(card =>
+      card.card.type === 'Avatar' &&
+      cardMatchesName(card, 'Super Air') &&
+      validateAvatarSummonRules(next, effect.playerId, card, { fromZone: 'hand' }) === null
+    );
+    if (eligibleHandAvatars.length === 0) return next;
+
+    if (effect.handSummonId) {
+      const chosen = eligibleHandAvatars.find(card => card.instanceId === effect.handSummonId);
+      if (!chosen) return null;
+      const summoned = moveCardBetweenZones(next, {
+        instanceId: chosen.instanceId,
+        actorId: effect.playerId,
+        destination: 'avatarZone',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      return summoned.ok ? summoned.state : null;
+    }
+
+    if (next.pendingModalChoice || next.pendingHellChoice || next.pendingDeckChoice || next.pendingTopDeckGuess) {
+      return next;
+    }
+    const modalRev = (next.stateRevision ?? 0) + 1;
+    const optionCardIds: Record<number, string> = {};
+    const options = eligibleHandAvatars.map((card, index) => {
+      const optionIndex = index + 1;
+      optionCardIds[optionIndex] = card.instanceId;
+      return {
+        index: optionIndex,
+        label: `อัญเชิญ "${card.card.name}" (Cost ${card.card.cost}, POWER ${card.card.power}) ลง Avatar Zone`,
+        legal: true
+      };
+    });
+    options.push({
+      index: eligibleHandAvatars.length + 1,
+      label: 'ไม่อัญเชิญ',
+      legal: true
+    });
+    return {
+      ...next,
+      stateRevision: modalRev,
+      pendingModalChoice: {
+        kind: 'CC03_044_HAND_SUMMON',
+        playerId: effect.playerId,
+        actorId: effect.playerId,
+        authorizedViewerId: effect.playerId,
+        ...(effect.sourceInstanceId ?? plan.sourceInstanceId ? { sourceCardInstanceId: effect.sourceInstanceId ?? plan.sourceInstanceId } : {}),
+        sourceCardName: 'กรุงเทพ - ดวงจันทร์',
+        promptLabel: 'กรุงเทพ - ดวงจันทร์: เลือกอัญเชิญ Avatar "Super Air" จากบนมือ 1 ใบลง Avatar Zone หรือไม่?',
+        options,
+        optionCardIds,
+        expectedRevision: modalRev
+      }
+    };
   }
 };
 
@@ -4723,7 +5021,9 @@ export function resolveEffectPlan(
   const plannedEffects = plan.sequence ? plan.sequence.flatMap(step => step.kind === 'effect' ? [step.effect] : []) : plan.effects;
   const pendingModalOrChoiceCheck = plannedEffects.some(effect =>
     (effect.kind === 'kd01_015_choice' && !effect.mode) ||
-    (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length)
+    (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length) ||
+    (effect.kind === 'cc03_019_mammoth_last_words' && effect.returnToBottom === undefined) ||
+    (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId)
   );
   const events = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -4733,6 +5033,8 @@ export function resolveEffectPlan(
       (effect.kind === 'summon_from_hell' && !effect.instanceId) ||
       (effect.kind === 'kd01_015_choice' && !effect.mode) ||
       (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length) ||
+      (effect.kind === 'cc03_019_mammoth_last_words' && effect.returnToBottom === undefined) ||
+      (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId) ||
       (effect.kind === 'guess_top_deck' && !effect.declaredGuess);
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
@@ -4751,7 +5053,9 @@ export function resolveEffectPlan(
     ) {
       plannedEffects.forEach((effect, index) => {
         if ((effect.kind === 'kd01_015_choice' && !effect.mode) ||
-          (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length)) {
+          (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length) ||
+          (effect.kind === 'cc03_019_mammoth_last_words' && effect.returnToBottom === undefined) ||
+          (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId)) {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,

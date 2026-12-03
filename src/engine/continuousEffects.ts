@@ -635,6 +635,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       );
       const allowOppTurnSymbols: string[] = [];
       let unlimitedNormalMagic = false;
+      const extraNormalMagicCardQuota: Record<string, number> = {};
       for (const card of ownActive) {
         const text = card.card.mainEffect ?? '';
         if (/สามารถใช้\s*Normal Magic.*ในเทิร์นฝ่ายตรงข้ามได้/.test(text)) {
@@ -643,6 +644,14 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         }
         if (/สามารถใช้\s*Normal Magic\s*ได้ไม่จำกัด|ใช้\s*Normal Magic\s*(?:เพิ่ม|ซ้ำ|มากกว่า\s*1\s*ครั้ง)/.test(text)) {
           unlimitedNormalMagic = true;
+        }
+        const extraCardMatch = text.match(/เราสามารถใช้\s*\{magic\}\s*"([^"]+)"\s*เพิ่มได้อีก\s*(\d+)\s*ใบนอกเหนือจากการใช้\s*\{magic\}\s*ปกติ/);
+        if (extraCardMatch) {
+          const magicName = extraCardMatch[1].trim();
+          const bonusCount = Number(extraCardMatch[2]);
+          if (magicName && Number.isFinite(bonusCount) && bonusCount > 0) {
+            extraNormalMagicCardQuota[magicName] = (extraNormalMagicCardQuota[magicName] ?? 0) + bonusCount;
+          }
         }
       }
 
@@ -671,11 +680,13 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         }
       }
 
+      const hasExtraCardQuota = Object.keys(extraNormalMagicCardQuota).length > 0;
       const magicRuleOverrides =
-        allowOppTurnSymbols.length > 0 || unlimitedNormalMagic
+        allowOppTurnSymbols.length > 0 || unlimitedNormalMagic || hasExtraCardQuota
           ? {
               ...(allowOppTurnSymbols.length ? { allowOpponentTurnMagicSymbols: [...new Set(allowOppTurnSymbols)] } : {}),
-              ...(unlimitedNormalMagic ? { unlimitedNormalMagic: true } : {})
+              ...(unlimitedNormalMagic ? { unlimitedNormalMagic: true } : {}),
+              ...(hasExtraCardQuota ? { extraNormalMagicCardQuota } : {})
             }
           : undefined;
       const activeActionLocks =

@@ -66,7 +66,7 @@ import { activateRegisteredCardTextAbility } from '../../engine/cardTextAdapter'
 import { calculateNetPower } from '../../engine/layers';
 import { checkModificationEquip } from '../../engine/equipLegality';
 import { appendGameEvents, subscribeGameEvents, type GameEvent } from '../../engine/gameEvents';
-import { applySummonCostHooks, beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
+import { applySummonCostHooks, beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, recordMagicTypeUsage, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
 import {
   getGemPaymentCardUnavailableReason,
   getSelectedGemTotal,
@@ -3505,7 +3505,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       ...me,
       hand: remainingHand,
       hell: [...me.hell, ...discardedCards],
-      avatarZone: placed.avatarZone.map(card => card.instanceId === handCard.instanceId ? summoned : card)
+      avatarZone: placed.avatarZone.map(card => card.instanceId === handCard.instanceId ? summoned : card),
+      summonedAvatarNamesThisTurn: [...(me.summonedAvatarNamesThisTurn ?? []), handCard.card.name]
     };
     nextState.players = { ...nextState.players, [meId]: updatedMe };
     nextState = recomputeContinuousAuras(nextState);
@@ -3689,9 +3690,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         showNotification(restriction);
         return;
       }
-      const newUsedTypes = new Set(updatedMe.usedMagicTypesThisTurn);
-      newUsedTypes.add(subtype);
-      updatedMe.usedMagicTypesThisTurn = newUsedTypes;
+      const magicUsage = recordMagicTypeUsage(updatedMe, subtype, handCard);
+      updatedMe.usedMagicTypesThisTurn = magicUsage.usedMagicTypesThisTurn;
+      updatedMe.extraNormalMagicUsesThisTurn = magicUsage.extraNormalMagicUsesThisTurn;
       if (subtype === 'React') {
         updatedMe.reactMagicBudget = {
           ...updatedMe.reactMagicBudget,

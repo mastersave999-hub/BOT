@@ -93,7 +93,10 @@ export function executeDrawPhase(inputState: GameState): GameState {
       players: Object.fromEntries(Object.entries(expiredState.players).map(([playerId, player]) => [playerId, {
         ...player,
         usedMagicTypesThisTurn: new Set<MagicSubtype>(),
-        reactMagicBudget: { ownTurnRemaining: 1, opponentTurnRemaining: 1 }
+        reactMagicBudget: { ownTurnRemaining: 1, opponentTurnRemaining: 1 },
+        summonedAvatarNamesThisTurn: [],
+        superAirOnlySummonUntilTurn: undefined,
+        extraNormalMagicUsesThisTurn: undefined
       }]))
     };
     const player = state.players[currentTurnPlayerId];

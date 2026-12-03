@@ -251,3 +251,62 @@ describe('formatDeckToText — symmetric exporter', () => {
     expect(text).toContain('1x SD01-001');
   });
 });
+
+describe('CC03 catalog additions & bottcg deck U4j8amDfy5 import', () => {
+  const U4J8AMDFY5_TEXT = `[DECK BUILDER #185] ตำรวจลาดตระเวนสนามบิน (ตำรวจ V.2)
+
+Main Deck
+
+1x CC01-042-SCR
+3x BT07-008-C
+4x CC03-019-SR
+2x CC03-020-SR
+3x PRMO-049-C
+4x BT05-038-C
+4x BT07-034-SCR
+2x BT07-035-R
+2x BT10-045-R
+3x CC02-040-SCR
+4x BT05-054-SCR
+2x CC03-051-PR
+2x B2SA-008-SCR
+1x CC01-048-SR
+4x CC03-044-SR
+2x CC03-058-SR
+2x BT01-041-UR
+1x BT02-054-SR
+1x CC01-052-UR
+1x BT01-042-SCR
+2x PRMO-050-R
+
+Life Cards
+
+1x SD02-021-C
+1x SD02-022-C
+1x KD02-023-C
+1x KD02-024-C
+1x BT07-074-C`;
+
+  it('resolves CC03-019-SR, CC03-020-SR, CC03-044-SR, CC03-051-PR, and CC03-058-SR with accurate metadata', () => {
+    const c19 = resolveCardCode('CC03-019-SR', catalog);
+    const c20 = resolveCardCode('CC03-020-SR', catalog);
+    const c44 = resolveCardCode('CC03-044-SR', catalog);
+    const c51 = resolveCardCode('CC03-051-PR', catalog);
+    const c58 = resolveCardCode('CC03-058-SR', catalog);
+
+    expect(c19).toMatchObject({ printId: 'CC03-019', rarity: 'SR', name: 'คุณแมมมอธ นักบิน Super Air', gem: 2, gemColor: 'เขียว', imageUrl: 'https://cdn.bottcg.com/cards/234b2o/CC03-019.png' });
+    expect(c20).toMatchObject({ printId: 'CC03-020', rarity: 'SR', name: 'คุณโทนี่ เด็กช่าง Super Air', gem: 2, gemColor: 'เขียว', imageUrl: 'https://cdn.bottcg.com/cards/234b2o/CC03-020.png' });
+    expect(c44).toMatchObject({ printId: 'CC03-044', rarity: 'SR', name: 'กรุงเทพ - ดวงจันทร์', type: 'Magic', subtype: 'React', cost: 0, gem: 2, gemColor: 'เขียว', imageUrl: 'https://cdn.bottcg.com/cards/234b2o/CC03-044.png' });
+    expect(c51).toMatchObject({ printId: 'CC03-051', rarity: 'PR', name: 'เลือกมันสำหรับพวก จน !!!', type: 'Magic', subtype: 'Normal', cost: 0, gem: 1, gemColor: 'ไร้สี', imageUrl: 'https://cdn.bottcg.com/cards/234b2o/CC03-051-PR.png' });
+    expect(c58).toMatchObject({ printId: 'CC03-058', rarity: 'SR', name: 'อย่าให้มีครั้งที่ 2', type: 'Magic', subtype: 'React', cost: 0, gem: 1, gemColor: 'ไร้สี', imageUrl: 'https://cdn.bottcg.com/cards/234b2o/CC03-058.png' });
+  });
+
+  it('imports the full U4j8amDfy5 deck with 0 unknown codes and passes Rulebook v3.2 validation', () => {
+    const parsed = parseDeckText(U4J8AMDFY5_TEXT, catalog, 'fallback');
+    expect(parsed.unknownCodes).toEqual([]);
+    expect(parsed.counts).toEqual({ main: 50, life: 5 });
+    expect(parsed.validation.isValid).toBe(true);
+    expect(parsed.validation.errors).toEqual([]);
+  });
+});
+

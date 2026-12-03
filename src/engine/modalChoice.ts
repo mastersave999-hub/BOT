@@ -1,5 +1,5 @@
 import type { GameEvent } from './gameEvents';
-import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones } from './gameRules';
+import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, validateAvatarSummonRules } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { cardMatchesName } from './layers';
 import {
@@ -264,6 +264,63 @@ export function resolveModalChoice(
           };
           next = { ...next, pendingHellChoice: hellChoice };
         }
+        return next;
+      }
+
+      if (pending.kind === 'CC03_019_LAST_WORDS') {
+        if (chosenOption.index === 1) {
+          const player = next.players[pending.playerId];
+          if (!player) return null;
+          const darkPlane = player.darkDimension.find(card => cardMatchesName(card, 'เครื่องบิน Super Air'));
+          if (!darkPlane) return null;
+          const moved = moveCardBetweenZones(next, {
+            instanceId: darkPlane.instanceId,
+            actorId: pending.actorId,
+            destination: 'deck',
+            destinationPlayerId: getOriginalOwnerId(darkPlane),
+            deckPosition: 'bottom',
+            effectMove: true,
+            cause: 'EFFECT'
+          });
+          if (!moved.ok) return null;
+          next = moved.state;
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_019_mammoth_last_words',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-019-last-words:${chosenOption.index}`
+        });
+        return next;
+      }
+
+      if (pending.kind === 'CC03_044_HAND_SUMMON') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (chosenCardId) {
+          const player = next.players[pending.playerId];
+          if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+          const handCard = player.hand.find(card => card.instanceId === chosenCardId);
+          if (!handCard || handCard.card.type !== 'Avatar' || !cardMatchesName(handCard, 'Super Air')) return null;
+          if (validateAvatarSummonRules(next, pending.playerId, handCard, { fromZone: 'hand' }) !== null) return null;
+          const summoned = moveCardBetweenZones(next, {
+            instanceId: handCard.instanceId,
+            actorId: pending.actorId,
+            destination: 'avatarZone',
+            destinationPlayerId: pending.playerId,
+            effectMove: true
+          });
+          if (!summoned.ok) return null;
+          next = summoned.state;
+        }
+        if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+          next = cleanupResolvingMagicToHell(next, pending.actorId, pending.sourceCardInstanceId);
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_044_bkk_moon',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-044-modal:${chosenOption.index}`
+        });
         return next;
       }
 

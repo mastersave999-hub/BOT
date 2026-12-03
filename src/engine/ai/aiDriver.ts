@@ -7,6 +7,7 @@ import {
   getEffectiveCost,
   getColorlessGemInstanceIds,
   moveCardBetweenZones,
+  recordMagicTypeUsage,
   validateMagicPlay
 } from '../gameRules';
 import { resolveDestructionReplacement } from '../replacement';
@@ -1413,7 +1414,8 @@ export function applyHandAction(
           ...ai,
           hand: remainingHand,
           hell: [...ai.hell, ...discardedCards],
-          avatarZone: [...ai.avatarZone, summoned]
+          avatarZone: [...ai.avatarZone, summoned],
+          summonedAvatarNamesThisTurn: [...(ai.summonedAvatarNamesThisTurn ?? []), handCard.card.name]
         }
       }
     };
@@ -1478,11 +1480,12 @@ export function applyHandAction(
     const restriction = validateMagicPlay(state, aiPlayerId, subtype, false, handCard);
     if (restriction) return null;
     const parsed = parseCardAbility(handCard.card);
+    const magicUsage = recordMagicTypeUsage(ai, subtype, handCard);
     const updatedAi = {
       ...ai,
       hand: remainingHand,
       hell: [...ai.hell, ...discardedCards],
-      usedMagicTypesThisTurn: new Set<MagicSubtype>([...ai.usedMagicTypesThisTurn, subtype])
+      ...magicUsage
     };
     let nextState: GameState = { ...state, players: { ...state.players, [aiPlayerId]: updatedAi } };
 

@@ -99,12 +99,12 @@ function makeMainPhaseState(hand: CardInstance[]): GameState {
   } as GameState;
 }
 
-describe('Systemic Magic GEM normalization audit (all 558 Magic records)', () => {
+describe('Systemic Magic GEM normalization audit (all 585 Magic records)', () => {
   it('normalizes every Magic subtype (Normal, React, Modification, Land) accurately from raw BotTCG records', () => {
     const rawMagics = rawCatalog.filter(card => card.type === 'Magic');
     const cleanMagics = cleanCatalog.filter(card => card.type === 'Magic');
-    expect(cleanMagics).toHaveLength(558);
-    expect(rawMagics).toHaveLength(558);
+    expect(cleanMagics).toHaveLength(585);
+    expect(rawMagics).toHaveLength(585);
 
     const subtypesSeen = new Set<string>();
     for (let i = 0; i < rawMagics.length; i += 1) {

@@ -114,7 +114,20 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
       ? { ...state.pendingHellChoice, candidateInstanceIds: [], minSelect: 0, maxSelect: 0 }
       : state.pendingHellChoice,
     pendingModalChoice: state.pendingModalChoice && state.pendingModalChoice.authorizedViewerId !== viewerId
-      ? { ...state.pendingModalChoice, hellTargetId: undefined, deckTargetId: undefined }
+      ? {
+          ...state.pendingModalChoice,
+          hellTargetId: undefined,
+          deckTargetId: undefined,
+          optionCardIds: undefined,
+          ...(state.pendingModalChoice.kind === 'CC03_044_HAND_SUMMON'
+            ? {
+                options: state.pendingModalChoice.options.map(opt => ({
+                  ...opt,
+                  label: opt.index === state.pendingModalChoice!.options.length ? 'ไม่อัญเชิญ' : 'ตัวเลือกจากบนมือ (ซ่อน)'
+                }))
+              }
+            : {})
+        }
       : state.pendingModalChoice,
     pendingTopDeckGuess: state.pendingTopDeckGuess && state.pendingTopDeckGuess.casterPlayerId !== viewerId
       ? { ...state.pendingTopDeckGuess, onMatchEffects: [], onMissEffects: [] }

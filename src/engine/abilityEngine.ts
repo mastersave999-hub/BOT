@@ -433,6 +433,11 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'kd01_015_choice': return `${source.name}: นำ Avatar Cost ไม่เกิน 5 จากนรก/Deck ขึ้นมือ`;
     case 'kd04_020_battle_mod_recover': return `${source.name}: นำ Modification Magic จากนรกขึ้นมือ และลด POWER คู่ต่อสู้ -1`;
     case 'bt09_061_watch_battle_win': return `${source.name}: เตรียมหงาย LIFE Card ฝ่ายตรงข้ามเมื่อชนะการต่อสู้`;
+    case 'super_air_plane_summon': return `${source.name}: เปลี่ยนเป็น Avatar {Symbol หุ่นยนต์} Cost 5 GEM 0 POWER 5 ลง Avatar Zone (เทิร์นนี้เรียกได้เฉพาะ Avatar "Super Air")`;
+    case 'cc03_019_mammoth_juti': return `${source.name}: เนรเทศ "เครื่องบิน Super Air" จากนรก เพื่อนำ "เครื่องบิน Super Air" จาก Deck ขึ้นมือแล้วสับ Deck`;
+    case 'cc03_019_mammoth_last_words': return `${source.name}: คำสั่งเสีย นำ "เครื่องบิน Super Air" จากมิติมืดกลับเข้าใต้ Deck`;
+    case 'cc03_020_tony_juti': return `${source.name}: นำ Magic Card "เครื่องบิน Super Air" จากมิติมืดขึ้นมือ`;
+    case 'cc03_044_bkk_moon': return `${source.name}: ทำลาย "เครื่องบิน Super Air" ฝ่ายเรา ส่ง Avatar ฝ่ายตรงข้ามไว้บนสุดของ Deck และอัญเชิญ Avatar "Super Air" จากมือ`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -772,6 +777,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
       effect.kind === 'gal_capture_opponent_avatar' ||
       effect.kind === 'bt09_061_watch_battle_win' ||
       effect.kind === 'summon_servant_from_magic_zone' ||
+      effect.kind === 'cc03_044_bkk_moon' ||
       (effect.kind === 'blank_avatar_abilities' && effect.target === 'selected_avatar') ||
       (effect.kind !== 'schedule_avatar_destruction' && 'target' in effect && effect.target === 'selected_avatar')).length;
   return bindableTargets <= 1 && parsed.clauses.every(clause => {
@@ -814,7 +820,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'bt11_060_hijack_react' ||
         effect.kind === 'bt11_069_malware_zone' ||
         effect.kind === 'bt09_030_lapine_hell_activate' ||
-        effect.kind === 'bt09_031_lucene_copy_magic'))) ||
+        effect.kind === 'bt09_031_lucene_copy_magic' ||
+        effect.kind === 'cc03_019_mammoth_juti'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
       !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&

@@ -118,6 +118,8 @@ export interface PreventionShield {
 export interface CardInstance {
   instanceId: string;
   card: Card;
+  /** Original card definition preserved while a Magic card temporarily transforms into an Avatar (e.g. เครื่องบิน Super Air). */
+  originalCardBeforeTransform?: Card;
   ownerId: string;
   /** Immutable card holder; defaults to ownerId for older saved states. */
   originalOwnerId?: string;
@@ -376,10 +378,18 @@ export interface PlayerState {
   costReductionRules?: Array<{ nameMatch: string; amount: number; minCost: number }>;
   /** Card names recovered by "โรงบาล" locked from summoning, abilities, and attacking this turn. */
   hospitalRestrictedCardNamesThisTurn?: Record<string, number>;
+  /** Effective names of Avatars summoned by this player during the current turn (used by เครื่องบิน Super Air). */
+  summonedAvatarNamesThisTurn?: string[];
+  /** Turn number through which this player may only summon Avatar "Super Air" (เครื่องบิน Super Air). */
+  superAirOnlySummonUntilTurn?: number;
+  /** Count of extra Normal Magic uses consumed per card name this turn (e.g. CC03-020 คุณโทนี่ เด็กช่าง Super Air). */
+  extraNormalMagicUsesThisTurn?: Record<string, number>;
   /** P1.1 derived rule overrides (e.g. ฤาษี ภฤคุ allowing Symbol Normal/Mod/Land Magic on opponent's turn). */
   magicRuleOverrides?: {
     allowOpponentTurnMagicSymbols?: string[];
     unlimitedNormalMagic?: boolean;
+    /** Bonus per-turn Normal Magic uses granted for specific card names (e.g. "เครื่องบิน Super Air": +1 per Tony). */
+    extraNormalMagicCardQuota?: Record<string, number>;
   };
   /** P1.1 derived global locks (e.g. Overdose blocking opponent Avatar mill & scout). */
   activeActionLocks?: {
@@ -565,7 +575,7 @@ export interface ModalChoiceOption {
 }
 
 export interface PendingModalChoice {
-  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED';
+  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -578,6 +588,8 @@ export interface PendingModalChoice {
   cleanupMagicToHell?: boolean;
   hellTargetId?: string;
   deckTargetId?: string;
+  /** Optional map of option index -> card instanceId (e.g. CC03-044 hand summon selection; redacted for non-authorized viewers). */
+  optionCardIds?: Record<number, string>;
 }
 
 export type PendingChoiceContinuation =

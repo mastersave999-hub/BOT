@@ -281,12 +281,13 @@ export function describeBlockedHandReason(
     const block = validateMagicPlay(state, playerId, subtype, false, handCard);
     if (!block) return 'ร่ายเวทย์ (Cast) พร้อมใช้';
     if (state.reactionWindow) return 'กำลังแก้ผลการ์ดอื่นอยู่';
-    if (!canUseMagicTypeThisTurn(player, subtype)) return `${subtype} Magic ใช้ไปแล้วเทิร์นนี้`;
+    if (!canUseMagicTypeThisTurn(player, subtype, handCard)) return `${subtype} Magic ใช้ไปแล้วเทิร์นนี้`;
     // Already in Main Phase here, so "waiting for Main Phase" would be nonsense —
     // a React Magic blocked in Main Phase simply has no response window to live in.
     if (subtype === 'React' && !state.reactionWindow) {
       return 'React Magic ใช้ได้เฉพาะตอนตอบโต้การ์ดฝ่ายตรงข้ามเท่านั้น (ไม่สามารถร่ายใน Main Phase ได้)';
     }
+    if (/เครื่องบิน Super Air|Avatar Zone เต็ม/.test(block)) return block;
     return 'เอนจินยังไม่อนุญาตการกระทำสำหรับการ์ดนี้';
   }
 

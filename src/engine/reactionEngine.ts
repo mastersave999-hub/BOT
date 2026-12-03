@@ -39,7 +39,8 @@ const REPEAT_REACT_EXEMPT_PRINT_IDS = new Set([
   'KD02-017',
   'PRMO-100',
   'SL02-007',
-  'RM01-045'
+  'RM01-045',
+  'CC03-058'
 ]);
 
 function isRepeatReactExemptCard(card: Card): boolean {
@@ -76,6 +77,9 @@ function getReactionTargetRequirement(card: Card): {
     }
     if (effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.target === 'selected_avatar')) {
       return { requiresAvatarTarget: true, targetScope: 'OPPONENT_AVATAR', defaultSourceTarget: true };
+    }
+    if (effects.some(effect => effect.kind === 'cc03_044_bkk_moon')) {
+      return { requiresAvatarTarget: true, targetScope: 'OPPONENT_AVATAR' };
     }
     if (effects.some(effect => effect.kind === 'kd04_020_battle_mod_recover' ||
       effect.kind === 'prevent_avatar_destruction' ||
@@ -226,6 +230,16 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
   const requiredSacrifice = effect.match(/ส่ง Avatar\s*["“]([^"”]+)["”].*?จาก Avatar Zone ฝ่ายเรา ลงนรก/);
   if (requiredSacrifice && !player.avatarZone.some(avatar => avatar.card.name.includes(requiredSacrifice[1]))) {
     return false;
+  }
+
+  const requiredDestroyOwn = effect.match(/ทำลาย\s*["“]([^"”]+)["”]\s*บน\s*Avatar Zone\s*(?:ฝ่าย)?เรา\s*1\s*ใบ/);
+  if (requiredDestroyOwn) {
+    const hasOwn = player.avatarZone.some(avatar => (avatar.nameOverride ?? avatar.card.name).includes(requiredDestroyOwn[1]));
+    if (!hasOwn) return false;
+    if (/เลือก\s*Avatar\s*บน\s*Avatar Zone\s*ฝ่ายตรงข้าม/.test(effect)) {
+      const hasOpp = state.playerOrder.some(pid => pid !== playerId && (state.players[pid]?.avatarZone.length ?? 0) > 0);
+      if (!hasOpp) return false;
+    }
   }
 
   if (effect.includes('ที่มีชื่อแตกต่างกับ Avatar ที่ส่งไป')) {
@@ -812,6 +826,28 @@ export function isPlacedOnMagicZoneAfterResolve(card: Card): boolean {
 export function sendResolvedMagicToHell(state: GameState, playerId: string, instance: CardInstance): GameState {
   const player = state.players[playerId];
   if (!player) return state;
+  // Never duplicate a card that already moved to another zone during resolution
+  // (e.g. "เครื่องบิน Super Air" transforming and moving into Avatar Zone).
+  const inAnotherZone = state.playerOrder.some(pid => {
+    const p = state.players[pid];
+    if (!p) return false;
+    return [p.avatarZone, p.constructZone, p.hand, p.deck, p.lifeDeck, p.hell, p.darkDimension].some(zone =>
+      zone.some(card => card.instanceId === instance.instanceId)
+    );
+  }) || state.landMagicZone?.instanceId === instance.instanceId;
+  if (inAnotherZone) {
+    if (!player.magicZone.some(card => card.instanceId === instance.instanceId)) return state;
+    return {
+      ...state,
+      players: {
+        ...state.players,
+        [playerId]: {
+          ...player,
+          magicZone: player.magicZone.filter(card => card.instanceId !== instance.instanceId)
+        }
+      }
+    };
+  }
   return {
     ...state,
     players: {
@@ -819,9 +855,7 @@ export function sendResolvedMagicToHell(state: GameState, playerId: string, inst
       [playerId]: {
         ...player,
         magicZone: player.magicZone.filter(card => card.instanceId !== instance.instanceId),
-        hell: player.hell.some(card => card.instanceId === instance.instanceId)
-          ? player.hell
-          : [...player.hell, instance]
+        hell: [...player.hell, instance]
       }
     }
   };
