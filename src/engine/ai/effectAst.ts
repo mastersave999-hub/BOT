@@ -480,9 +480,1010 @@ export function normalizeCardText(text: string): string {
   return text.normalize('NFC').replace(/<br\s*\/?\s*>/gi, '\n').replace(/\s+/g, ' ').trim();
 }
 
+// ---------------------------------------------------------------------------
+// Phase 11.1 — Deterministic 3-Layer Semantic Completeness Gate
+// ---------------------------------------------------------------------------
+
 /**
- * Deterministic post-Zod validation. Every failure is fail-closed: a partial or
- * ungrounded compile must never be presented as a fully supported candidate.
+ * Strips parenthetical reminder text `(...)` (e.g. Thai keyword explanations
+ * such as `(เมื่อ Avatar ตัวนี้ถูกอัญเชิญลงสนามแบบจ่าย Cost)`) without
+ * altering surrounding functional text.
+ */
+export function stripReminderText(text: string): string {
+  let cleaned = text.normalize('NFC').replace(/<br\s*\/?\s*>/gi, '\n');
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/\([^()]*\)/g, ' ');
+  }
+  return cleaned
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(line => line.length > 0)
+    .join('\n');
+}
+
+function normalizeInlineText(text: string): string {
+  return stripReminderText(text).replace(/\s+/g, ' ').trim();
+}
+
+const STANDALONE_KEYWORD_LINE_RE = /^(?:ลูกฮึด|โล่มนุษย์|ทะลวง|ปักหลัก|โจมตีเร็ว|ต้านทาน|ซ่อนเร้น|บิน|ดูดเลือด|ป้องกัน|ดับเบิ้ลแอทแทค|Double\s*Attack)$/i;
+
+/**
+ * Layer 1 segmentation: extracts meaningful functional clauses from card text
+ * after removing parenthetical reminder text `(...)`.
+ */
+function extractFunctionalClauses(rawCardText: string): string[] {
+  const stripped = stripReminderText(rawCardText);
+  if (!stripped) return [];
+  const rawLines = stripped
+    .split(/\n+/)
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && !STANDALONE_KEYWORD_LINE_RE.test(line));
+
+  const clauses: string[] = [];
+  for (const line of rawLines) {
+    // Also split concatenated ability headers placed on a single line.
+    const parts = line
+      .split(/\s+(?=(?:จุติ|คำสั่งเสีย|ต่อเนื่อง|เทิร์นละครั้ง|อัตโนมัติ|สั่งใช้)\s*:)/)
+      .map(part => part.trim())
+      .filter(part => part.length > 0);
+    clauses.push(...parts);
+  }
+  return clauses;
+}
+
+/**
+ * Removes covered `sourceText` spans from a functional clause and checks
+ * whether any meaningful functional text was silently dropped.
+ */
+function hasMeaningfulUncoveredText(functionalClause: string, coveredSpans: string[]): boolean {
+  let remainder = functionalClause;
+  // Sort longest spans first so nested modal option spans don't fragment a parent span.
+  const sortedSpans = [...coveredSpans].sort((a, b) => b.length - a.length);
+  for (const span of sortedSpans) {
+    if (!span) continue;
+    if (span.includes(remainder)) return false;
+    const idx = remainder.indexOf(span);
+    if (idx !== -1) {
+      remainder = `${remainder.slice(0, idx)} ${remainder.slice(idx + span.length)}`.replace(/\s+/g, ' ').trim();
+    }
+  }
+  // Strip pure structural connectors, numbering, and punctuation.
+  const stripped = remainder
+    .replace(/เลือกปฏิบัติ\s*:?/g, ' ')
+    .replace(/(?:^|\s)\d+\)\s*/g, ' ')
+    .replace(/^(?:และ|หรือ|แล้ว|จากนั้น|หลังจากนั้น|:|,|\.|;|\s)+/g, '')
+    .replace(/(?:และ|หรือ|แล้ว|จากนั้น|หลังจากนั้น|:|,|\.|;|\s)+$/g, '')
+    .replace(/[:.,;()\-–—\s]+/g, '')
+    .trim();
+  return stripped.length > 0;
+}
+
+type AstClauseLike = AiEffectClause | ModalOptionClause;
+type AnyAstEffect = AiEffectClause['effects'][number] | ModalOptionClause['effects'][number];
+
+function flattenClauseEffects(clause: AstClauseLike): AnyAstEffect[] {
+  const out: AnyAstEffect[] = [];
+  const visit = (effect: AnyAstEffect) => {
+    out.push(effect);
+    if (effect.kind === 'if_condition') {
+      effect.thenEffects.forEach(visit);
+      effect.elseEffects?.forEach(visit);
+    } else if (effect.kind === 'roll_dice') {
+      effect.onMatchEffects?.forEach(visit);
+      effect.onMissEffects?.forEach(visit);
+    } else if (effect.kind === 'guess_top_deck') {
+      effect.onMatchEffects.forEach(visit);
+      effect.onMissEffects.forEach(visit);
+    } else if (effect.kind === 'modal_choice') {
+      for (const branch of effect.options) {
+        for (const optClause of branch) {
+          optClause.effects.forEach(visit);
+        }
+      }
+    }
+  };
+  clause.effects.forEach(visit);
+  return out;
+}
+
+function collectAllConditions(clause: AstClauseLike): AiEffectClause['conditions'] {
+  const out: AiEffectClause['conditions'] = [...clause.conditions];
+  for (const effect of clause.effects) {
+    if (effect.kind === 'if_condition') {
+      out.push(...effect.conditions);
+    } else if (effect.kind === 'modal_choice') {
+      if (effect.executeAllIf) out.push(effect.executeAllIf);
+      for (const branch of effect.options) {
+        for (const optClause of branch) {
+          out.push(...collectAllConditions(optClause));
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Splits a normalized clause at the first colon outside quotation marks. */
+function splitClauseAtColon(text: string): { beforeColon: string; afterColon: string; hasColon: boolean } {
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    if (!inQuotes && (ch === ':' || ch === '：')) {
+      return {
+        beforeColon: text.slice(0, i).trim(),
+        afterColon: text.slice(i + 1).trim(),
+        hasColon: true
+      };
+    }
+  }
+  return { beforeColon: '', afterColon: text.trim(), hasColon: false };
+}
+
+type SemanticActionCategory =
+  | 'draw'
+  | 'destroy_avatar'
+  | 'destroy_construct'
+  | 'destroy_magic_or_land'
+  | 'destroy_generic'
+  | 'banish'
+  | 'bounce'
+  | 'search_deck'
+  | 'recover_hell'
+  | 'summon'
+  | 'return_deck'
+  | 'modify_power'
+  | 'discard'
+  | 'mill'
+  | 'scout'
+  | 'flip_life'
+  | 'rest_wake'
+  | 'change_control'
+  | 'change_symbol'
+  | 'change_name'
+  | 'blank_abilities'
+  | 'cancel_magic'
+  | 'create_token'
+  | 'roll_dice'
+  | 'modal_choice'
+  | 'alternative_win'
+  | 'sacrifice'
+  | 'destruction_shield'
+  | 'control_immunity';
+
+interface DetectedAction {
+  category: SemanticActionCategory;
+  pos: number;
+}
+
+/**
+ * Strips negated/protected/trigger-event phrases so passive or negated verbs
+ * (e.g. "ไม่ถูกทำลายจากการต่อสู้", "เมื่อ Avatar ใบอื่นถูกทำลาย") are never
+ * mistaken for required positive actions.
+ */
+function sanitizeBodyForPositiveActions(body: string): string {
+  return body
+    // Strip leading timing headers when no colon is present
+    .replace(/^(?:เทิร์นละครั้ง\s*)?(?:สั่งใช้|อัตโนมัติ|ต่อเนื่อง|จุติ|คำสั่งเสีย)\s+/g, match => ' '.repeat(match.length))
+    // Strip trigger subclauses ("เมื่อ ... ถูกทำลาย / โจมตี / ต่อสู้ / ...")
+    .replace(
+      /เมื่อ[^:,]{0,80}?(?:ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ถูกเนรเทศ|ถูกส่งลงนรก|ถูกธรณีสูบ|ถูกอัญเชิญ|ออกจากสนาม|ประกาศโจมตี|โจมตี|จบการต่อสู้|ต่อสู้|เป็นเป้าหมายการโจมตี)/g,
+      match => ' '.repeat(match.length)
+    )
+    // Strip destruction prevention / immunity ("จะไม่ถูกทำลาย...", "ไม่ถูกทำลาย...", "ป้องกันการถูกทำลาย")
+    .replace(/(?:จะ)?ไม่(?:สามารถ)?ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ|ได้)?/g, match => ' '.repeat(match.length))
+    .replace(/ป้องกันการถูกทำลาย/g, match => ' '.repeat(match.length))
+    // Strip control-change immunity ("ไม่สามารถเปลี่ยนการควบคุม", "จะไม่ถูกเปลี่ยนการควบคุม")
+    .replace(/(?:จะ)?ไม่(?:สามารถ)?(?:ถูก)?เปลี่ยนการควบคุม(?:ได้)?/g, match => ' '.repeat(match.length))
+    // Strip other negated prohibitions ("ไม่สามารถอัญเชิญ / เนรเทศ / โจมตี / จั่ว / ทิ้ง / ออกจากสนาม")
+    .replace(/(?:จะ)?ไม่สามารถ(?:ถูก)?(?:เนรเทศ|อัญเชิญ|โจมตี|จั่ว|ทิ้ง|ทำลาย|เลือกเป้าหมาย|สั่งใช้|ออกจากสนาม)[^,\n]{0,25}?/g, match => ' '.repeat(match.length))
+    .replace(/จะไม่ออกจากสนาม/g, match => ' '.repeat(match.length))
+    // Strip pure shuffle reminder after search/scout
+    .replace(/การ์ดที่เหลือนำกลับเข้า\s*Deck(?:\s*แล้วสับ)?/g, match => ' '.repeat(match.length))
+    .replace(/(?:ถ้า|หาก)\s*อัญเชิญ\s*จาก\s*Deck\s*ให้สับ\s*Deck/g, match => ' '.repeat(match.length))
+    // Strip conditional premise before "ให้" so premise nouns/verbs aren't treated as required actions
+    .replace(/(?:^|[\s,])(?:ถ้า|หาก)[^:,]{1,70}?ให้(?=\s)/g, match => ' '.repeat(match.length));
+}
+
+function detectRequiredActions(effectBody: string): DetectedAction[] {
+  const detected: DetectedAction[] = [];
+  const pushUnique = (category: SemanticActionCategory, pos: number) => {
+    const existing = detected.find(item => item.category === category);
+    if (!existing) {
+      detected.push({ category, pos });
+    } else if (pos < existing.pos) {
+      existing.pos = pos;
+    }
+  };
+
+  // Detect positive immunity/shield actions BEFORE stripping negation phrases
+  const shieldRe = /(?:จะ)?ไม่(?:สามารถ)?ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ป้องกันการถูกทำลาย/g;
+  const bodyWithoutTriggers = effectBody.replace(
+    /เมื่อ[^:,]{0,80}?(?:จะ)?ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?/g,
+    match => ' '.repeat(match.length)
+  );
+  let m: RegExpExecArray | null;
+  if ((m = shieldRe.exec(bodyWithoutTriggers)) !== null) {
+    pushUnique('destruction_shield', m.index);
+  }
+  const controlImmunityRe = /(?:จะ)?ไม่(?:สามารถ)?(?:ถูก)?เปลี่ยนการควบคุม/g;
+  if ((m = controlImmunityRe.exec(bodyWithoutTriggers)) !== null) {
+    pushUnique('control_immunity', m.index);
+  }
+
+  const clean = sanitizeBodyForPositiveActions(effectBody);
+
+  const scan = (re: RegExp, category: SemanticActionCategory) => {
+    re.lastIndex = 0;
+    const match = re.exec(clean);
+    if (match) pushUnique(category, match.index);
+  };
+
+  scan(/เลือกปฏิบัติ/g, 'modal_choice');
+  scan(/จั่ว(?:การ์ด)?/g, 'draw');
+
+  // Destruction: distinguish object type when explicit, never matching passive "ถูกทำลาย"
+  const destroyRe = /(?<!ถูก)ทำลาย(?:\s*(?:การ์ด\s*)?(Avatar|Construct|Land\s*Magic|Magic|Land))?/gi;
+  while ((m = destroyRe.exec(clean)) !== null) {
+    const kindWord = (m[1] ?? '').toLowerCase();
+    if (kindWord === 'avatar') pushUnique('destroy_avatar', m.index);
+    else if (kindWord === 'construct') pushUnique('destroy_construct', m.index);
+    else if (kindWord.includes('magic') || kindWord.includes('land')) pushUnique('destroy_magic_or_land', m.index);
+    else pushUnique('destroy_generic', m.index);
+  }
+
+  scan(/(?<!ถูก)เนรเทศ|(?:ส่ง|นำ)[^:,]{0,45}?(?:ไปยัง|เข้าสู่|เข้า|ไป)?\s*(?:มิติดำ|มิติมืด)/g, 'banish');
+  scan(/ค้น(?:หา)?(?:\s*ใน)?\s*Deck|(?:นำ|เลือก)[^:,]{0,55}?จาก(?:\s*ใน)?\s*Deck[^:,]{0,40}?(?:ขึ้น(?:บน)?มือ|เข้ามือ)/gi, 'search_deck');
+  scan(/(?:นำ|คืน|เก็บ)[^:,]{0,55}?(?:จาก(?:\s*ใน)?\s*นรก|ในนรก[^:,]{0,30}?)(?:ขึ้น(?:บน)?มือ|เข้ามือ|กลับ(?:เข้า)?\s*Deck)/gi, 'recover_hell');
+  scan(/(?<!ถูก)อัญเชิญ/g, 'summon');
+  scan(/(?:สร้าง|เรียก|วาง)\s*(?:Token|โทเคน)/gi, 'create_token');
+
+  // Bounce (return from field to hand — exclude Deck/Hell searches/recoveries)
+  const bounceRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับ(?:ขึ้น)?(?:บน)?มือ)/g;
+  while ((m = bounceRe.exec(clean)) !== null) {
+    const segment = m[1] ?? '';
+    if (!/(?:Deck|นรก)/i.test(segment)) {
+      pushUnique('bounce', m.index);
+    }
+  }
+
+  // Return to deck (excluding scout remainder already stripped)
+  const returnDeckRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับเข้า(?:ใต้|บน)?\s*Deck|เข้า(?:ใต้|บน)?\s*Deck)/gi;
+  while ((m = returnDeckRe.exec(clean)) !== null) {
+    if (!/นรก/.test(m[1] ?? '')) {
+      pushUnique('return_deck', m.index);
+    }
+  }
+
+  scan(/POWER\s*(?:[+-]\s*\d+|เพิ่มขึ้น|ลดลง|กลายเป็น|เป็น\s*\d+|สลับ)|สลับ\s*Cost\s*กับ\s*POWER/gi, 'modify_power');
+  scan(/ทิ้งการ์ด(?:บนมือ)?|บังคับ(?:ให้)?(?:อีกฝ่าย|ฝ่ายตรงข้าม)?ทิ้ง|ฝ่ายตรงข้ามทิ้ง/g, 'discard');
+  scan(/ธรณีสูบ|ส่งการ์ด(?:ใบบนสุด)?จาก\s*Deck\s*(?:ลงนรก|ตกนรก)/gi, 'mill');
+  scan(/สอดแนม|ดูการ์ด(?:ใบบนสุด)?(?:จาก)?\s*Deck/gi, 'scout');
+  scan(/(?:หงาย|คว่ำ)\s*(?:การ์ด\s*)?LIFE/gi, 'flip_life');
+  scan(/เปลี่ยนสภาพ[^:,]{0,35}?(?:นอน|ตื่น)|ทำให้[^:,]{0,35}?(?:นอน|ตื่น)|ไม่สามารถตื่นได้/g, 'rest_wake');
+  scan(/(?:เปลี่ยนการควบคุม|ควบคุม(?:การ์ด|Avatar))/gi, 'change_control');
+  scan(/(?:เปลี่ยน|เพิ่ม|สูญเสีย|ลบ)\s*Symbol/gi, 'change_symbol');
+  scan(/(?:เปลี่ยนชื่อ|ถือว่ามีชื่อ)/g, 'change_name');
+  scan(/(?:ยกเลิกความสามารถ|สูญเสียความสามารถ|ไร้ความสามารถ)/g, 'blank_abilities');
+  scan(/(?:ยกเลิก(?:ผลของ)?(?:การ์ด\s*)?Magic|ยกเลิกการร่าย)/gi, 'cancel_magic');
+  scan(/ทอย(?:ลูก)?เต๋า/g, 'roll_dice');
+  scan(/(?:ชนะเกมทันที|เป็นผู้ชนะทันที|ชนะการแข่งขันทันที)/g, 'alternative_win');
+  scan(/เซ่นไหว้/g, 'sacrifice');
+
+  return detected.sort((a, b) => a.pos - b.pos);
+}
+
+function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticActionCategory): boolean {
+  switch (category) {
+    case 'draw':
+      return effect.kind === 'draw_self' || effect.kind === 'draw_cards';
+    case 'destroy_avatar':
+      return effect.kind === 'destroy_avatar' || effect.kind === 'schedule_avatar_destruction' || effect.kind === 'sacrifice_avatar';
+    case 'destroy_construct':
+      return effect.kind === 'destroy_construct';
+    case 'destroy_magic_or_land':
+      return effect.kind === 'destroy_magic_or_land_card';
+    case 'destroy_generic':
+      return (
+        effect.kind === 'destroy_avatar' ||
+        effect.kind === 'destroy_construct' ||
+        effect.kind === 'destroy_magic_or_land_card' ||
+        effect.kind === 'schedule_avatar_destruction' ||
+        effect.kind === 'sacrifice_avatar'
+      );
+    case 'banish':
+      return (
+        effect.kind === 'banish_avatar' ||
+        effect.kind === 'banish_construct' ||
+        effect.kind === 'banish_from_hell' ||
+        effect.kind === 'send_to_dark_dimension' ||
+        (effect.kind === 'recover_from_hell' && effect.destination === 'banish')
+      );
+    case 'bounce':
+      return (
+        effect.kind === 'bounce_avatar' ||
+        effect.kind === 'bounce_construct' ||
+        effect.kind === 'bounce_from_magic_zone' ||
+        effect.kind === 'return_to_hand'
+      );
+    case 'search_deck':
+      return (
+        effect.kind === 'search_deck' ||
+        effect.kind === 'search_deck_to_hand' ||
+        effect.kind === 'search_deck_or_hell_to_hand' ||
+        effect.kind === 'scout_cards'
+      );
+    case 'recover_hell':
+      return (
+        effect.kind === 'recover_from_hell' ||
+        effect.kind === 'search_deck_or_hell_to_hand' ||
+        effect.kind === 'return_to_hand' ||
+        effect.kind === 'return_to_deck'
+      );
+    case 'summon':
+      return (
+        effect.kind === 'summon_from_hell' ||
+        effect.kind === 'summon_from_hand' ||
+        effect.kind === 'create_token' ||
+        effect.kind === 'schedule_delayed_self_summon'
+      );
+    case 'return_deck':
+      return (
+        effect.kind === 'return_to_deck' ||
+        effect.kind === 'scout_cards' ||
+        (effect.kind === 'recover_from_hell' && (effect.destination === 'deck_top' || effect.destination === 'deck_bottom'))
+      );
+    case 'modify_power':
+      return (
+        effect.kind === 'modify_power' ||
+        effect.kind === 'set_power' ||
+        effect.kind === 'swap_cost_power' ||
+        (effect.kind === 'roll_dice' && effect.mode === 'scale_power')
+      );
+    case 'discard':
+      return effect.kind === 'discard_cards';
+    case 'mill':
+      return effect.kind === 'mill_self' || effect.kind === 'mill_cards' || (effect.kind === 'scout_cards' && effect.destination === 'hell');
+    case 'scout':
+      return (
+        effect.kind === 'scout_cards' ||
+        effect.kind === 'guess_top_deck' ||
+        (effect.kind === 'roll_dice' && effect.mode === 'scale_scout')
+      );
+    case 'flip_life':
+      return effect.kind === 'flip_life';
+    case 'rest_wake':
+      return effect.kind === 'set_avatar_rest' || effect.kind === 'suppress_ready_after_attack';
+    case 'change_control':
+      return effect.kind === 'change_control';
+    case 'change_symbol':
+      return effect.kind === 'change_symbol';
+    case 'change_name':
+      return effect.kind === 'change_name';
+    case 'blank_abilities':
+      return effect.kind === 'blank_avatar_abilities';
+    case 'cancel_magic':
+      return effect.kind === 'cancel_pending_magic';
+    case 'create_token':
+      return effect.kind === 'create_token';
+    case 'roll_dice':
+      return effect.kind === 'roll_dice';
+    case 'modal_choice':
+      return effect.kind === 'modal_choice';
+    case 'alternative_win':
+      return effect.kind === 'declare_alternative_win';
+    case 'sacrifice':
+      return effect.kind === 'sacrifice_avatar' || effect.kind === 'destroy_avatar';
+    case 'destruction_shield':
+      return effect.kind === 'grant_destruction_shield' || effect.kind === 'grant_keyword';
+    case 'control_immunity':
+      return effect.kind === 'grant_control_change_immunity';
+  }
+}
+
+function clauseSatisfiesActionCategory(clause: AstClauseLike, allEffects: AnyAstEffect[], category: SemanticActionCategory): boolean {
+  if (allEffects.some(effect => effectMatchesActionCategory(effect, category))) return true;
+  if (category === 'modify_power') {
+    return clause.continuousEffects.some(
+      ce => ce.powerMod !== 0 || ce.perFaceUpLifePower !== undefined || ce.perSymbolCountPower !== undefined
+    );
+  }
+  if (category === 'change_symbol') {
+    return clause.continuousEffects.some(ce => Boolean(ce.symbolMod || ce.symbolAdd));
+  }
+  if (category === 'destruction_shield' || category === 'control_immunity') {
+    return clause.continuousEffects.length > 0;
+  }
+  return false;
+}
+
+type ExpectedCostKind = NonNullable<AiEffectClause['cost']>['kind'] | 'UNSUPPORTED_COST';
+
+function detectRequiredCost(beforeColon: string): ExpectedCostKind | null {
+  if (!beforeColon) return null;
+  // Strip timing/trigger headers and condition clauses from pre-colon text.
+  const cleaned = beforeColon
+    .replace(/^(?:เทิร์นละครั้ง\s*|สั่งใช้\s*|อัตโนมัติ\s*|ต่อเนื่อง\s*|จุติ\s*|คำสั่งเสีย\s*|เลือกปฏิบัติ\s*)+/g, '')
+    .replace(/ในช่วง\s*(?:Draw|Main|Battle|End)\s*Phase/gi, '')
+    .replace(
+      /เมื่อ[^,]{0,90}?(?:ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ถูกเนรเทศ|ถูกส่งลงนรก|ถูกธรณีสูบ|ถูกอัญเชิญ|ออกจากสนาม|ประกาศโจมตี|โจมตี|จบการต่อสู้|ต่อสู้|เป็นเป้าหมายการโจมตี|เข้าสู่สนาม)/g,
+      ''
+    )
+    .replace(/^(?:ถ้า|หาก|ตราบเท่าที่).*$/g, '')
+    .trim();
+
+  if (!cleaned) return null;
+
+  if (/ทำลาย\s*Avatar[^,]{0,30}?Magic\s*Zone/i.test(cleaned)) return 'destroy_avatar_in_magic_zone';
+  if (/ทิ้ง(?:การ์ด|Avatar|Construct|Magic|\s*บนมือ)/i.test(cleaned)) return 'discard_from_hand';
+  if (/เซ่นไหว้|ส่ง\s*Avatar[^,]{0,35}?(?:ลงนรก|ตกนรก)/i.test(cleaned)) return 'sacrifice_avatar';
+  if (/จ่าย\s*(?:GEM|เจม)/i.test(cleaned)) return 'pay_gem';
+  if (/ธรณีสูบ|ส่งการ์ด(?:ใบบนสุด)?จาก\s*Deck\s*(?:ลงนรก|ตกนรก)/i.test(cleaned)) return 'mill';
+  if (/เนรเทศ|ส่ง[^,]{0,40}?(?:มิติดำ|มิติมืด)/i.test(cleaned)) return 'banish';
+  if (/(?:หงาย|คว่ำ)\s*(?:การ์ด\s*)?LIFE/i.test(cleaned)) return 'flip_life';
+  // Unmodeled pre-colon costs (e.g. resting self or returning card to deck as a cost)
+  if (/เปลี่ยนการ์ดใบนี้จากสภาพตื่นเป็นสภาพนอน|ส่งการ์ดใบนี้[^,]{0,35}?กลับเข้า(?:ใต้|บน)?\s*Deck/i.test(cleaned)) {
+    return 'UNSUPPORTED_COST';
+  }
+  return null;
+}
+
+function detectConditionRequirement(clauseText: string): { required: boolean; expects: string[] } {
+  // Exclude pure shuffle instructions and trivial continuous on-field phrasing
+  // ("ตราบเท่าที่ Avatar ใบนี้อยู่บน Avatar Zone").
+  const cleaned = clauseText
+    .replace(/(?:ถ้า|หาก)\s*(?:อัญเชิญ|นำ|ค้น)\s*จาก\s*Deck\s*ให้สับ\s*Deck/gi, '')
+    .replace(/ตราบเท่าที่\s*(?:Avatar|Construct|การ์ด)\s*(?:ใบนี้|ตัวนี้)\s*อยู่บน\s*(?:Avatar Zone|Construct Zone|Magic Zone|สนาม)/gi, '')
+    .trim();
+
+  const condMatch = /(?:^|[\s,:])((?:ถ้า|หาก|ตราบเท่าที่)[^:]{2,120})/.exec(cleaned);
+  const criticalMatch = /เมื่อ(?:เรา|ฝ่ายเรา|อีกฝ่าย|ฝ่ายตรงข้าม)?อยู่ในสถานะ\s*Critical/i.exec(cleaned);
+  if (!condMatch && !criticalMatch) return { required: false, expects: [] };
+
+  const condText = condMatch ? condMatch[1] : (criticalMatch ? criticalMatch[0] : '');
+  const expects: string[] = [];
+  if (/Critical|คริติคอล/i.test(condText)) expects.push('critical');
+  if (/นรก/.test(condText)) expects.push('hell');
+  if (/LIFE/i.test(condText)) expects.push('life');
+  if (/\{symbol\s+[^}]+\}|Symbol\s+[^\s,:]+|เผ่า/i.test(condText)) expects.push('symbol');
+  if (/สีแดง|สีฟ้า|สีเขียว|สีม่วง|สีเหลือง|ไร้สี/.test(condText)) expects.push('color');
+  if (/"[^"]+"/.test(condText)) expects.push('name');
+  return { required: true, expects };
+}
+
+function conditionListMatchesHint(
+  conditions: AiEffectClause['conditions'],
+  continuousEffects: AiEffectClause['continuousEffects'],
+  hint: string
+): boolean {
+  switch (hint) {
+    case 'critical':
+      return conditions.some(c => c.kind === 'critical');
+    case 'hell':
+      return conditions.some(c => c.kind === 'hell_count' || (c.kind === 'zone_count' && c.zone === 'hell'));
+    case 'life':
+      return conditions.some(c => c.kind === 'face_up_life' || (c.kind === 'zone_count' && c.zone === 'lifeDeck'));
+    case 'symbol':
+      return conditions.some(c => c.kind === 'avatar_symbol');
+    case 'color':
+      return conditions.some(c => c.kind === 'avatar_color');
+    case 'name':
+      return (
+        conditions.some(
+          c => c.kind === 'avatar_name' || c.kind === 'construct_name' || (c.kind === 'hell_count' && Boolean(c.nameIncludes))
+        ) || continuousEffects.some(ce => Boolean(ce.requiresAllyNamed))
+      );
+    default:
+      return true;
+  }
+}
+
+function checkTimingSemantics(clause: AstClauseLike, clauseText: string, beforeColon: string): string[] {
+  const issues: string[] = [];
+  const header = beforeColon || clauseText.slice(0, 80);
+  const timing = clause.timing;
+
+  if (/^จุติ(?:\s|$|:)/.test(clauseText)) {
+    if (timing?.event !== 'AVATAR_SUMMONED' && timing?.event !== 'EXACT_COST') {
+      issues.push('TIMING_MISSING_JUTI');
+    }
+  }
+  if (/^คำสั่งเสีย(?:\s|$|:)/.test(clauseText)) {
+    if (
+      timing?.event !== 'AVATAR_DESTROYED' &&
+      timing?.event !== 'AVATAR_DESTROYED_IN_BATTLE' &&
+      timing?.event !== 'CONSTRUCT_DESTROYED'
+    ) {
+      issues.push('TIMING_MISSING_LAST_WORD');
+    }
+  }
+  if (/เมื่อ[^:]{0,60}?ถูกทำลาย/.test(header)) {
+    if (
+      timing?.event !== 'AVATAR_DESTROYED' &&
+      timing?.event !== 'AVATAR_DESTROYED_IN_BATTLE' &&
+      timing?.event !== 'CONSTRUCT_DESTROYED'
+    ) {
+      issues.push('TIMING_MISSING_DESTROY_TRIGGER');
+    }
+  }
+  if (/เมื่อ[^:]{0,60}?(?:ประกาศโจมตี|(?<!เป้าหมายการ)โจมตี)/.test(header) && !/เป็นเป้าหมายการโจมตี/.test(header)) {
+    if (timing?.event !== 'ATTACK_DECLARED' && timing?.event !== 'BATTLE_STARTED') {
+      issues.push('TIMING_MISSING_ATTACK_TRIGGER');
+    }
+  }
+  if (/เมื่อ[^:]{0,60}?จบการต่อสู้/.test(header)) {
+    if (timing?.event !== 'BATTLE_ENDED') {
+      issues.push('TIMING_MISSING_BATTLE_END_TRIGGER');
+    }
+  } else if (/เมื่อ[^:]{0,60}?ต่อสู้/.test(header)) {
+    if (timing?.event !== 'BATTLE_STARTED' && timing?.event !== 'ATTACK_DECLARED') {
+      issues.push('TIMING_MISSING_BATTLE_TRIGGER');
+    }
+  }
+  if (/เมื่อ[^:]{0,60}?ถูกธรณีสูบ/.test(header)) {
+    if (timing?.event !== 'DECK_MILLED') {
+      issues.push('TIMING_MISSING_MILL_TRIGGER');
+    }
+  }
+  if (/เมื่อ[^:]{0,60}?ถูกอัญเชิญ/.test(header)) {
+    if (timing?.event !== 'AVATAR_SUMMONED' && timing?.event !== 'EXACT_COST' && timing?.event !== 'DUO_ENTERED') {
+      issues.push('TIMING_MISSING_SUMMON_TRIGGER');
+    }
+  }
+  if (/(?:^|\s)เทิร์นละครั้ง(?:\s|$|:)/.test(header)) {
+    if (timing?.frequency !== 'ONCE_PER_TURN') {
+      issues.push('TIMING_MISSING_ONCE_PER_TURN');
+    }
+  }
+  if (/(?:^|\s)สั่งใช้(?:\s|$|:)/.test(header)) {
+    if (timing?.mode !== 'ACTIVATED') {
+      issues.push('TIMING_MISSING_ACTIVATED');
+    }
+  }
+  if (/^ต่อเนื่อง(?:\s|$|:)/.test(clauseText)) {
+    if (timing?.mode !== 'CONTINUOUS') {
+      issues.push('TIMING_MISSING_CONTINUOUS');
+    }
+  }
+
+  // Phase restriction in header (exclude "จนถึง Draw Phase ถัดไป" which is a duration)
+  const phaseMatch = /ใน(?:ช่วง)?\s*(Draw|Main|Battle|End)\s*Phase/i.exec(header);
+  if (phaseMatch && !/จนถึง\s*Draw\s*Phase/i.test(header)) {
+    const expectedPhase = phaseMatch[1].toUpperCase() as 'DRAW' | 'MAIN' | 'BATTLE' | 'END';
+    if (timing?.phase !== expectedPhase) {
+      issues.push(`TIMING_PHASE_MISMATCH:${expectedPhase}`);
+    }
+  }
+
+  return issues;
+}
+
+function checkDurationSemantics(allEffects: AnyAstEffect[], effectBody: string): string[] {
+  const issues: string[] = [];
+
+  // Unmodeled multi-turn opponent duration: cannot be silently downgraded to END_OF_TURN
+  if (/จนจบเทิร์นถัดไปของฝ่ายตรงข้าม|จนจบเทิร์นของฝ่ายตรงข้าม/.test(effectBody)) {
+    issues.push('UNSUPPORTED_DURATION_OPPONENT_TURN');
+    return issues;
+  }
+
+  const durationEffects = allEffects.filter(
+    (e): e is Extract<AnyAstEffect, { duration: 'END_OF_BATTLE' | 'END_OF_TURN' | 'NEXT_DRAW_PHASE' | 'PERMANENT' }> =>
+      'duration' in e && typeof e.duration === 'string'
+  );
+  if (durationEffects.length === 0) return issues;
+
+  const hasNextDraw = /จนถึง\s*Draw\s*Phase\s*ถัดไป/i.test(effectBody);
+  const hasEndOfBattle = /จนจบการต่อสู้|จนจบการโจมตี/.test(effectBody);
+  const hasEndOfTurn = /จนจบเทิร์น/.test(effectBody);
+  const hasPermanent = /ถาวร/.test(effectBody);
+
+  const explicitCount = Number(hasNextDraw) + Number(hasEndOfBattle) + Number(hasEndOfTurn) + Number(hasPermanent);
+  if (explicitCount === 0) return issues;
+
+  if (hasNextDraw && !durationEffects.some(e => e.duration === 'NEXT_DRAW_PHASE')) {
+    issues.push('DURATION_MISMATCH:NEXT_DRAW_PHASE');
+  }
+  if (hasEndOfBattle && !durationEffects.some(e => e.duration === 'END_OF_BATTLE')) {
+    issues.push('DURATION_MISMATCH:END_OF_BATTLE');
+  }
+  if (hasEndOfTurn && !durationEffects.some(e => e.duration === 'END_OF_TURN')) {
+    issues.push('DURATION_MISMATCH:END_OF_TURN');
+  }
+  if (hasPermanent && !durationEffects.some(e => e.duration === 'PERMANENT')) {
+    issues.push('DURATION_MISMATCH:PERMANENT');
+  }
+  // When only one explicit duration exists in the clause, every duration-bearing effect must respect it.
+  if (explicitCount === 1) {
+    const requiredDuration = hasNextDraw
+      ? 'NEXT_DRAW_PHASE'
+      : hasEndOfBattle
+        ? 'END_OF_BATTLE'
+        : hasEndOfTurn
+          ? 'END_OF_TURN'
+          : 'PERMANENT';
+    if (durationEffects.some(e => e.duration !== requiredDuration)) {
+      issues.push(`DURATION_MISMATCH_ALL:${requiredDuration}`);
+    }
+  }
+
+  return issues;
+}
+
+function collectSelectors(clause: AstClauseLike, allEffects: AnyAstEffect[]): Array<NonNullable<AiEffectClause['selector']>> {
+  const selectors: Array<NonNullable<AiEffectClause['selector']>> = [];
+  if (clause.selector) selectors.push(clause.selector);
+  if (clause.cost && 'selector' in clause.cost && clause.cost.selector) {
+    selectors.push(clause.cost.selector);
+  }
+  for (const effect of allEffects) {
+    if (effect.kind === 'scout_cards' && effect.selectionSelector) {
+      selectors.push(effect.selectionSelector);
+    }
+  }
+  return selectors;
+}
+
+function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyAstEffect[], clauseText: string): string[] {
+  const issues: string[] = [];
+
+  // Layer 3 / Target exclusion: non-{only} and explicit "ยกเว้น" filters cannot be represented in AST v1.
+  if (/(?:ยกเว้น|ที่ไม่ใช่)\s*(?:การ์ด\s*)?\{only\}/i.test(clauseText)) {
+    issues.push('UNSUPPORTED_TARGET_EXCLUSION_ONLY_ONE');
+  } else if (/ยกเว้น\s*(?:การ์ด\s*)?(?:"[^"]+"|Avatar|Construct|Magic)/i.test(clauseText)) {
+    issues.push('UNSUPPORTED_TARGET_EXCLUSION');
+  }
+
+  // Strip condition prefix ("ถ้า/หาก ... : ") and duration suffix ("จนจบเทิร์น...ของฝ่ายตรงข้าม")
+  // so condition/duration nouns don't trigger false target-restriction checks.
+  const targetText = clauseText
+    .replace(/^(?:ถ้า|หาก|ตราบเท่าที่)[^:]{1,120}:/g, '')
+    .replace(/(?:ถ้า|หาก)[^:,]{1,80}?ให้(?=\s)/g, '')
+    .replace(/จนจบเทิร์น(?:ถัดไป)?ของฝ่ายตรงข้าม/g, '')
+    .replace(/เมื่อ[^:,]{0,80}?(?:ถูกทำลาย|โจมตี|ต่อสู้|ถูกอัญเชิญ|ถูกธรณีสูบ)/g, '');
+
+  const selectors = collectSelectors(clause, allEffects);
+  const continuousEffects = clause.continuousEffects;
+  const isSelfOnlyContinuous =
+    continuousEffects.length > 0 &&
+    allEffects.length === 0 &&
+    continuousEffects.every(ce => ce.targetSelf === true);
+
+  // 1. Owner / Controller restriction (opponent)
+  const targetsOpponent = /(?:Avatar|Construct|Magic|Land|การ์ด|บนสนาม|ในนรก)[^:,]{0,25}?(?:ของ)?(?:ฝ่ายตรงข้าม|อีกฝ่าย|ฝ่ายศัตรู)/i.test(targetText);
+  if (targetsOpponent) {
+    const hasOpponentRef =
+      selectors.some(s => s.controller === 'opponent') ||
+      allEffects.some(
+        e =>
+          ('target' in e && e.target === 'all_opponent_avatars') ||
+          ('player' in e && e.player === 'opponent')
+      ) ||
+      continuousEffects.some(ce => ce.targetController === 'OPPONENT');
+    if (!hasOpponentRef) {
+      issues.push('TARGET_MISSING_OPPONENT_OWNER');
+    }
+  }
+
+  // 2. Cost cap / floor restriction
+  const costAtMostMatch =
+    /(?:Cost|ค่าร่าย)\s*(?:ไม่เกิน\s*(\d+)|(\d+)\s*(?:หรือต่ำกว่า|หรือน้อยกว่า|ลงมา))|ไม่เกิน\s*(?:Cost|ค่าร่าย)\s*(\d+)/i.exec(targetText);
+  if (costAtMostMatch) {
+    const expected = Number(costAtMostMatch[1] ?? costAtMostMatch[2] ?? costAtMostMatch[3]);
+    const matched =
+      selectors.some(s => s.cost?.comparison === 'at_most' && s.cost.value === expected) ||
+      allEffects.some(e => 'costAtMost' in e && e.costAtMost === expected);
+    if (!matched) {
+      issues.push(`TARGET_MISSING_COST_AT_MOST:${expected}`);
+    }
+  }
+  const costAtLeastMatch =
+    /(?:Cost|ค่าร่าย)\s*(?:ตั้งแต่\s*(\d+)\s*ขึ้นไป|(\d+)\s*(?:หรือมากกว่า|ขึ้นไป))/i.exec(targetText);
+  if (costAtLeastMatch) {
+    const expected = Number(costAtLeastMatch[1] ?? costAtLeastMatch[2]);
+    const matched =
+      selectors.some(s => s.cost?.comparison === 'at_least' && s.cost.value === expected) ||
+      allEffects.some(e => 'costAtLeast' in e && e.costAtLeast === expected);
+    if (!matched) {
+      issues.push(`TARGET_MISSING_COST_AT_LEAST:${expected}`);
+    }
+  }
+
+  // 3. Power cap / floor restriction (ignore POWER +N / POWER -N)
+  const powerAtMostMatch =
+    /POWER\s*(?:ไม่เกิน\s*(\d+)|(\d+)\s*(?:หรือต่ำกว่า|หรือน้อยกว่า|ลงมา))/i.exec(targetText);
+  if (powerAtMostMatch) {
+    const expected = Number(powerAtMostMatch[1] ?? powerAtMostMatch[2]);
+    const matched =
+      selectors.some(s => s.power?.comparison === 'at_most' && s.power.value === expected) ||
+      allEffects.some(
+        e =>
+          ('powerAtMost' in e && e.powerAtMost === expected) ||
+          (e.kind === 'grant_destruction_shield' && e.attackerPowerLessThan !== undefined)
+      );
+    if (!matched) {
+      issues.push(`TARGET_MISSING_POWER_AT_MOST:${expected}`);
+    }
+  }
+  const powerAtLeastMatch =
+    /POWER\s*(?:ตั้งแต่\s*(\d+)\s*ขึ้นไป|(\d+)\s*(?:หรือมากกว่า|ขึ้นไป))/i.exec(targetText);
+  if (powerAtLeastMatch) {
+    const expected = Number(powerAtLeastMatch[1] ?? powerAtLeastMatch[2]);
+    const matched = selectors.some(s => s.power?.comparison === 'at_least' && s.power.value === expected);
+    if (!matched) {
+      issues.push(`TARGET_MISSING_POWER_AT_LEAST:${expected}`);
+    }
+  }
+
+  // 4. Symbol / Tribe filter (skip when symbol is being modified rather than filtered, and exempt layer-1 self-only aura)
+  const symbolTargetText = targetText.replace(/(?:เปลี่ยน|เพิ่ม|สูญเสีย|ลบ)\s*Symbol[^:,]{0,30}/gi, '');
+  const hasSymbolFilter = /\{symbol\s+[^}]+\}|(?:ที่เป็น|มี)\s*Symbol\s+[^\s,:]+|(?:Avatar|Construct|การ์ด)\s*(?:Symbol\s+[^\s,:]+|เผ่า[^\s,:]+)/i.test(
+    symbolTargetText
+  );
+  if (hasSymbolFilter && !isSelfOnlyContinuous) {
+    const matched =
+      selectors.some(s => Boolean(s.symbol)) ||
+      allEffects.some(e => 'symbol' in e && typeof e.symbol === 'string' && e.symbol.length > 0) ||
+      continuousEffects.some(
+        ce =>
+          Boolean(ce.targetSymbol) ||
+          Boolean(ce.targetSymbols && ce.targetSymbols.length > 0) ||
+          Boolean(ce.perSymbolCountPower)
+      );
+    if (!matched) {
+      issues.push('TARGET_MISSING_SYMBOL_FILTER');
+    }
+  }
+
+  // 5. Color filter
+  const hasColorFilter = /(?:Avatar|Construct|Magic|การ์ด)[^:,]{0,30}?(?:สีแดง|สีฟ้า|สีเขียว|สีม่วง|สีเหลือง|ไร้สี)/i.test(targetText);
+  if (hasColorFilter && !isSelfOnlyContinuous) {
+    const matched =
+      selectors.some(s => Boolean(s.color)) ||
+      allEffects.some(e => 'color' in e && typeof e.color === 'string' && e.color.length > 0);
+    if (!matched) {
+      issues.push('TARGET_MISSING_COLOR_FILTER');
+    }
+  }
+
+  // 6. Quoted card-name target filter (exclude change_name / create_token)
+  const nameTargetText = targetText
+    .replace(/(?:เปลี่ยนชื่อ(?:เป็น)?|ถือว่ามีชื่อ)\s*"[^"]+"/g, '')
+    .replace(/(?:Token|โทเคน)\s*"[^"]+"/gi, '');
+  if (/"[^"]+"/.test(nameTargetText) && !isSelfOnlyContinuous) {
+    const matched =
+      selectors.some(s => Boolean(s.name) || Boolean(s.alternateNames && s.alternateNames.length > 0)) ||
+      allEffects.some(
+        e =>
+          ('name' in e && Boolean(e.name)) ||
+          ('alternateNames' in e && Array.isArray(e.alternateNames) && e.alternateNames.length > 0)
+      ) ||
+      continuousEffects.some(ce => Boolean(ce.targetNameIncludes) || Boolean(ce.requiresAllyNamed));
+    if (!matched) {
+      issues.push('TARGET_MISSING_NAME_FILTER');
+    }
+  }
+
+  // 7. Zone restriction (paired with card-type/action verb so flavor text is never falsely flagged)
+  const targetsHell =
+    /(?:เลือก|นำ|อัญเชิญ|เนรเทศ|คืน|ส่ง)[^:,]{0,45}?(?:Avatar|Construct|Magic|การ์ด)[^:,]{0,30}?(?:ในนรก|จาก(?:\s*ใน)?\s*นรก)/i.test(
+      targetText
+    );
+  if (targetsHell) {
+    const matched =
+      selectors.some(s => s.zones.includes('ในนรก')) ||
+      allEffects.some(
+        e =>
+          e.kind === 'recover_from_hell' ||
+          e.kind === 'summon_from_hell' ||
+          e.kind === 'banish_from_hell' ||
+          e.kind === 'search_deck_or_hell_to_hand'
+      );
+    if (!matched) {
+      issues.push('TARGET_MISSING_HELL_ZONE');
+    }
+  }
+
+  return issues;
+}
+
+function checkUnsupportedSemantics(clauseText: string): string[] {
+  const issues: string[] = [];
+  // Semantics explicitly outside the AST schema that must be surfaced in `unresolved`, never silently dropped.
+  if (/ทอยเหรียญ/.test(clauseText)) {
+    issues.push('UNSUPPORTED_COIN_FLIP');
+  }
+  if (/ยกเลิกการโจมตี/.test(clauseText)) {
+    issues.push('UNSUPPORTED_CANCEL_ATTACK');
+  }
+  if (/ชื่อแตกต่างกันกี่ใบก็ได้|ชื่อไม่ซ้ำกัน/.test(clauseText)) {
+    issues.push('UNSUPPORTED_DISTINCT_NAMES_FILTER');
+  }
+  return issues;
+}
+
+function checkEffectSequence(clause: AstClauseLike, detectedActions: DetectedAction[], effectBody: string): string[] {
+  if (detectedActions.length < 2 || clause.effects.length < 2) return [];
+  // Only enforce strict order when an explicit sequential connector links actions in the body.
+  if (!/(?:จากนั้น|หลังจากนั้น|แล้ว|และ)/.test(effectBody)) return [];
+
+  // Exclude modal_choice / conditional wrappers from flat sequence comparison.
+  const clauseEffects: AnyAstEffect[] = clause.effects;
+  if (clauseEffects.some(e => e.kind === 'modal_choice' || e.kind === 'if_condition' || e.kind === 'roll_dice' || e.kind === 'guess_top_deck')) {
+    return [];
+  }
+
+  const matchedPositions: Array<{ category: SemanticActionCategory; textPos: number; astIndex: number }> = [];
+  for (const action of detectedActions) {
+    const astIndex = clause.effects.findIndex(effect => effectMatchesActionCategory(effect, action.category));
+    if (astIndex !== -1) {
+      matchedPositions.push({ category: action.category, textPos: action.pos, astIndex });
+    }
+  }
+
+  for (let i = 0; i < matchedPositions.length; i += 1) {
+    for (let j = i + 1; j < matchedPositions.length; j += 1) {
+      const earlier = matchedPositions[i];
+      const later = matchedPositions[j];
+      if (earlier.textPos < later.textPos && earlier.astIndex > later.astIndex) {
+        return [`EFFECT_SEQUENCE_REVERSED:${earlier.category}->${later.category}`];
+      }
+    }
+  }
+  return [];
+}
+
+function checkSingleClauseSemantics(clause: AstClauseLike): string[] {
+  const issues: string[] = [];
+  const clauseText = normalizeInlineText(clause.sourceText);
+  if (!clauseText) return issues;
+
+  const { beforeColon, afterColon, hasColon } = splitClauseAtColon(clauseText);
+  const effectBody = hasColon ? afterColon : clauseText;
+  const allEffects = flattenClauseEffects(clause);
+
+  // Layer 2.1 — Actions (including multi-effect / chained actions)
+  const detectedActions = detectRequiredActions(effectBody);
+  for (const action of detectedActions) {
+    if (!clauseSatisfiesActionCategory(clause, allEffects, action.category)) {
+      issues.push(`MISSING_ACTION:${action.category}`);
+    }
+  }
+
+  // Layer 2.2 — Costs (Rulebook v3.2 text before `:`)
+  if (hasColon) {
+    const requiredCost = detectRequiredCost(beforeColon);
+    if (requiredCost === 'UNSUPPORTED_COST') {
+      issues.push('UNSUPPORTED_PRE_COLON_COST');
+    } else if (requiredCost !== null) {
+      if (!clause.cost || clause.cost.kind !== requiredCost) {
+        issues.push(`MISSING_OR_MISMATCHED_COST:${requiredCost}`);
+      }
+    }
+  }
+
+  // Layer 2.3 — Conditions (`ถ้า...`, `หาก...`, `ตราบเท่าที่...`)
+  const condReq = detectConditionRequirement(clauseText);
+  if (condReq.required) {
+    const allConditions = collectAllConditions(clause);
+    const hasCondition =
+      allConditions.length > 0 || clause.continuousEffects.some(ce => Boolean(ce.requiresAllyNamed));
+    if (!hasCondition) {
+      issues.push('MISSING_CONDITION');
+    } else {
+      for (const hint of condReq.expects) {
+        if (!conditionListMatchesHint(allConditions, clause.continuousEffects, hint)) {
+          issues.push(`CONDITION_MISMATCH:${hint}`);
+        }
+      }
+    }
+  }
+
+  // Layer 2.4 — Target Restrictions (owner, zone, cost, power, symbol, color, name, non-{only})
+  issues.push(...checkTargetRestrictionSemantics(clause, allEffects, clauseText));
+
+  // Layer 2.5 — Timing / Triggers
+  issues.push(...checkTimingSemantics(clause, clauseText, beforeColon));
+
+  // Layer 2.6 — Duration
+  issues.push(...checkDurationSemantics(allEffects, effectBody));
+
+  // Layer 2.7 — Effect Sequence & Dependencies
+  issues.push(...checkEffectSequence(clause, detectedActions, effectBody));
+
+  // Layer 3 — Unsupported / unrepresentable semantics never silently dropped
+  issues.push(...checkUnsupportedSemantics(clauseText));
+
+  // Recursively validate modal_choice branches & unique option count
+  for (const effect of clause.effects as AnyAstEffect[]) {
+    if (effect.kind === 'modal_choice') {
+      const uniqueOptionIds = new Set<string>();
+      const optRe = /(?:^|\s)(\d+)\)/g;
+      let optMatch: RegExpExecArray | null;
+      while ((optMatch = optRe.exec(clauseText)) !== null) {
+        uniqueOptionIds.add(optMatch[1]);
+      }
+      if (uniqueOptionIds.size > 0 && effect.options.length < uniqueOptionIds.size) {
+        issues.push(`MISSING_MODAL_OPTION:${effect.options.length}/${uniqueOptionIds.size}`);
+      }
+      for (const branch of effect.options) {
+        for (const optClause of branch) {
+          issues.push(...checkSingleClauseSemantics(optClause));
+        }
+      }
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * Runs the independent 3-Layer Semantic Completeness Gate against a candidate
+ * AST and its printed card text:
+ * - Layer 1 (Clause Coverage): every functional clause (minus `(...)` reminder
+ *   text) must be covered by the AST's grounded clauses.
+ * - Layer 2 (Semantic Coverage): actions, pre-colon costs, conditions, target
+ *   restrictions, timing/triggers, durations, and sequence/dependencies must
+ *   not be silently omitted or altered.
+ * - Layer 3 (Unresolved Coverage): unsupported or ambiguous semantics must be
+ *   surfaced via `unresolved` / `unsupportedReasons`, never silently dropped.
+ */
+export function checkSemanticCompleteness(ast: AiEffectAst, cardText: string): { complete: boolean; issues: string[] } {
+  const issues: string[] = [];
+
+  // Layer 1: Clause coverage (after stripping parenthetical reminder text)
+  const functionalClauses = extractFunctionalClauses(cardText);
+  const coveredSpans: string[] = [];
+  for (const clause of ast.clauses) {
+    coveredSpans.push(normalizeInlineText(clause.sourceText));
+    for (const effect of clause.effects) {
+      if (effect.kind === 'modal_choice') {
+        for (const branch of effect.options) {
+          for (const optClause of branch) {
+            coveredSpans.push(normalizeInlineText(optClause.sourceText));
+          }
+        }
+      }
+    }
+  }
+  for (const fc of functionalClauses) {
+    if (hasMeaningfulUncoveredText(fc, coveredSpans)) {
+      issues.push('UNCOVERED_CLAUSE');
+      break;
+    }
+  }
+
+  // Layer 2.7 (Cross-clause order): emitted clauses must preserve card text order
+  const normalizedCard = normalizeInlineText(cardText);
+  let lastClausePos = -1;
+  for (const clause of ast.clauses) {
+    const clauseInline = normalizeInlineText(clause.sourceText);
+    if (!clauseInline) continue;
+    const pos = normalizedCard.indexOf(clauseInline, Math.max(0, lastClausePos));
+    if (pos === -1) {
+      const earlierPos = normalizedCard.indexOf(clauseInline);
+      if (earlierPos !== -1 && earlierPos < lastClausePos) {
+        issues.push('CLAUSE_SEQUENCE_REVERSED');
+      }
+    } else {
+      lastClausePos = pos;
+    }
+  }
+
+  // Layer 2 & Layer 3 per clause
+  for (const clause of ast.clauses) {
+    issues.push(...checkSingleClauseSemantics(clause));
+  }
+
+  return { complete: issues.length === 0, issues };
+}
+
+/**
+ * Deterministic post-Zod validation. Every failure is fail-closed: a partial,
+ * ungrounded, or semantically incomplete compile must never be presented as a
+ * fully supported candidate.
  */
 export function validateCompiledAst(raw: unknown, cardText: string, printId: string): AstValidationResult {
   const parsed = aiEffectAstSchema.safeParse(raw);
@@ -520,15 +1521,28 @@ export function validateCompiledAst(raw: unknown, cardText: string, printId: str
       if (!selfTargeted && effect.layer !== 2) return { ok: false, reason: 'LAYER_MISMATCH' };
     }
   }
-  const unsupportedReasons = [...ast.unsupportedReasons];
+  const unsupportedReasons = ast.unsupportedReasons.map(r => r.trim()).filter(r => r.length > 0);
   const hasUnresolved = ast.clauses.some(clause =>
-    clause.unresolved.length > 0 ||
+    clause.unresolved.some(item => item.trim().length > 0) ||
     clause.effects.some(effect =>
       effect.kind === 'modal_choice' &&
-      effect.options.some(branch => branch.some(optClause => optClause.unresolved.length > 0))
+      effect.options.some(branch => branch.some(optClause => optClause.unresolved.some(item => item.trim().length > 0)))
     )
   );
-  const fullySupported = !hasUnresolved && unsupportedReasons.length === 0;
+  const claimsFullySupported = !hasUnresolved && unsupportedReasons.length === 0;
+
+  // Phase 11.1 — Independent 3-Layer Semantic Completeness Gate:
+  // Never trust AI self-reported completeness (`unresolved: []`, `unsupportedReasons: []`).
+  // Whenever completeness cannot be independently established, fail closed with
+  // `INCOMPLETE_TRANSLATION` so `fullySupported` is never `true` and callers never execute it.
+  if (claimsFullySupported) {
+    const completeness = checkSemanticCompleteness(ast, cardText);
+    if (!completeness.complete) {
+      return { ok: false, reason: 'INCOMPLETE_TRANSLATION' };
+    }
+  }
+
+  const fullySupported = claimsFullySupported;
   return {
     ok: true,
     ast: {

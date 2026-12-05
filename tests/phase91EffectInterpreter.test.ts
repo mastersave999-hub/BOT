@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cardCatalog from '../cards_clean.json';
 import {
   AI_EFFECT_AST_SCHEMA_VERSION,
   aiEffectAstSchema,
+  checkSemanticCompleteness,
   normalizeCardText,
+  stripReminderText,
   validateCompiledAst,
-  type AiEffectAst
+  type AiEffectAst,
+  type AiEffectClause
 } from '../src/engine/ai/effectAst.js';
 import {
   demoteToManual,
@@ -15,6 +19,8 @@ import {
   modeAfterAiCompile,
   modeAfterGameStateVerification
 } from '../src/engine/ai/executionMode.js';
+import { classifyCard } from '../src/engine/hybridMode.js';
+import type { Card } from '../src/engine/types.js';
 import { POST, RESOLVE_CARD_TIMEOUT_MS } from '../src/app/api/ai/resolve-card/route.js';
 
 // ---------------------------------------------------------------------------
@@ -388,5 +394,534 @@ describe('Phase 9.1 /api/ai/resolve-card route', () => {
       body: JSON.stringify({ printId: 'SD01-001', gameState: { hand: [] } })
     });
     expect(await parseResponse(await POST(wrongShape))).toEqual({ fallback: true, reason: 'INVALID_BODY' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// D. Phase 11.1 — Semantic Completeness Gate regression tests (12 cases)
+// ---------------------------------------------------------------------------
+
+function makeGateClause(overrides: Partial<AiEffectClause> & { sourceText: string }): AiEffectClause {
+  return {
+    conditions: [],
+    effects: [],
+    continuousEffects: [],
+    unresolved: [],
+    ...overrides
+  } as AiEffectClause;
+}
+
+function makeGateAst(printId: string, clauses: AiEffectClause[], unsupportedReasons: string[] = []): AiEffectAst {
+  return {
+    status: 'COMPILE_CANDIDATE',
+    printId,
+    clauses,
+    unsupportedReasons
+  };
+}
+
+describe('Phase 11.1 Semantic Completeness Gate', () => {
+  // 1. Multi-effect card where AI omits the second effect
+  it('1. rejects multi-effect cards when AI silently omits the second effect (draw + destroy -> only draw)', () => {
+    const cardText = 'จั่วการ์ด 1 ใบ และทำลาย Avatar ฝ่ายตรงข้าม 1 ใบ';
+
+    // Case 1a: AI quotes the full text but only emits draw_self(1) with unresolved: []
+    const omittedActionAst = makeGateAst('GATE-001', [
+      makeGateClause({
+        sourceText: cardText,
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    const res1 = validateCompiledAst(omittedActionAst, cardText, 'GATE-001');
+    expect(res1).toEqual({ ok: false, reason: 'INCOMPLETE_TRANSLATION' });
+    expect(res1.ast?.fullySupported).not.toBe(true);
+
+    // Case 1b: AI truncates sourceText to only the first half to bypass clause-body checks
+    const truncatedClauseAst = makeGateAst('GATE-001', [
+      makeGateClause({
+        sourceText: 'จั่วการ์ด 1 ใบ',
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    const res2 = validateCompiledAst(truncatedClauseAst, cardText, 'GATE-001');
+    expect(res2).toEqual({ ok: false, reason: 'INCOMPLETE_TRANSLATION' });
+    expect(res2.ast?.fullySupported).not.toBe(true);
+
+    // Case 1c: Multi-line card where AI drops the entire second clause
+    const twoClauseText = 'จุติ : จั่วการ์ด 1 ใบ\nคำสั่งเสีย : ทำลาย Avatar ฝ่ายตรงข้าม 1 ใบ';
+    const missingSecondLineAst = makeGateAst('GATE-001', [
+      makeGateClause({
+        sourceText: 'จุติ : จั่วการ์ด 1 ใบ',
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingSecondLineAst, twoClauseText, 'GATE-001')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+  });
+
+  // 2. Missing destruction effect + false-positive protection for negation/trigger wording
+  it('2. rejects missing destruction effects while avoiding false positives on negation and destroy-trigger phrases', () => {
+    // True positive: real destruction omitted (only power debuff emitted)
+    const destroyText = 'เลือก Avatar ฝ่ายตรงข้าม 1 ใบ POWER -2 จนจบเทิร์น และทำลาย Construct ฝ่ายตรงข้าม 1 ใบ';
+    const missingDestroyAst = makeGateAst('GATE-002', [
+      makeGateClause({
+        sourceText: destroyText,
+        selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'modify_power', amount: -2, target: 'selected_avatar', duration: 'END_OF_TURN' }]
+      })
+    ]);
+    expect(validateCompiledAst(missingDestroyAst, destroyText, 'GATE-002')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // Negative test 2a: "ไม่ถูกทำลายจากการต่อสู้" must NOT falsely require destroy_avatar
+    const shieldText = 'ต่อเนื่อง : Avatar ใบนี้ไม่ถูกทำลายจากการต่อสู้';
+    const shieldAst = makeGateAst('GATE-002B', [
+      makeGateClause({
+        sourceText: shieldText,
+        timing: { mode: 'CONTINUOUS' },
+        effects: [{ kind: 'grant_destruction_shield', target: 'source_avatar' }]
+      })
+    ]);
+    const shieldResult = validateCompiledAst(shieldAst, shieldText, 'GATE-002B');
+    expect(shieldResult.ok).toBe(true);
+    expect(shieldResult.ast?.fullySupported).toBe(true);
+
+    // Negative test 2b: "เมื่อ Avatar ใบอื่นถูกทำลาย" trigger must NOT falsely require destroy_avatar
+    const destroyTriggerText = 'เมื่อ Avatar ใบอื่นถูกทำลาย : จั่วการ์ด 1 ใบ';
+    const destroyTriggerAst = makeGateAst('GATE-002C', [
+      makeGateClause({
+        sourceText: destroyTriggerText,
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    const triggerResult = validateCompiledAst(destroyTriggerAst, destroyTriggerText, 'GATE-002C');
+    expect(triggerResult.ok).toBe(true);
+    expect(triggerResult.ast?.fullySupported).toBe(true);
+  });
+
+  // 3. Missing exile ("เนรเทศ" / มิติมืด) effect
+  it('3. rejects missing exile (เนรเทศ / มิติมืด) effects', () => {
+    const banishText = 'จั่วการ์ด 1 ใบ และเนรเทศ Avatar ฝ่ายตรงข้าม 1 ใบ';
+    const omittedBanishAst = makeGateAst('GATE-003', [
+      makeGateClause({
+        sourceText: banishText,
+        selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(omittedBanishAst, banishText, 'GATE-003')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    const darkDimText = 'ส่ง Avatar ฝ่ายตรงข้าม 1 ใบไปยังมิติมืด';
+    const wrongActionAst = makeGateAst('GATE-003B', [
+      makeGateClause({
+        sourceText: darkDimText,
+        selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'destroy_avatar', target: 'selected_avatar' }]
+      })
+    ]);
+    expect(validateCompiledAst(wrongActionAst, darkDimText, 'GATE-003B')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+  });
+
+  // 4. Missing Cost (pre-colon per Rulebook v3.2)
+  it('4. rejects missing or mismatched pre-colon Cost clauses (Rulebook v3.2)', () => {
+    const discardCostText = 'ทิ้งการ์ดบนมือ 1 ใบ : จั่วการ์ด 2 ใบ';
+    const missingCostAst = makeGateAst('GATE-004', [
+      makeGateClause({
+        sourceText: discardCostText,
+        effects: [{ kind: 'draw_self', count: 2 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingCostAst, discardCostText, 'GATE-004')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    const sacrificeCostText = 'เซ่นไหว้ Avatar ฝ่ายเรา 1 ใบ : ทำลาย Avatar ฝ่ายตรงข้าม 1 ใบ';
+    const wrongCostKindAst = makeGateAst('GATE-004B', [
+      makeGateClause({
+        sourceText: sacrificeCostText,
+        cost: { kind: 'discard_from_hand', count: 1 },
+        selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'destroy_avatar', target: 'selected_avatar' }]
+      })
+    ]);
+    expect(validateCompiledAst(wrongCostKindAst, sacrificeCostText, 'GATE-004B')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // Complete cost passes
+    const validCostAst = makeGateAst('GATE-004', [
+      makeGateClause({
+        sourceText: discardCostText,
+        cost: { kind: 'discard_from_hand', count: 1 },
+        effects: [{ kind: 'draw_self', count: 2 }]
+      })
+    ]);
+    const validCostResult = validateCompiledAst(validCostAst, discardCostText, 'GATE-004');
+    expect(validCostResult.ok).toBe(true);
+    expect(validCostResult.ast?.fullySupported).toBe(true);
+  });
+
+  // 5. Missing Condition ("ถ้า..." / "หาก...")
+  it('5. rejects missing or mismatched conditions (ถ้า... / หาก...)', () => {
+    const hellCondText = 'ถ้าในนรกฝ่ายเรามี Avatar ตั้งแต่ 3 ใบขึ้นไป : จั่วการ์ด 2 ใบ';
+    const missingCondAst = makeGateAst('GATE-005', [
+      makeGateClause({
+        sourceText: hellCondText,
+        conditions: [],
+        effects: [{ kind: 'draw_self', count: 2 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingCondAst, hellCondText, 'GATE-005')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    const criticalCondText = 'หากเราอยู่ในสถานะ Critical : เลือก Avatar ฝ่ายเรา 1 ใบ POWER +3 จนจบเทิร์น';
+    const missingCriticalAst = makeGateAst('GATE-005B', [
+      makeGateClause({
+        sourceText: criticalCondText,
+        conditions: [],
+        selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'modify_power', amount: 3, target: 'selected_avatar', duration: 'END_OF_TURN' }]
+      })
+    ]);
+    expect(validateCompiledAst(missingCriticalAst, criticalCondText, 'GATE-005B')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // Properly represented condition passes
+    const validCondAst = makeGateAst('GATE-005', [
+      makeGateClause({
+        sourceText: hellCondText,
+        conditions: [{ kind: 'hell_count', controller: 'self', minimum: 3, cardType: 'Avatar' }],
+        effects: [{ kind: 'draw_self', count: 2 }]
+      })
+    ]);
+    const validCondResult = validateCompiledAst(validCondAst, hellCondText, 'GATE-005');
+    expect(validCondResult.ok).toBe(true);
+    expect(validCondResult.ast?.fullySupported).toBe(true);
+  });
+
+  // 6. Missing Target restrictions (Cost cap, Symbol/Color filter, and non-{only})
+  it('6. rejects omitted target restrictions (Cost cap, Symbol, Color, and non-{only} exclusions)', () => {
+    // 6a: Missing Cost cap
+    const costCapText = 'ทำลาย Avatar ฝ่ายตรงข้ามที่มี Cost 3 หรือต่ำกว่า 1 ใบ';
+    const missingCostCapAst = makeGateAst('GATE-006A', [
+      makeGateClause({
+        sourceText: costCapText,
+        selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'destroy_avatar', target: 'selected_avatar' }]
+      })
+    ]);
+    expect(validateCompiledAst(missingCostCapAst, costCapText, 'GATE-006A')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 6b: Missing Symbol filter
+    const symbolText = 'ค้นหา Avatar {symbol ตำรวจ} 1 ใบจาก Deck ขึ้นมือ';
+    const missingSymbolAst = makeGateAst('GATE-006B', [
+      makeGateClause({
+        sourceText: symbolText,
+        effects: [{ kind: 'search_deck', cardType: 'Avatar', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingSymbolAst, symbolText, 'GATE-006B')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 6c: Missing Color filter
+    const colorText = 'ค้นหา Avatar สีฟ้า 1 ใบจาก Deck ขึ้นมือ';
+    const missingColorAst = makeGateAst('GATE-006C', [
+      makeGateClause({
+        sourceText: colorText,
+        effects: [{ kind: 'search_deck', cardType: 'Avatar', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingColorAst, colorText, 'GATE-006C')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 6d: Unrepresented non-{only} exclusion silently dropped -> rejected with INCOMPLETE_TRANSLATION
+    const nonOnlyText = 'นำ Avatar Cost 5 หรือต่ำกว่า จากนรกฝ่ายเรา ขึ้นมือ 1 ใบ ยกเว้นการ์ด {only}';
+    const silentNonOnlyAst = makeGateAst('GATE-006D', [
+      makeGateClause({
+        sourceText: nonOnlyText,
+        effects: [{ kind: 'recover_from_hell', cardType: 'Avatar', costAtMost: 5, count: 1, destination: 'hand' }]
+      })
+    ]);
+    expect(validateCompiledAst(silentNonOnlyAst, nonOnlyText, 'GATE-006D')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 6e: Same non-{only} card explicitly surfacing unresolved -> downgraded safely to NEEDS_MANUAL (fullySupported: false)
+    const explicitUnresolvedAst = makeGateAst('GATE-006D', [
+      makeGateClause({
+        sourceText: nonOnlyText,
+        effects: [{ kind: 'recover_from_hell', cardType: 'Avatar', costAtMost: 5, count: 1, destination: 'hand' }],
+        unresolved: ['ยกเว้นการ์ด {only} ยังไม่รองรับในตัวกรอง AST']
+      })
+    ]);
+    const manualRes = validateCompiledAst(explicitUnresolvedAst, nonOnlyText, 'GATE-006D');
+    expect(manualRes.ok).toBe(true);
+    expect(manualRes.ast?.status).toBe('NEEDS_MANUAL');
+    expect(manualRes.ast?.fullySupported).toBe(false);
+  });
+
+  // 7. Incorrect Timing / Trigger mismatch
+  it('7. rejects incorrect timing, trigger event, once-per-turn, or phase restrictions', () => {
+    // 7a: คำสั่งเสีย mapped to ATTACK_DECLARED
+    const lastWordText = 'คำสั่งเสีย : จั่วการ์ด 1 ใบ';
+    const wrongTriggerAst = makeGateAst('GATE-007A', [
+      makeGateClause({
+        sourceText: lastWordText,
+        timing: { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(wrongTriggerAst, lastWordText, 'GATE-007A')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 7b: เทิร์นละครั้ง สั่งใช้ missing ONCE_PER_TURN
+    const optActivatedText = 'เทิร์นละครั้ง สั่งใช้ : จั่วการ์ด 1 ใบ';
+    const missingOptAst = makeGateAst('GATE-007B', [
+      makeGateClause({
+        sourceText: optActivatedText,
+        timing: { mode: 'ACTIVATED' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingOptAst, optActivatedText, 'GATE-007B')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 7c: Explicit phase restriction omitted
+    const phaseText = 'เทิร์นละครั้ง สั่งใช้ ในช่วง Main Phase : จั่วการ์ด 1 ใบ';
+    const missingPhaseAst = makeGateAst('GATE-007C', [
+      makeGateClause({
+        sourceText: phaseText,
+        timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingPhaseAst, phaseText, 'GATE-007C')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+  });
+
+  // 8. Missing or wrong Duration
+  it('8. rejects missing, mismatched, or silently downgraded durations', () => {
+    // 8a: จนจบเทิร์น mapped to PERMANENT
+    const eotText = 'เลือก Avatar ฝ่ายเรา 1 ใบ POWER +3 จนจบเทิร์น';
+    const wrongPermanentAst = makeGateAst('GATE-008A', [
+      makeGateClause({
+        sourceText: eotText,
+        selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'modify_power', amount: 3, target: 'selected_avatar', duration: 'PERMANENT' }]
+      })
+    ]);
+    expect(validateCompiledAst(wrongPermanentAst, eotText, 'GATE-008A')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 8b: จนจบการต่อสู้ mapped to END_OF_TURN
+    const eobText = 'เมื่อโจมตี : Avatar ใบนี้ POWER +2 จนจบการต่อสู้';
+    const wrongEobAst = makeGateAst('GATE-008B', [
+      makeGateClause({
+        sourceText: eobText,
+        timing: { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' },
+        effects: [{ kind: 'modify_power', amount: 2, target: 'source_avatar', duration: 'END_OF_TURN' }]
+      })
+    ]);
+    expect(validateCompiledAst(wrongEobAst, eobText, 'GATE-008B')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 8c: จนถึง Draw Phase ถัดไป mapped to END_OF_TURN
+    const nextDrawText = 'เลือก Avatar ฝ่ายตรงข้าม 1 ใบ POWER -2 จนถึง Draw Phase ถัดไป';
+    const wrongNextDrawAst = makeGateAst('GATE-008C', [
+      makeGateClause({
+        sourceText: nextDrawText,
+        selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'modify_power', amount: -2, target: 'selected_avatar', duration: 'END_OF_TURN' }]
+      })
+    ]);
+    expect(validateCompiledAst(wrongNextDrawAst, nextDrawText, 'GATE-008C')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // 8d: Unsupported opponent-next-turn duration silently downgraded to END_OF_TURN
+    const oppNextTurnText = 'เลือก Avatar ฝ่ายเรา 1 ใบ POWER +2 จนจบเทิร์นถัดไปของฝ่ายตรงข้าม';
+    const downgradedDurationAst = makeGateAst('GATE-008D', [
+      makeGateClause({
+        sourceText: oppNextTurnText,
+        selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'modify_power', amount: 2, target: 'selected_avatar', duration: 'END_OF_TURN' }]
+      })
+    ]);
+    expect(validateCompiledAst(downgradedDurationAst, oppNextTurnText, 'GATE-008D')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+  });
+
+  // 9. Incorrect effect sequence / broken dependency order
+  it('9. rejects reversed effect sequences and out-of-order clauses', () => {
+    // 9a: Intra-clause reversed effect sequence
+    const seqText = 'จั่วการ์ด 2 ใบ จากนั้น ทิ้งการ์ดบนมือ 1 ใบ';
+    const reversedEffectAst = makeGateAst('GATE-009A', [
+      makeGateClause({
+        sourceText: seqText,
+        effects: [
+          { kind: 'discard_cards', player: 'self', count: 1 },
+          { kind: 'draw_self', count: 2 }
+        ]
+      })
+    ]);
+    expect(validateCompiledAst(reversedEffectAst, seqText, 'GATE-009A')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+
+    // Correct sequence passes
+    const orderedEffectAst = makeGateAst('GATE-009A', [
+      makeGateClause({
+        sourceText: seqText,
+        effects: [
+          { kind: 'draw_self', count: 2 },
+          { kind: 'discard_cards', player: 'self', count: 1 }
+        ]
+      })
+    ]);
+    expect(validateCompiledAst(orderedEffectAst, seqText, 'GATE-009A').ok).toBe(true);
+
+    // 9b: Cross-clause reversed order
+    const multiLineText = 'จุติ : จั่วการ์ด 1 ใบ\nคำสั่งเสีย : ทำลาย Avatar ฝ่ายตรงข้าม 1 ใบ';
+    const reversedClausesAst = makeGateAst('GATE-009B', [
+      makeGateClause({
+        sourceText: 'คำสั่งเสีย : ทำลาย Avatar ฝ่ายตรงข้าม 1 ใบ',
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' },
+        selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
+        effects: [{ kind: 'destroy_avatar', target: 'selected_avatar' }]
+      }),
+      makeGateClause({
+        sourceText: 'จุติ : จั่วการ์ด 1 ใบ',
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(reversedClausesAst, multiLineText, 'GATE-009B')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+  });
+
+  // 10. Valid single-effect and multi-effect Thai ASTs (including (...) reminder text)
+  it('10. accepts valid single-effect and multi-effect Thai ASTs including parenthetical reminder text', () => {
+    expect(stripReminderText(JUTI_TEXT)).toBe('จุติ : เลือก Avatar 1 ใบ POWER -4 จนจบเทิร์น');
+
+    // Single-effect with parenthetical reminder text
+    const singleRes = validateCompiledAst(jutiAst(), JUTI_TEXT, 'SD01-001');
+    expect(singleRes.ok).toBe(true);
+    expect(singleRes.ast?.fullySupported).toBe(true);
+
+    // Multi-effect single clause with cost + target restriction + duration + reminder text
+    const complexText =
+      'จุติ (เมื่อ Avatar ตัวนี้ถูกอัญเชิญลงสนามแบบจ่าย Cost) ทิ้งการ์ดบนมือ 1 ใบ : จั่วการ์ด 1 ใบ และทำลาย Avatar ฝ่ายตรงข้ามที่มี Cost 3 หรือต่ำกว่า 1 ใบ';
+    const complexAst = makeGateAst('GATE-010A', [
+      makeGateClause({
+        sourceText: complexText,
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
+        cost: { kind: 'discard_from_hand', count: 1 },
+        selector: {
+          controller: 'opponent',
+          cardTypes: ['Avatar'],
+          zones: ['บนสนาม'],
+          cost: { comparison: 'at_most', value: 3 }
+        },
+        effects: [
+          { kind: 'draw_self', count: 1 },
+          { kind: 'destroy_avatar', target: 'selected_avatar' }
+        ]
+      })
+    ]);
+    const complexRes = validateCompiledAst(complexAst, complexText, 'GATE-010A');
+    expect(complexRes.ok).toBe(true);
+    expect(complexRes.ast?.fullySupported).toBe(true);
+    expect(checkSemanticCompleteness(complexAst, complexText)).toEqual({ complete: true, issues: [] });
+
+    // Multi-clause card with ธรณีสูบ reminder text
+    const millReminderText =
+      'จุติ (เมื่อ Avatar ตัวนี้ถูกอัญเชิญลงสนามแบบจ่าย Cost) : ธรณีสูบ (ส่งการ์ดใบบนสุดจาก Deck ตกนรก) 2 ใบ\nคำสั่งเสีย : ค้นหา Avatar {symbol ตำรวจ} สีฟ้า 1 ใบจาก Deck ขึ้นมือ';
+    const multiClauseAst = makeGateAst('GATE-010B', [
+      makeGateClause({
+        sourceText: 'จุติ (เมื่อ Avatar ตัวนี้ถูกอัญเชิญลงสนามแบบจ่าย Cost) : ธรณีสูบ (ส่งการ์ดใบบนสุดจาก Deck ตกนรก) 2 ใบ',
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
+        effects: [{ kind: 'mill_self', count: 2 }]
+      }),
+      makeGateClause({
+        sourceText: 'คำสั่งเสีย : ค้นหา Avatar {symbol ตำรวจ} สีฟ้า 1 ใบจาก Deck ขึ้นมือ',
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' },
+        effects: [{ kind: 'search_deck', cardType: 'Avatar', symbol: 'ตำรวจ', color: 'สีฟ้า', count: 1 }]
+      })
+    ]);
+    const multiRes = validateCompiledAst(multiClauseAst, millReminderText, 'GATE-010B');
+    expect(multiRes.ok).toBe(true);
+    expect(multiRes.ast?.fullySupported).toBe(true);
+  });
+
+  // 11. Existing VERIFIED_WORKING cards remain unaffected
+  it('11. keeps existing VERIFIED_WORKING catalog cards unaffected', () => {
+    const catalog = cardCatalog as unknown as Card[];
+    const verifiedIds = ['SD01-001', 'SD01-002', 'SD01-003', 'SD01-004', 'SD01-005'];
+    for (const printId of verifiedIds) {
+      const card = catalog.find(item => item.printId === printId);
+      expect(card).toBeDefined();
+      expect(classifyCard(card!).status).toBe('VERIFIED_WORKING');
+    }
+  });
+
+  // 12. Existing deterministic validation & route fail-closed propagation for INCOMPLETE_TRANSLATION
+  it('12. propagates INCOMPLETE_TRANSLATION fail-closed through /api/ai/resolve-card without granting AUTO_CANDIDATE', async () => {
+    process.env.GEMINI_API_KEY = 'test-key';
+    delete process.env.GEMINI_MODEL;
+    try {
+      // SD01-001 printed text has POWER -4 จนจบเทิร์น; simulate AI returning wrong duration (PERMANENT) with unresolved: []
+      const incompleteSd01 = jutiAst();
+      incompleteSd01.clauses[0].effects = [
+        { kind: 'modify_power', amount: -4, target: 'selected_avatar', duration: 'PERMANENT' }
+      ];
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(geminiBody(incompleteSd01), { status: 200 })));
+      const body = await parseResponse(await POST(routeRequest('SD01-001')));
+      expect(body).toEqual({ fallback: true, reason: 'INCOMPLETE_TRANSLATION' });
+    } finally {
+      delete process.env.GEMINI_API_KEY;
+      vi.unstubAllGlobals();
+    }
   });
 });
