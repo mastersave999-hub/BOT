@@ -1,4 +1,6 @@
-import type { Card, CardInstance, GameState } from '../types';
+import type { Card, CardInstance, GameState, InteractiveTriggerPromptKind } from '../types';
+import type { GameEvent } from '../gameEvents';
+import type { TriggerAbility, TriggerSourceZone } from '../triggerEngine';
 import { classifyCard } from '../hybridMode';
 import { recomputeContinuousEffects } from '../continuousEffects';
 import {
@@ -9,9 +11,16 @@ import {
   type EffectCacheStatus,
   type EffectCacheStore
 } from './effectCache';
-import { normalizeCardText, validateCompiledAst, type AiEffectAst, type CompiledEffectAst } from './effectAst';
+import {
+  normalizeCardText,
+  validateCompiledAst,
+  type AiEffectAst,
+  type AiEffectClause,
+  type CompiledEffectAst
+} from './effectAst';
 import {
   analyzeAstClauseRequirements,
+  compileAstClauseToEffectPlan,
   executeAstClause,
   executeAstOneShot,
   isActivatedAstClause,
@@ -79,7 +88,26 @@ export type RuntimeFallbackOutcome =
   | { outcome: 'MANUAL'; state: GameState; code: string; reason: string }
   | { outcome: 'SKIPPED'; state: GameState; reason: string };
 
-export type AiAvatarTriggerEvent = 'AVATAR_SUMMONED' | 'ATTACK_DECLARED' | 'AVATAR_DESTROYED';
+export type AiTriggerEvent =
+  | 'AVATAR_SUMMONED'
+  | 'ATTACK_DECLARED'
+  | 'BATTLE_STARTED'
+  | 'BATTLE_ENDED'
+  | 'ON_KILL_AVATAR'
+  | 'AVATAR_DESTROYED'
+  | 'AVATAR_DESTROYED_IN_BATTLE'
+  | 'CONSTRUCT_DESTROYED'
+  | 'DECK_MILLED'
+  | 'LIFE_REVEALED'
+  | 'MAGIC_PLAYED'
+  | 'DUO_ENTERED'
+  | 'START_MAIN_PHASE'
+  | 'END_PHASE'
+  | 'PHASE_STARTED'
+  | 'TURN_ENDED';
+
+/** Backward-compatible alias preserved for existing callers. */
+export type AiAvatarTriggerEvent = AiTriggerEvent;
 
 export interface RuntimeFallbackOptions {
   actorId: string;
@@ -92,8 +120,8 @@ export interface RuntimeFallbackOptions {
   /** Player-rolled dice results (1..6) for AI AST roll_dice ("ทอยลูกเต๋า"). */
   diceRollResults?: number[];
   eventSubjectInstanceId?: string;
-  /** Avatar trigger timing when invoking runtimeFallback on summon, attack, or destroy. */
-  triggerEvent?: AiAvatarTriggerEvent;
+  /** Trigger timing when invoking runtimeFallback on a lifecycle event. */
+  triggerEvent?: AiTriggerEvent;
   /** When false, skip จุติ / EXACT_COST clauses during AVATAR_SUMMONED (e.g. free summon). */
   includeJuti?: boolean;
   /** Resume placement execution from this clause index after a NEEDS_INPUT prompt (avoids double-running earlier clauses). */
@@ -255,10 +283,14 @@ export function modeAllowsAutoExecution(mode: ExecutionMode | undefined): boolea
   return mode === undefined || !AUTO_BLOCKED_MODES.includes(mode);
 }
 
+/** Phase 11.2b: tracks in-flight prewarm keys so overlapping deck loads never duplicate fetches. */
+const inFlightPrewarmKeys = new Set<string>();
+
 /** Test hygiene: clears the live cache layer and every runtime override. */
 export function resetRuntimeFallbackForTests(): void {
   for (const key of liveStore.keys()) liveStore.delete(key);
   runtimeExecutionModes.clear();
+  inFlightPrewarmKeys.clear();
   artifactStore = null;
 }
 
@@ -333,6 +365,14 @@ export async function compileCardAstForRuntime(
         reason: thaiFallbackReason('AI_COMPILE_UNVERIFIED', entry.failureReasons.join(' | '))
       };
     }
+    const cacheValidation = validateRuntimeAstForCard(entry.ast, card);
+    if (cacheValidation.ok === false) {
+      return {
+        ok: false,
+        code: cacheValidation.code,
+        reason: thaiFallbackReason(cacheValidation.code, cacheValidation.reason)
+      };
+    }
     const overrideMode = getRuntimeExecutionMode(card.printId);
     if (!modeAllowsAutoExecution(overrideMode)) {
       return {
@@ -341,7 +381,7 @@ export async function compileCardAstForRuntime(
         reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${overrideMode}`)
       };
     }
-    return { ok: true, ast: entry.ast, source: 'CACHE' };
+    return { ok: true, ast: cacheValidation.ast, source: 'CACHE' };
   }
 
   const response = await fetchCompileResponse(card.printId, options.fetchCompile);
@@ -386,6 +426,284 @@ export async function compileCardAstForRuntime(
     };
   }
   return { ok: true, ast, source: 'NETWORK' };
+}
+
+/**
+ * Phase 11.2: Clean async cache-miss compile/cache hook for event trigger flows.
+ * Compiles and locally validates (including Phase 11.1 completeness gate) an
+ * unverified card's AST into the cache without mutating `GameState`, so
+ * synchronous `triggerEngine.ts` dispatch can consume it on subsequent events.
+ */
+export async function prepareAiTriggerAstForEvent(
+  card: Card,
+  options: Pick<RuntimeFallbackOptions, 'fetchCompile' | 'cache'> = {}
+): Promise<RuntimeAstLoadResult> {
+  if (!shouldAttemptAiResolution(card)) {
+    return { ok: false, code: 'SKIPPED_VERIFIED', reason: 'การ์ดนี้รองรับด้วยเอนจินหลักอยู่แล้ว' };
+  }
+  return compileCardAstForRuntime(card, options);
+}
+
+/**
+ * Phase 11.2b: Thai trigger/phase indicators used by `prewarmTriggerCandidates`
+ * so deck pre-warming focuses strictly on unverified cards that can fire on
+ * lifecycle events (Hell/Mill/Destroy/Phase/Duo/Juti).
+ */
+const TRIGGER_PREWARM_INDICATOR_RE = /เมื่อ|คำสั่งเสีย|ธรณีสูบ|ในช่วง|ก่อนเริ่ม|คู่หู|\[\s*Link\s*\]|จุติ|จบเทิร์น|ถูกทำลาย|LIFE/i;
+
+export function isPrewarmTriggerCandidate(card: Card): boolean {
+  const effectText = normalizeCardText(card.mainEffect ?? '');
+  if (!effectText) return false;
+  if (classifyCard(card).status === 'VERIFIED_WORKING') return false;
+  return TRIGGER_PREWARM_INDICATOR_RE.test(effectText);
+}
+
+export interface PrewarmTriggerSummary {
+  compiled: number;
+  skippedVerified: number;
+  skippedCached: number;
+  skippedNonTrigger: number;
+  failed: number;
+}
+
+/**
+ * Phase 11.2b: Non-blocking, deduplicated, concurrency-limited deck pre-warmer.
+ * Filters strictly to unverified, uncached cards containing trigger/phase
+ * indicators and compiles them in the background via `prepareAiTriggerAstForEvent`.
+ * Fail-silent on network errors so gameplay never stalls.
+ */
+export async function prewarmTriggerCandidates(
+  cards: readonly Card[],
+  options: Pick<RuntimeFallbackOptions, 'fetchCompile' | 'cache'> & { concurrency?: number } = {}
+): Promise<PrewarmTriggerSummary> {
+  const summary: PrewarmTriggerSummary = {
+    compiled: 0,
+    skippedVerified: 0,
+    skippedCached: 0,
+    skippedNonTrigger: 0,
+    failed: 0
+  };
+  const cache = options.cache ?? getRuntimeEffectCache();
+  const context = currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID);
+  const seenKeys = new Set<string>();
+  const queue: Array<{ card: Card; dedupeKey: string }> = [];
+
+  for (const card of cards) {
+    const effectText = normalizeCardText(card.mainEffect ?? '');
+    const dedupeKey = `${card.printId}::${effectText}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    if (!effectText) {
+      summary.skippedNonTrigger += 1;
+      continue;
+    }
+    if (classifyCard(card).status === 'VERIFIED_WORKING') {
+      summary.skippedVerified += 1;
+      continue;
+    }
+    if (!TRIGGER_PREWARM_INDICATOR_RE.test(effectText)) {
+      summary.skippedNonTrigger += 1;
+      continue;
+    }
+    if (!modeAllowsAutoExecution(getRuntimeExecutionMode(card.printId))) {
+      summary.skippedNonTrigger += 1;
+      continue;
+    }
+    if (cache.get(card.printId, effectText, context).hit) {
+      summary.skippedCached += 1;
+      continue;
+    }
+    if (inFlightPrewarmKeys.has(dedupeKey)) {
+      summary.skippedCached += 1;
+      continue;
+    }
+    queue.push({ card, dedupeKey });
+  }
+
+  if (queue.length === 0) return summary;
+
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? 2, 4));
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    while (cursor < queue.length) {
+      const idx = cursor;
+      cursor += 1;
+      const item = queue[idx];
+      if (!item) break;
+      inFlightPrewarmKeys.add(item.dedupeKey);
+      try {
+        const res = await prepareAiTriggerAstForEvent(item.card, options);
+        if (res.ok) summary.compiled += 1;
+        else summary.failed += 1;
+      } catch {
+        summary.failed += 1;
+      } finally {
+        inFlightPrewarmKeys.delete(item.dedupeKey);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
+  return summary;
+}
+
+export interface InteractiveTriggerCandidate {
+  id: string;
+  eventType: GameEvent['type'];
+  frequency?: 'EACH_EVENT' | 'ONCE_PER_TURN';
+  sourceInstanceId: string;
+  controllerId: string;
+  card: Card;
+  clauseIndex: number;
+  ast: AiEffectAst;
+  promptKind: InteractiveTriggerPromptKind;
+  actorRelation?: 'SELF' | 'OPPONENT';
+  eventSubject?: 'SOURCE' | 'SOURCE_OR_TARGET';
+  requiresExactGemPaid?: boolean;
+  requiresPaidCost?: boolean;
+  requiresDestroyedDefender?: boolean;
+  requiresConstructDestroyed?: boolean;
+  phase?: import('../types').Phase;
+  allowedZones?: TriggerSourceZone[];
+  eventSubjectInstanceId?: string;
+}
+
+export interface EvaluatedAiTriggers {
+  ready: TriggerAbility[];
+  interactive: InteractiveTriggerCandidate[];
+}
+
+/**
+ * Phase 11.2 / 11.2b — Unified AI Trigger Bridge (100% synchronous & pure).
+ *
+ * Evaluates already-cached, Phase 11.1-validated AI AST clauses matching `event`
+ * and splits them into:
+ * - `ready`: auto-resolvable `TriggerAbility[]` (directly executable via `triggerEngine.ts`)
+ * - `interactive`: `NEEDS_INPUT` triggers that passed Rulebook pp. 12–13 All-or-Nothing
+ *   preflight (legal targets/costs/modal options exist) and must be queued for player input.
+ *
+ * Guarantees:
+ * - Zero Double-Firing: `VERIFIED_WORKING` cards always return empty sets.
+ * - Fail-Closed (Phase 11.1): Any cached AST failing `validateCompiledAst()`,
+ *   returning `INCOMPLETE_TRANSLATION`, or with `fullySupported !== true` returns empty sets.
+ * - All-or-Nothing (Rulebook pp. 12–13): `UNAVAILABLE` clauses (0 targets, 0 legal costs,
+ *   unmet conditions) are cleanly skipped with zero prompts queued and zero `GameState` mutation.
+ */
+export function evaluateCachedAiTriggeredClauses(
+  state: GameState,
+  source: CardInstance,
+  event: GameEvent,
+  options?: { cache?: EffectCache }
+): EvaluatedAiTriggers {
+  const empty: EvaluatedAiTriggers = { ready: [], interactive: [] };
+  const card = source.card;
+  const effectText = normalizeCardText(card.mainEffect ?? '');
+  if (!effectText) return empty;
+  if (classifyCard(card).status === 'VERIFIED_WORKING') return empty;
+  if (!modeAllowsAutoExecution(getRuntimeExecutionMode(card.printId))) return empty;
+
+  const cache = options?.cache ?? getRuntimeEffectCache();
+  const context = currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID);
+  const lookup = cache.get(card.printId, effectText, context);
+  if (!lookup.hit || lookup.entry.status !== 'COMPILE_CANDIDATE' || !lookup.entry.ast) return empty;
+
+  const validated = validateRuntimeAstForCard(lookup.entry.ast, card);
+  if (validated.ok === false) return empty;
+  const ast = validated.ast;
+
+  const subjectId = extractEventSubjectId(event);
+  const ready: TriggerAbility[] = [];
+  const interactive: InteractiveTriggerCandidate[] = [];
+
+  ast.clauses.forEach((clause, clauseIndex) => {
+    if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') return;
+    if (isActivatedAstClause(clause)) return;
+    if (clause.effects.length === 0) return;
+
+    const spec = mapAiClauseToTriggerSpec(clause, card);
+    if (!spec || spec.eventType !== event.type) return;
+    if (spec.phase && (event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') && event.phase !== spec.phase) {
+      return;
+    }
+
+    const adapterContext: AstAdapterContext = {
+      actorId: source.controllerId,
+      sourceInstanceId: source.instanceId,
+      sourceCardType: card.type,
+      ...(subjectId ? { eventSubjectInstanceId: subjectId } : {})
+    };
+
+    const req = analyzeAstClauseRequirements(state, ast, clauseIndex, adapterContext);
+    if (req.status === 'UNAVAILABLE' || req.status === 'UNSUPPORTED') {
+      return;
+    }
+
+    if (req.status === 'NEEDS_INPUT') {
+      const promptKind: InteractiveTriggerPromptKind = req.modalPrompt
+        ? 'MODAL'
+        : req.costPrompt
+          ? 'COST'
+          : req.dicePrompt
+            ? 'DICE'
+            : 'TARGET';
+      interactive.push({
+        id: `ai-ast:${source.instanceId}:${clauseIndex}`,
+        eventType: spec.eventType,
+        ...(clause.timing?.frequency === 'ONCE_PER_TURN' ? { frequency: 'ONCE_PER_TURN' as const } : {}),
+        sourceInstanceId: source.instanceId,
+        controllerId: source.controllerId,
+        card,
+        clauseIndex,
+        ast,
+        promptKind,
+        ...(spec.actorRelation ? { actorRelation: spec.actorRelation } : {}),
+        ...(spec.eventSubject ? { eventSubject: spec.eventSubject } : {}),
+        ...(spec.requiresExactGemPaid ? { requiresExactGemPaid: true } : {}),
+        ...(spec.requiresPaidCost ? { requiresPaidCost: true } : {}),
+        ...(spec.requiresDestroyedDefender ? { requiresDestroyedDefender: true } : {}),
+        ...(spec.requiresConstructDestroyed ? { requiresConstructDestroyed: true } : {}),
+        ...(spec.phase ? { phase: spec.phase } : {}),
+        ...(spec.allowedZones ? { allowedZones: spec.allowedZones } : {}),
+        ...(subjectId ? { eventSubjectInstanceId: subjectId } : {})
+      });
+      return;
+    }
+
+    const compiled = compileAstClauseToEffectPlan(state, ast, clauseIndex, adapterContext);
+    if (!compiled.ok || !compiled.plan || compiled.plan.effects.length === 0) return;
+
+    ready.push({
+      id: `ai-ast:${source.instanceId}:${clauseIndex}`,
+      eventType: spec.eventType,
+      ...(clause.timing?.frequency === 'ONCE_PER_TURN' ? { frequency: 'ONCE_PER_TURN' as const } : {}),
+      ...(spec.actorRelation ? { actorRelation: spec.actorRelation } : {}),
+      ...(spec.eventSubject ? { eventSubject: spec.eventSubject } : {}),
+      ...(spec.requiresExactGemPaid ? { requiresExactGemPaid: true } : {}),
+      ...(spec.requiresPaidCost ? { requiresPaidCost: true } : {}),
+      ...(spec.requiresDestroyedDefender ? { requiresDestroyedDefender: true } : {}),
+      ...(spec.requiresConstructDestroyed ? { requiresConstructDestroyed: true } : {}),
+      ...(spec.phase ? { phase: spec.phase } : {}),
+      ...(spec.allowedZones ? { allowedZones: spec.allowedZones } : {}),
+      ...(compiled.plan.conditions?.length ? { conditions: compiled.plan.conditions } : {}),
+      ...(compiled.plan.costs?.length ? { costs: compiled.plan.costs } : {}),
+      effects: compiled.plan.effects
+    });
+  });
+
+  return { ready, interactive };
+}
+
+/**
+ * Backward-compatible synchronous helper returning ready-to-execute AI `TriggerAbility[]`.
+ */
+export function resolveCachedAiTriggeredClauses(
+  state: GameState,
+  source: CardInstance,
+  event: GameEvent,
+  options?: { cache?: EffectCache }
+): TriggerAbility[] {
+  return evaluateCachedAiTriggeredClauses(state, source, event, options).ready;
 }
 
 export interface ActivatedClauseInspectorEntry {
@@ -568,7 +886,18 @@ export async function attemptInteractivePlacementResolution(
 
   let ast = options.ast;
   let astSource: 'CACHE' | 'NETWORK' = 'CACHE';
-  if (!ast) {
+  if (ast) {
+    const validated = validateRuntimeAstForCard(ast, card);
+    if (validated.ok === false) {
+      return {
+        outcome: 'MANUAL',
+        state,
+        code: validated.code,
+        reason: thaiFallbackReason(validated.code, validated.reason)
+      };
+    }
+    ast = validated.ast;
+  } else {
     const loaded = await compileCardAstForRuntime(card, options);
     if (loaded.ok === false) {
       return { outcome: 'MANUAL', state, code: loaded.code, reason: loaded.reason };
@@ -593,10 +922,12 @@ export async function attemptInteractivePlacementResolution(
   let registeredContinuous = 0;
 
   const isResuming = options.startClauseIndex !== undefined;
-  const triggerEvent: AiAvatarTriggerEvent | undefined = card.type === 'Avatar'
-    ? (options.triggerEvent ?? 'AVATAR_SUMMONED')
-    : undefined;
-  const shouldRegisterContinuous = !isResuming && (card.type !== 'Avatar' || triggerEvent === 'AVATAR_SUMMONED');
+  const effectiveTriggerEvent: AiTriggerEvent | undefined =
+    options.triggerEvent ?? (card.type === 'Avatar' ? 'AVATAR_SUMMONED' : undefined);
+  const isInitialPlacementCall =
+    !isResuming &&
+    (card.type === 'Avatar' ? effectiveTriggerEvent === 'AVATAR_SUMMONED' : options.triggerEvent === undefined);
+  const shouldRegisterContinuous = isInitialPlacementCall;
   const hasContinuous = shouldRegisterContinuous && ast.clauses.some(clause => clause.continuousEffects.length > 0);
   if (hasContinuous) {
     const registration = registerAstContinuousEffects(workingState, ast, context);
@@ -616,39 +947,27 @@ export async function attemptInteractivePlacementResolution(
   }
 
   // Placement/cast/trigger one-shot clauses exclude CONTINUOUS and ACTIVATED/ONCE_PER_TURN
-  // (activated abilities are triggered later via "สั่งใช้ความสามารถ").
+  // (activated abilities are triggered later via "สั่งใช้ความสามารถ"), and strictly filter
+  // event-triggered / phase-triggered clauses across ALL card types so deferred triggers
+  // wait for their real Rulebook Ver. 3.2 event timing.
   const immediateClauseIndices: number[] = [];
   ast.clauses.forEach((clause, index) => {
     if (options.startClauseIndex !== undefined && index < options.startClauseIndex) return;
     if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') return;
     if (isActivatedAstClause(clause)) return;
     if (clause.effects.length === 0) return;
-    if (card.type === 'Avatar') {
-      if (triggerEvent === 'ATTACK_DECLARED') {
-        if (clause.timing?.event !== 'ATTACK_DECLARED' && clause.timing?.event !== 'BATTLE_STARTED') return;
-      } else if (triggerEvent === 'AVATAR_DESTROYED') {
-        if (clause.timing?.event !== 'AVATAR_DESTROYED' && clause.timing?.event !== 'AVATAR_DESTROYED_IN_BATTLE') return;
-      } else {
-        // AVATAR_SUMMONED: non-summon events (e.g. AVATAR_DESTROYED, ATTACK_DECLARED) wait for their event.
-        if (clause.timing?.event &&
-          clause.timing.event !== 'AVATAR_SUMMONED' && clause.timing.event !== 'EXACT_COST') {
-          return;
-        }
-        if (options.includeJuti === false &&
-          (clause.timing?.event === 'EXACT_COST' || /^\s*จุติ/.test(clause.sourceText))) {
-          return;
-        }
-      }
-    }
+    if (!clauseMatchesPlacementOrTrigger(card, clause, effectiveTriggerEvent, options.includeJuti)) return;
     immediateClauseIndices.push(index);
   });
 
   if (immediateClauseIndices.length === 0) {
-    if (card.type === 'Avatar' && (triggerEvent === 'ATTACK_DECLARED' || triggerEvent === 'AVATAR_DESTROYED')) {
+    const isExplicitDeferredEvent =
+      options.triggerEvent !== undefined && !(card.type === 'Avatar' && options.triggerEvent === 'AVATAR_SUMMONED');
+    if (isExplicitDeferredEvent) {
       return {
         outcome: 'SKIPPED',
         state: workingState,
-        reason: `ไม่พบความสามารถจังหวะ ${triggerEvent} ในผลคอมไพล์ของ "${card.name}"`
+        reason: `ไม่พบความสามารถจังหวะ ${options.triggerEvent} ในผลคอมไพล์ของ "${card.name}"`
       };
     }
     return {
@@ -763,7 +1082,11 @@ export async function attemptRuntimeCardResolution(
     if (entry.status === 'COMPILED_UNVERIFIED') {
       return manualOutcome(state, 'AI_COMPILE_UNVERIFIED', entry.failureReasons.join(' | '));
     }
-    ast = entry.ast;
+    const cacheValidation = validateRuntimeAstForCard(entry.ast, card);
+    if (cacheValidation.ok === false) {
+      return manualOutcome(state, cacheValidation.code, cacheValidation.reason);
+    }
+    ast = cacheValidation.ast;
   } else {
     astSource = 'NETWORK';
     const response = await fetchCompileResponse(card.printId, options.fetchCompile);
@@ -819,6 +1142,366 @@ export async function attemptRuntimeCardResolution(
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------
+
+function validateRuntimeAstForCard(
+  ast: AiEffectAst,
+  card: Card
+): { ok: true; ast: AiEffectAst } | { ok: false; code: string; reason: string } {
+  const effectText = normalizeCardText(card.mainEffect ?? '');
+  if (!effectText) {
+    return { ok: false, code: 'EMPTY_EFFECT_TEXT', reason: 'การ์ดนี้ไม่มีข้อความความสามารถให้คอมไพล์' };
+  }
+  const validation = validateCompiledAst({
+    status: ast.status,
+    printId: ast.printId,
+    clauses: ast.clauses,
+    unsupportedReasons: ast.unsupportedReasons ?? []
+  }, effectText, card.printId);
+  if (!validation.ok || !validation.ast || validation.ast.fullySupported !== true || validation.ast.status !== 'COMPILE_CANDIDATE') {
+    const code = validation.reason === 'INCOMPLETE_TRANSLATION' ? 'INCOMPLETE_TRANSLATION' : 'AI_COMPILE_INVALID';
+    return {
+      ok: false,
+      code,
+      reason: validation.reason ?? 'AST_VALIDATION_FAILED'
+    };
+  }
+  return { ok: true, ast: rawAstOf(validation.ast) };
+}
+
+function extractEventSubjectId(event: GameEvent): string | undefined {
+  const instanceId = (event as { instanceId?: unknown }).instanceId;
+  if (typeof instanceId === 'string') return instanceId;
+  if (event.type === 'ATTACK_DECLARED' || event.type === 'BATTLE_ENDED') return event.attackerId;
+  if (event.type === 'ATTACK_TARGET_CONFIRMED') return event.targetId;
+  return undefined;
+}
+
+const REACT_NON_CAST_LIFECYCLE_EVENTS = new Set<string>([
+  'DECK_MILLED',
+  'CONSTRUCT_DESTROYED',
+  'ON_KILL_AVATAR',
+  'BATTLE_ENDED',
+  'LIFE_REVEALED',
+  'DUO_ENTERED',
+  'BEFORE_MAIN_PHASE',
+  'PHASE_STARTED',
+  'TURN_ENDED'
+]);
+
+function clauseMatchesExplicitAiTriggerEvent(
+  clause: AiEffectClause,
+  triggerEvent: AiTriggerEvent,
+  includeJuti?: boolean
+): boolean {
+  const event = clause.timing?.event;
+  const phase = clause.timing?.phase;
+  const mode = clause.timing?.mode;
+  switch (triggerEvent) {
+    case 'AVATAR_SUMMONED':
+      if (event !== 'AVATAR_SUMMONED' && event !== 'EXACT_COST') return false;
+      if (includeJuti === false && (event === 'EXACT_COST' || /^\s*จุติ/.test(clause.sourceText))) return false;
+      return true;
+    case 'ATTACK_DECLARED':
+    case 'BATTLE_STARTED':
+      return event === 'ATTACK_DECLARED' || event === 'BATTLE_STARTED';
+    case 'AVATAR_DESTROYED':
+      return event === 'AVATAR_DESTROYED' || event === 'AVATAR_DESTROYED_IN_BATTLE';
+    case 'AVATAR_DESTROYED_IN_BATTLE':
+      return event === 'AVATAR_DESTROYED_IN_BATTLE';
+    case 'ON_KILL_AVATAR':
+      return event === 'ON_KILL_AVATAR' || event === 'AVATAR_DESTROYED_IN_BATTLE';
+    case 'BATTLE_ENDED':
+      return event === 'BATTLE_ENDED' || event === 'ON_KILL_AVATAR' || event === 'AVATAR_DESTROYED_IN_BATTLE';
+    case 'CONSTRUCT_DESTROYED':
+      return event === 'CONSTRUCT_DESTROYED';
+    case 'DECK_MILLED':
+      return event === 'DECK_MILLED';
+    case 'LIFE_REVEALED':
+      return event === 'LIFE_REVEALED';
+    case 'MAGIC_PLAYED':
+      return event === 'MAGIC_PLAYED';
+    case 'DUO_ENTERED':
+      return event === 'DUO_ENTERED';
+    case 'START_MAIN_PHASE':
+      return event === 'BEFORE_MAIN_PHASE' ||
+        (event === 'PHASE_STARTED' && phase === 'MAIN') ||
+        (!event && phase === 'MAIN' && mode === 'AUTOMATIC');
+    case 'END_PHASE':
+      return event === 'TURN_ENDED' ||
+        (event === 'PHASE_STARTED' && phase === 'END') ||
+        (!event && phase === 'END');
+    case 'PHASE_STARTED':
+      return event === 'PHASE_STARTED' || event === 'BEFORE_MAIN_PHASE' || (!event && Boolean(phase));
+    case 'TURN_ENDED':
+      return event === 'TURN_ENDED' ||
+        (event === 'PHASE_STARTED' && phase === 'END') ||
+        (!event && phase === 'END');
+    default:
+      return false;
+  }
+}
+
+function clauseMatchesPlacementOrTrigger(
+  card: Card,
+  clause: AiEffectClause,
+  effectiveTriggerEvent: AiTriggerEvent | undefined,
+  includeJuti?: boolean
+): boolean {
+  const event = clause.timing?.event;
+  const phase = clause.timing?.phase;
+  const mode = clause.timing?.mode;
+
+  // Explicit trigger event on any card type (or Avatar summon/attack/destroy/etc.)
+  if (effectiveTriggerEvent !== undefined) {
+    if (card.type === 'Avatar' && effectiveTriggerEvent === 'AVATAR_SUMMONED') {
+      // On Avatar summon: block non-summon lifecycle events and phase triggers.
+      if (event && event !== 'AVATAR_SUMMONED' && event !== 'EXACT_COST') return false;
+      if (!event && phase && (phase !== 'MAIN' || mode === 'AUTOMATIC')) return false;
+      if (includeJuti === false && (event === 'EXACT_COST' || /^\s*จุติ/.test(clause.sourceText))) return false;
+      return true;
+    }
+    return clauseMatchesExplicitAiTriggerEvent(clause, effectiveTriggerEvent, includeJuti);
+  }
+
+  // Non-Avatar placement/cast timing (Construct, Land Magic, Modification Magic, Normal/React Magic):
+  if (card.type === 'Construct' || card.subtype === 'Land' || card.subtype === 'Modification') {
+    // Permanents MUST NOT fire event-triggered or phase-triggered clauses during initial placement.
+    if (event) return false;
+    if (phase) return false;
+    return true;
+  }
+
+  if (card.type === 'Magic' && card.subtype === 'React') {
+    // React Magic may carry its cast-window event (e.g. ATTACK_DECLARED / AVATAR_SUMMONED),
+    // but must never fire non-cast lifecycle triggers or Draw/End phase triggers on cast.
+    if (event && REACT_NON_CAST_LIFECYCLE_EVENTS.has(event)) return false;
+    if (phase === 'END' || phase === 'DRAW') return false;
+    return true;
+  }
+
+  // Normal Magic (and other non-permanent casts): never fire deferred event or phase triggers on cast.
+  if (event) return false;
+  if (phase && (phase === 'END' || phase === 'DRAW' || mode === 'AUTOMATIC')) return false;
+  return true;
+}
+
+interface BridgedTriggerSpec {
+  eventType: GameEvent['type'];
+  actorRelation?: 'SELF' | 'OPPONENT';
+  eventSubject?: 'SOURCE' | 'SOURCE_OR_TARGET';
+  requiresExactGemPaid?: boolean;
+  requiresPaidCost?: boolean;
+  requiresDestroyedDefender?: boolean;
+  requiresConstructDestroyed?: boolean;
+  phase?: import('../types').Phase;
+  allowedZones?: TriggerSourceZone[];
+}
+
+function inferPhaseActorRelation(clause: AiEffectClause): 'SELF' | 'OPPONENT' | undefined {
+  if (clause.timing?.actorRelation) return clause.timing.actorRelation;
+  const text = clause.sourceText;
+  if (/ผู้เล่นทุกคน|ทั้งสองฝ่าย|ทุกเทิร์น|ของทั้ง\s*2\s*ฝ่าย/.test(text)) return undefined;
+  if (/ฝ่ายตรงข้าม/.test(text.split(':')[0] ?? text)) return 'OPPONENT';
+  // Rulebook Ver. 3.2 p. 24: phase/turn triggers without explicit player default to controller's turn.
+  return 'SELF';
+}
+
+function inferAllowedZones(clause: AiEffectClause): TriggerSourceZone[] | undefined {
+  const prefix = clause.sourceText.split(':')[0] ?? clause.sourceText;
+  if (/Magic\s*Zone/i.test(prefix)) {
+    return ['avatarZone', 'constructZone', 'magicZone', 'landMagicZone', 'attached'];
+  }
+  return undefined;
+}
+
+function mapAiClauseToTriggerSpec(clause: AiEffectClause, card: Card): BridgedTriggerSpec | null {
+  const timing = clause.timing;
+  if (!timing) return null;
+  const prefix = clause.sourceText.split(':')[0] ?? clause.sourceText;
+  const allowedZones = inferAllowedZones(clause);
+  const explicitEvent = timing.event;
+
+  if (!explicitEvent) {
+    if (!timing.phase) return null;
+    return {
+      eventType: 'PHASE_STARTED',
+      phase: timing.phase,
+      actorRelation: inferPhaseActorRelation(clause),
+      ...(allowedZones ? { allowedZones } : {})
+    };
+  }
+
+  switch (explicitEvent) {
+    case 'AVATAR_SUMMONED':
+      return {
+        eventType: 'AVATAR_SUMMONED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : (/^\s*จุติ/.test(clause.sourceText) || (card.type === 'Avatar' && /ใบนี้/.test(prefix)))
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(/^\s*จุติ/.test(clause.sourceText) ? { requiresPaidCost: true } : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'EXACT_COST':
+      return {
+        eventType: 'AVATAR_SUMMONED',
+        requiresExactGemPaid: true,
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : card.type === 'Avatar'
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'AVATAR_DESTROYED':
+      return {
+        eventType: 'AVATAR_DESTROYED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : (/^\s*คำสั่งเสีย/.test(clause.sourceText) || (card.type === 'Avatar' && /ใบนี้/.test(prefix)))
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'AVATAR_DESTROYED_IN_BATTLE':
+      if (/ถูกทำลาย/.test(prefix)) {
+        return {
+          eventType: 'AVATAR_DESTROYED',
+          ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+          eventSubject: timing.eventSubject ?? 'SOURCE',
+          ...(allowedZones ? { allowedZones } : {})
+        };
+      }
+      return {
+        eventType: 'BATTLE_ENDED',
+        requiresDestroyedDefender: true,
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : card.type === 'Avatar'
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'ON_KILL_AVATAR':
+      return {
+        eventType: 'BATTLE_ENDED',
+        requiresDestroyedDefender: true,
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : card.type === 'Avatar'
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'ATTACK_DECLARED':
+    case 'BATTLE_STARTED':
+      return {
+        eventType: 'ATTACK_DECLARED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : (card.type === 'Avatar' && /ใบนี้|เมื่อโจมตี|เมื่อต่อสู้/.test(prefix))
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'BATTLE_ENDED':
+      return {
+        eventType: 'BATTLE_ENDED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : (card.type === 'Avatar' && /ใบนี้/.test(prefix))
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'DECK_MILLED':
+      return {
+        eventType: 'DECK_MILLED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : /ใบนี้|นี้ถูกธรณีสูบ|ตกนรกจากกอง/.test(prefix)
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'CONSTRUCT_DESTROYED':
+      return {
+        eventType: 'CONSTRUCT_LEFT',
+        requiresConstructDestroyed: true,
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : (card.type === 'Construct' && /ใบนี้/.test(prefix))
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'LIFE_REVEALED':
+      return {
+        eventType: 'LIFE_REVEALED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject ? { eventSubject: timing.eventSubject } : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'MAGIC_PLAYED':
+      return {
+        eventType: 'MAGIC_PLAYED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject ? { eventSubject: timing.eventSubject } : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'DUO_ENTERED':
+      return {
+        eventType: 'DUO_ENTERED',
+        ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
+        ...(timing.eventSubject
+          ? { eventSubject: timing.eventSubject }
+          : card.type === 'Avatar'
+            ? { eventSubject: 'SOURCE' as const }
+            : {}),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'BEFORE_MAIN_PHASE':
+      return {
+        eventType: 'PHASE_STARTED',
+        phase: 'MAIN',
+        actorRelation: inferPhaseActorRelation(clause),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'PHASE_STARTED':
+      return {
+        eventType: 'PHASE_STARTED',
+        ...(timing.phase ? { phase: timing.phase } : {}),
+        actorRelation: inferPhaseActorRelation(clause),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    case 'TURN_ENDED':
+      if (timing.phase === 'END' && /End\s*Phase/i.test(prefix)) {
+        return {
+          eventType: 'PHASE_STARTED',
+          phase: 'END',
+          actorRelation: inferPhaseActorRelation(clause),
+          ...(allowedZones ? { allowedZones } : {})
+        };
+      }
+      return {
+        eventType: 'TURN_ENDED',
+        actorRelation: inferPhaseActorRelation(clause),
+        ...(allowedZones ? { allowedZones } : {})
+      };
+    default:
+      return null;
+  }
+}
 
 type FetchOutcome =
   | { kind: 'FALLBACK'; reason: string }
@@ -1001,6 +1684,7 @@ const THAI_FALLBACK_REASONS: Record<string, string> = {
   AI_COMPILE_NEEDS_MANUAL: 'AI แปลความสามารถการ์ดนี้ไม่ได้ครบถ้วน — เปิดตัวแก้ผลด้วยมือ',
   AI_COMPILE_UNVERIFIED: 'ผลคอมไพล์ AI ยังมีส่วนที่ไม่ยืนยัน — เปิดตัวแก้ผลด้วยมือ',
   AI_COMPILE_INVALID: 'ผลจาก AI ไม่ผ่านการตรวจสอบ schema — เปิดตัวแก้ผลด้วยมือ',
+  INCOMPLETE_TRANSLATION: 'ผลจาก AI แปลความสามารถไม่ครบทุกส่วนตามข้อความการ์ด — เปิดตัวแก้ผลด้วยมือ',
   AI_EXECUTION_MODE_BLOCKED: 'การ์ดนี้ถูกตั้งค่าให้แก้ผลด้วยมือ — เปิดตัวแก้ผลด้วยมือ',
   AI_AST_MIXED_CLAUSES: 'ผลคอมไพล์ผสมผลชั่วขณะและผลต่อเนื่อง — เปิดตัวแก้ผลด้วยมือ'
 };

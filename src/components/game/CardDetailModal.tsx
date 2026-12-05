@@ -30,6 +30,10 @@ interface CardDetailModalProps {
   onActivateAiClause?: (clauseIndex: number) => void;
   /** Clears cached failure and retries AI compilation for this card. */
   onRetryAiCompile?: () => void;
+  /** Phase 11.2b: Legal Duo partners on controller's Avatar Zone during Main Phase (Rulebook pp. 20–21). */
+  duoPartners?: CardInstance[];
+  /** Triggered when the player declares Duo Status with a compatible partner Avatar. */
+  onDeclareDuo?: (partnerInstanceId: string) => void;
 }
 
 /**
@@ -48,7 +52,9 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   aiCompiling,
   aiActivationMessage,
   onActivateAiClause,
-  onRetryAiCompile
+  onRetryAiCompile,
+  duoPartners,
+  onDeclareDuo
 }) => {
   const dialogRef = useDialogA11y({ isOpen: Boolean(cardInstance), onClose });
   if (!cardInstance) return null;
@@ -293,6 +299,28 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Phase 11.2b: Duo Status declaration (Rulebook Ver. 3.2 pp. 20–21) */}
+          {duoPartners && duoPartners.length > 0 && onDeclareDuo && (
+            <div className="rounded-lg border border-pink-400/50 bg-pink-950/30 p-2.5 space-y-2">
+              <div className="text-[11px] font-bold text-pink-200">
+                ประกาศสถานะคู่หู (Duo) — เลือกคู่หูบน Avatar Zone
+              </div>
+              <div className="space-y-1.5">
+                {duoPartners.map(partner => (
+                  <button
+                    key={partner.instanceId}
+                    type="button"
+                    onClick={() => onDeclareDuo(partner.instanceId)}
+                    className="w-full rounded-lg bg-pink-600 hover:bg-pink-500 px-3 py-1.5 text-xs font-bold text-white transition flex items-center justify-between"
+                  >
+                    <span>ประกาศคู่หูกับ &quot;{partner.nameOverride ?? partner.card.name}&quot;</span>
+                    <span className="text-[10px] opacity-90">POWER {partner.card.power}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

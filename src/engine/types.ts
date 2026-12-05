@@ -631,6 +631,28 @@ export interface PendingTopDeckGuess {
   commandId?: string;
 }
 
+export type InteractiveTriggerPromptKind = 'TARGET' | 'COST' | 'MODAL' | 'DICE';
+
+/**
+ * Phase 11.2b: Synchronous queue entry for a Phase 11.1-validated AI trigger
+ * whose clause passed All-or-Nothing preflight with `NEEDS_INPUT` (target, cost,
+ * modal choice, or dice roll) and awaits controller selection via UI.
+ */
+export interface PendingInteractiveTrigger {
+  id: string;
+  eventId: string;
+  sourceInstanceId: string;
+  card: Card;
+  controllerId: string;
+  eventType: import('./gameEvents').GameEvent['type'];
+  clauseIndex: number;
+  ast: import('./ai/effectAst').AiEffectAst;
+  promptKind: InteractiveTriggerPromptKind;
+  frequency?: 'EACH_EVENT' | 'ONCE_PER_TURN';
+  eventSubjectInstanceId?: string;
+  turnNumber: number;
+}
+
 export interface GameState {
   id: string;
   mode: 'DUEL' | 'AD_MUA';
@@ -712,6 +734,8 @@ export interface GameState {
   triggerLoopCounts?: Record<string, number>;
   /** Event ids already fully dispatched to triggers, preventing duplicate/reentrant loops. */
   processedTriggerEventIds?: string[];
+  /** Phase 11.2b: Synchronous queue of NEEDS_INPUT AI-bridged triggers awaiting controller selection. */
+  pendingInteractiveTriggers?: PendingInteractiveTrigger[];
   /** Activated protection attempts already used for a particular leaving-card event. */
   preventionAttempts?: string[];
   /**

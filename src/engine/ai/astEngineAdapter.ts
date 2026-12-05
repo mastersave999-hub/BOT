@@ -1758,7 +1758,11 @@ export interface ActiveFieldSource {
 }
 
 export function isActivatedAstClause(clause: AiEffectClause): boolean {
-  return clause.timing?.mode === 'ACTIVATED' || clause.timing?.frequency === 'ONCE_PER_TURN';
+  if (clause.timing?.mode === 'ACTIVATED') return true;
+  return clause.timing?.frequency === 'ONCE_PER_TURN' &&
+    clause.timing?.mode !== 'AUTOMATIC' &&
+    !clause.timing?.event &&
+    (!clause.timing?.phase || clause.timing.phase === 'MAIN');
 }
 
 export function findActiveFieldSource(state: GameState, sourceInstanceId: string): ActiveFieldSource | undefined {

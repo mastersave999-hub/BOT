@@ -44,14 +44,20 @@ import {
   confirmAttackTarget,
   confirmAttackTargetStep3,
   declareAttack,
+  declareDuo,
   describeShieldRedirect,
   enterCombatStep5,
+  getLegalDuoPartnerIds,
   isUnityBlockedByConstruct,
   payCombatKeyword,
   resolveDeclaredBattle,
   validateAttackTarget
 } from '../../engine/combatKeywords';
-import { dispatchTriggersForEvent } from '../../engine/triggerEngine';
+import {
+  dismissPendingInteractiveTrigger,
+  dispatchTriggersForEvent,
+  resolvePendingInteractiveTrigger
+} from '../../engine/triggerEngine';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat } from '../../engine/combatEngine';
 import {
   parseCardAbility,
@@ -93,13 +99,17 @@ import {
   compileCardAstForRuntime,
   inspectCompiledActivatedClauses,
   invalidateRuntimeCardCache,
+  isPrewarmTriggerCandidate,
   peekRuntimeCompileStatus,
+  prepareAiTriggerAstForEvent,
+  prewarmTriggerCandidates,
   shouldAttemptAiResolution,
   type ActivatedClauseInspectorEntry,
+  type AiTriggerEvent,
   type AiAvatarTriggerEvent
 } from '../../engine/ai/runtimeFallback';
 import type { AiEffectAst } from '../../engine/ai/effectAst';
-import { executeAstClause, findActiveFieldSource } from '../../engine/ai/astEngineAdapter';
+import { analyzeAstClauseRequirements, executeAstClause, findActiveFieldSource } from '../../engine/ai/astEngineAdapter';
 import { AiInteractivePromptModal, type PendingAiInteractivePrompt } from './AiInteractivePromptModal';
 import {
   deriveLegalActivatedAbilities,
@@ -836,6 +846,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [manualResolution, setManualResolution] = useState<{ instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING'; fallbackReason?: string } | null>(null);
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
   const handledAiDestroyEventsRef = useRef<Set<string>>(new Set());
+  const prewarmedGameIdRef = useRef<string | null>(null);
   // Always-current GameState ref so async AI compile completions execute against the live board
   // instead of silently dropping on `current === snapshot` race conditions.
   const latestGameStateRef = useRef<GameState>(gameState);
@@ -1746,9 +1757,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         enqueueStrikeEvents(freshEngineEvents);
         if (activeRuleMode === 'HYBRID' && !winnerName && (!link || isHost)) {
           for (const ev of freshEngineEvents) {
+            // Helper: skip if triggerEngine already queued/chained this event for the source card
+            const alreadyHandledByEngine = (instanceId: string) =>
+              (gameState.pendingInteractiveTriggers ?? []).some(
+                t => t.eventId === ev.eventId && t.sourceInstanceId === instanceId
+              ) ||
+              (gameState.reactionWindow?.chain ?? []).some(
+                entry => entry.entryType === 'TRIGGER_ABILITY' && entry.eventId === ev.eventId && entry.sourceCardId === instanceId
+              );
+
             if (ev.type === 'AVATAR_DESTROYED' && ev.controllerId === meId && !ev.wasAbilitiesBlanked) {
               if (handledAiDestroyEventsRef.current.has(ev.eventId)) continue;
               handledAiDestroyEventsRef.current.add(ev.eventId);
+              if (alreadyHandledByEngine(ev.instanceId)) continue;
               const ownerPlayer = gameState.players[ev.ownerId];
               const destroyedInstance = ownerPlayer?.hell.find(c => c.instanceId === ev.instanceId);
               if (!destroyedInstance) continue;
@@ -1758,10 +1779,42 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 shouldAttemptAiResolution(destroyedInstance.card) &&
                 detectAvatarTriggerHints(destroyedInstance.card).hasOnDestroy
               ) {
+                if (peekRuntimeCompileStatus(destroyedInstance.card).status === 'NOT_COMPILED') {
+                  void prepareAiTriggerAstForEvent(destroyedInstance.card);
+                }
                 offerAiResolutionOrManual(destroyedInstance, gameState, destroyClassification, 'ABILITY', {
                   triggerEvent: 'AVATAR_DESTROYED',
                   requireMatchedTrigger: true
                 });
+              }
+            } else if (ev.type === 'CONSTRUCT_LEFT' && ev.destroyed === true && ev.playerId === meId) {
+              if (handledAiDestroyEventsRef.current.has(ev.eventId)) continue;
+              handledAiDestroyEventsRef.current.add(ev.eventId);
+              if (alreadyHandledByEngine(ev.instanceId)) continue;
+              const destroyedConstruct = gameState.players[ev.playerId]?.hell.find(c => c.instanceId === ev.instanceId);
+              if (
+                destroyedConstruct &&
+                isPrewarmTriggerCandidate(destroyedConstruct.card) &&
+                peekRuntimeCompileStatus(destroyedConstruct.card).status === 'NOT_COMPILED'
+              ) {
+                void prepareAiTriggerAstForEvent(destroyedConstruct.card);
+                showNotification(`"${destroyedConstruct.card.name}" ยังไม่ถูกคอมไพล์ล่วงหน้า — กำลังเก็บลงแคช สามารถใช้ Manual Resolver แก้ผลรอบนี้ได้`);
+              }
+            } else if (ev.type === 'DECK_MILLED' && ev.playerId === meId) {
+              if (handledAiDestroyEventsRef.current.has(ev.eventId)) continue;
+              handledAiDestroyEventsRef.current.add(ev.eventId);
+              const playerHell = gameState.players[ev.playerId]?.hell ?? [];
+              for (const milledId of ev.cardInstanceIds) {
+                if (alreadyHandledByEngine(milledId)) continue;
+                const milledCard = playerHell.find(c => c.instanceId === milledId);
+                if (
+                  milledCard &&
+                  isPrewarmTriggerCandidate(milledCard.card) &&
+                  peekRuntimeCompileStatus(milledCard.card).status === 'NOT_COMPILED'
+                ) {
+                  void prepareAiTriggerAstForEvent(milledCard.card);
+                  showNotification(`"${milledCard.card.name}" ถูกธรณีสูบก่อนคอมไพล์ล่วงหน้า — กำลังเก็บลงแคช สามารถใช้ Manual Resolver แก้ผลรอบนี้ได้`);
+                }
               }
             }
           }
@@ -1933,7 +1986,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     classification: CardClassification,
     logType = 'MAGIC',
     aiOptions?: {
-      triggerEvent?: AiAvatarTriggerEvent;
+      triggerEvent?: AiTriggerEvent;
       includeJuti?: boolean;
       requireMatchedTrigger?: boolean;
       finalizeMagicCast?: boolean;
@@ -2246,6 +2299,52 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     setPendingAiPrompt(null);
     const chosenModalIndex = selection.selectedModalOptionIndex ?? prompt.selectedModalOptionIndex;
     const rolledDice = selection.diceRollResults?.length ? selection.diceRollResults : prompt.diceRollResults;
+    if (prompt.mode === 'TRIGGER' && prompt.pendingTriggerId) {
+      const liveBase = latestGameStateRef.current.id === prompt.baseState.id
+        ? latestGameStateRef.current
+        : prompt.baseState;
+      const triggerResult = resolvePendingInteractiveTrigger(liveBase, prompt.pendingTriggerId, {
+        actorId: meId,
+        costInstanceIds: selection.costInstanceIds,
+        selectedTargetIds: selection.selectedTargetIds,
+        ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {}),
+        ...(rolledDice?.length ? { diceRollResults: rolledDice } : {})
+      });
+      if (triggerResult.status === 'RESOLVED') {
+        const diceLog = rolledDice?.length ? [`🎲 ${me.name} ทอยลูกเต๋าได้ [${rolledDice.join(', ')}]`] : [];
+        const logged = appendLogs(
+          recomputeContinuousAuras(triggerResult.state),
+          [...diceLog, ...triggerResult.logs],
+          prompt.logType
+        );
+        setGameState(openAvatarSummonedWindowForNewAvatars(liveBase, logged));
+        showNotification(`AI แก้ผล Trigger "${prompt.sourceCard.card.name}" สำเร็จ`);
+        return;
+      }
+      if (triggerResult.status === 'NEEDS_INPUT') {
+        setPendingAiPrompt({
+          ...prompt,
+          requirements: triggerResult.requirements,
+          baseState: triggerResult.state,
+          ...(chosenModalIndex !== undefined ? { selectedModalOptionIndex: chosenModalIndex } : {}),
+          ...(rolledDice?.length ? { diceRollResults: rolledDice } : {})
+        });
+        return;
+      }
+      if (triggerResult.status === 'UNAVAILABLE') {
+        setGameState(triggerResult.state);
+        showNotification(triggerResult.reason);
+        return;
+      }
+      if (triggerResult.status === 'MANUAL') {
+        setGameState(triggerResult.state);
+        showNotification(triggerResult.reason);
+        openManualOverrideEscapeHatch(prompt.sourceCard, triggerResult.reason);
+        return;
+      }
+      showNotification(triggerResult.reason);
+      return;
+    }
     if (prompt.mode === 'ACTIVATE') {
       executeAiActivatedAction(prompt.sourceCard, prompt.ast, prompt.requirements.clauseIndex, {
         ...selection,
@@ -2309,6 +2408,119 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         openManualOverrideEscapeHatch(prompt.sourceCard, outcome.reason);
       }
     });
+  };
+
+  // Phase 11.2b: Non-blocking deck AST pre-warm on match load so Hell/Mill/Destroy
+  // triggers on unverified cards are cached before they leave the Deck.
+  useEffect(() => {
+    if (activeRuleMode !== 'HYBRID') return;
+    if (prewarmedGameIdRef.current === gameState.id) return;
+    prewarmedGameIdRef.current = gameState.id;
+    const snapshot = latestGameStateRef.current;
+    const cards: Card[] = [];
+    for (const player of Object.values(snapshot.players)) {
+      for (const zone of [
+        player.deck,
+        player.hand,
+        player.avatarZone,
+        player.constructZone,
+        player.magicZone,
+        player.hell,
+        player.darkDimension
+      ]) {
+        for (const inst of zone) cards.push(inst.card);
+      }
+    }
+    if (snapshot.landMagicZone) cards.push(snapshot.landMagicZone.card);
+    void prewarmTriggerCandidates(cards, { concurrency: 2 });
+  }, [gameState.id, activeRuleMode]);
+
+  // Phase 11.2b: Observe `GameState.pendingInteractiveTriggers` and pop one prompt
+  // at a time strictly for the owning controller (`head.controllerId === meId`).
+  useEffect(() => {
+    if (pendingAiPrompt || winnerName || gameState.reactionWindow) return;
+    const head = gameState.pendingInteractiveTriggers?.[0];
+    if (!head || head.controllerId !== meId) return;
+
+    const findSourceInstance = (): CardInstance => {
+      for (const player of Object.values(gameState.players)) {
+        for (const zone of [player.avatarZone, player.constructZone, player.magicZone, player.hell, player.darkDimension, player.hand]) {
+          const hit = zone.find(card => card.instanceId === head.sourceInstanceId);
+          if (hit) return hit;
+        }
+      }
+      if (gameState.landMagicZone?.instanceId === head.sourceInstanceId) return gameState.landMagicZone;
+      return {
+        instanceId: head.sourceInstanceId,
+        card: head.card,
+        ownerId: head.controllerId,
+        controllerId: head.controllerId,
+        isRested: false,
+        isFaceUp: true,
+        layerModifiers: [],
+        attachedInstances: []
+      };
+    };
+
+    const req = analyzeAstClauseRequirements(gameState, head.ast, head.clauseIndex, {
+      actorId: head.controllerId,
+      sourceInstanceId: head.sourceInstanceId,
+      sourceCardType: head.card.type,
+      ...(head.eventSubjectInstanceId ? { eventSubjectInstanceId: head.eventSubjectInstanceId } : {})
+    });
+
+    if (req.status === 'NEEDS_INPUT') {
+      const sourceCard = findSourceInstance();
+      setPendingAiPrompt({
+        sourceCard,
+        ast: head.ast,
+        requirements: req,
+        mode: 'TRIGGER',
+        logType: 'ABILITY',
+        baseState: gameState,
+        pendingTriggerId: head.id
+      });
+      showNotification(
+        req.modalPrompt
+          ? `Trigger "${head.card.name}": กรุณาเลือกปฏิบัติ`
+          : `Trigger "${head.card.name}": กรุณาเลือก Cost / เป้าหมาย`
+      );
+      return;
+    }
+
+    if (req.status === 'READY') {
+      const autoRes = resolvePendingInteractiveTrigger(gameState, head.id, { actorId: meId });
+      if (autoRes.status === 'RESOLVED') {
+        setGameState(prev => appendLogs(recomputeContinuousAuras(autoRes.state), autoRes.logs, 'ABILITY'));
+        return;
+      }
+      setGameState(prev => dismissPendingInteractiveTrigger(prev, head.id, meId));
+      return;
+    }
+
+    setGameState(prev => dismissPendingInteractiveTrigger(prev, head.id, meId));
+  }, [gameState, pendingAiPrompt, winnerName, meId]);
+
+  // Phase 11.2b: Authoritative Duo declaration handler (Rulebook Ver. 3.2 pp. 20–21)
+  // Emits `DUO_ENTERED` into `triggerEngine.ts` via `declareDuo()`.
+  const handleDeclareDuo = (sourceInstanceId: string, partnerInstanceId: string) => {
+    if (!isMyTurn || gameState.currentPhase !== 'MAIN' || gameState.reactionWindow || winnerName) return;
+    const paired = declareDuo(gameState, sourceInstanceId, partnerInstanceId);
+    if (!paired) {
+      showNotification('ไม่สามารถประกาศสถานะคู่หูระหว่าง Avatar ทั้งสองใบนี้ได้');
+      return;
+    }
+    const first = me.avatarZone.find(c => c.instanceId === sourceInstanceId);
+    const second = me.avatarZone.find(c => c.instanceId === partnerInstanceId);
+    setInspectedCard(null);
+    setGameState(
+      appendLogs(
+        recomputeContinuousAuras(paired),
+        [`${me.name} ประกาศสถานะคู่หู: "${first?.card.name ?? sourceInstanceId}" ♥ "${second?.card.name ?? partnerInstanceId}"`],
+        'ABILITY'
+      )
+    );
+    showNotification('ประกาศสถานะคู่หูสำเร็จ!');
   };
 
   // Phase 6: manual resolution is granular. The manual fallback is offered only when
@@ -6734,6 +6946,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           onCancel={() => {
             const prompt = pendingAiPrompt;
             setPendingAiPrompt(null);
+            if (prompt.mode === 'TRIGGER' && prompt.pendingTriggerId) {
+              setGameState(current => dismissPendingInteractiveTrigger(current, prompt.pendingTriggerId!, meId));
+            }
             if (prompt.finalizeMagicCast) {
               setGameState(current => finalizeMagicIfDone(current, prompt.sourceCard, true));
             }
@@ -6743,6 +6958,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             ? () => {
                 const prompt = pendingAiPrompt;
                 setPendingAiPrompt(null);
+                if (prompt.mode === 'TRIGGER' && prompt.pendingTriggerId) {
+                  setGameState(current => dismissPendingInteractiveTrigger(current, prompt.pendingTriggerId!, meId));
+                }
                 if (prompt.finalizeMagicCast) {
                   setGameState(current => finalizeMagicIfDone(current, prompt.sourceCard, true));
                 }
@@ -6788,6 +7006,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         aiCompiling={inspectedAiCompiling}
         aiActivationMessage={inspectedAiMessage}
         onActivateAiClause={handleActivateAiClause}
+        duoPartners={
+          liveInspectedCard &&
+          isMyTurn &&
+          gameState.currentPhase === 'MAIN' &&
+          !gameState.reactionWindow &&
+          !winnerName &&
+          me.avatarZone.some(c => c.instanceId === liveInspectedCard.instanceId)
+            ? getLegalDuoPartnerIds(gameState, meId, liveInspectedCard.instanceId)
+                .map(partnerId => me.avatarZone.find(c => c.instanceId === partnerId))
+                .filter((c): c is CardInstance => Boolean(c))
+            : undefined
+        }
+        onDeclareDuo={
+          liveInspectedCard
+            ? partnerId => handleDeclareDuo(liveInspectedCard.instanceId, partnerId)
+            : undefined
+        }
         onRetryAiCompile={liveInspectedCard && inspectedFieldSource && activeRuleMode === 'HYBRID'
           ? () => {
               invalidateRuntimeCardCache(liveInspectedCard.card.printId);

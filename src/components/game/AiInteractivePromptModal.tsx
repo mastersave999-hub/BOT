@@ -28,6 +28,7 @@ import {
 } from '../../engine/ai/astEngineAdapter';
 import { validateGenericGemPayment } from '../../engine/gemPayment';
 import { calculateNetPower } from '../../engine/layers';
+import type { AiTriggerEvent } from '../../engine/ai/runtimeFallback';
 
 const DICE_FACES = [Dice1, Dice2, Dice3, Dice4, Dice5, Dice6] as const;
 
@@ -35,15 +36,17 @@ export interface PendingAiInteractivePrompt {
   sourceCard: CardInstance;
   ast: AiEffectAst;
   requirements: AstClauseRequirements;
-  mode: 'ACTIVATE' | 'PLACEMENT';
+  mode: 'ACTIVATE' | 'PLACEMENT' | 'TRIGGER';
   logType: string;
   baseState: GameState;
   preLogs?: string[];
-  triggerEvent?: 'AVATAR_SUMMONED' | 'ATTACK_DECLARED' | 'AVATAR_DESTROYED';
+  triggerEvent?: AiTriggerEvent;
   includeJuti?: boolean;
   selectedModalOptionIndex?: number;
   diceRollResults?: number[];
   finalizeMagicCast?: boolean;
+  /** Phase 11.2b: Queue ID in `GameState.pendingInteractiveTriggers` when mode === 'TRIGGER'. */
+  pendingTriggerId?: string;
 }
 
 interface AiInteractivePromptModalProps {

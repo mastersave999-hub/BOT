@@ -1013,11 +1013,19 @@ function checkTimingSemantics(clause: AstClauseLike, clauseText: string, beforeC
       issues.push('TIMING_MISSING_ATTACK_TRIGGER');
     }
   }
-  if (/เมื่อ[^:]{0,60}?จบการต่อสู้/.test(header)) {
+  if (/เมื่อ[^:]{0,60}?ทำลาย[^:]{0,40}?จากการต่อสู้/.test(header)) {
+    if (
+      timing?.event !== 'ON_KILL_AVATAR' &&
+      timing?.event !== 'AVATAR_DESTROYED_IN_BATTLE' &&
+      timing?.event !== 'BATTLE_ENDED'
+    ) {
+      issues.push('TIMING_MISSING_ON_KILL_TRIGGER');
+    }
+  } else if (/เมื่อ[^:]{0,60}?จบการต่อสู้/.test(header)) {
     if (timing?.event !== 'BATTLE_ENDED') {
       issues.push('TIMING_MISSING_BATTLE_END_TRIGGER');
     }
-  } else if (/เมื่อ[^:]{0,60}?ต่อสู้/.test(header)) {
+  } else if (/เมื่อ[^:]{0,60}?(?<!จากการ)ต่อสู้/.test(header)) {
     if (timing?.event !== 'BATTLE_STARTED' && timing?.event !== 'ATTACK_DECLARED') {
       issues.push('TIMING_MISSING_BATTLE_TRIGGER');
     }

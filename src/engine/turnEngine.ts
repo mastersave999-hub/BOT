@@ -203,14 +203,14 @@ export function executeDrawPhase(inputState: GameState): GameState {
     };
 
     // Rule Book 3.2 p.21–22: Draw + Awaken happen simultaneously in Draw Phase, then
-    // transition into Main Phase BEFORE resolving LIFE Card abilities flipped on the prior turn.
+    // transition into Main Phase where LIFE Card abilities flipped by prior-turn attacks
+    // resolve at Main Phase start BEFORE open React Magic / start-of-Main-Phase trigger windows.
     nextState = appendGameEvents(nextState, [
-      { type: 'PHASE_ENDED', phase: 'DRAW', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-ended:DRAW:${inputState.turnNumber}:${currentTurnPlayerId}` },
-      { type: 'PHASE_STARTED', phase: 'MAIN', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-started:MAIN:${inputState.turnNumber}:${currentTurnPlayerId}` }
+      { type: 'PHASE_ENDED', phase: 'DRAW', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-ended:DRAW:${inputState.turnNumber}:${currentTurnPlayerId}` }
     ]);
 
     for (const lifeCardId of player.pendingLifeEffects ?? []) {
-      const lifeCard = updatedPlayer.lifeDeck.find(card => card.instanceId === lifeCardId);
+      const lifeCard = nextState.players[currentTurnPlayerId]?.lifeDeck.find(card => card.instanceId === lifeCardId);
       if (!lifeCard?.isFaceUp) continue;
       const result = executeCardAbility(nextState, currentTurnPlayerId, lifeCard, 'LIFE_FLIP');
       nextState = result.state;
@@ -221,6 +221,10 @@ export function executeDrawPhase(inputState: GameState): GameState {
         }))]
       };
     }
+
+    nextState = appendGameEvents(nextState, [
+      { type: 'PHASE_STARTED', phase: 'MAIN', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-started:MAIN:${inputState.turnNumber}:${currentTurnPlayerId}` }
+    ]);
     return nextState;
   }, [], { allowPendingPlayerChoice: true });
 
@@ -706,6 +710,7 @@ export function eliminatePlayer(
       ),
       pendingDelayedSummons: nextState.pendingDelayedSummons?.filter(entry => entry.playerId !== playerId),
       pendingMagicZoneReturns: nextState.pendingMagicZoneReturns?.filter(entry => entry.playerId !== playerId),
+      pendingInteractiveTriggers: nextState.pendingInteractiveTriggers?.filter(entry => entry.controllerId !== playerId),
       eliminatedPlayerIds: [...(nextState.eliminatedPlayerIds ?? []), playerId],
       eliminations: [...(nextState.eliminations ?? []), {
         playerId,
