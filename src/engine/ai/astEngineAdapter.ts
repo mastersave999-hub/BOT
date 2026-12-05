@@ -1,5 +1,5 @@
 import { matchesCardName } from '../cardTextAdapter';
-import { getOriginalOwnerId, getRemainingAvatarSlots, isHospitalRestrictedThisTurn } from '../gameRules';
+import { getOriginalOwnerId, getRemainingAvatarSlots, isHospitalRestrictedThisTurn, validateAvatarSummonRules } from '../gameRules';
 import { canPayGenericGemCost, validateGenericGemPayment } from '../gemPayment';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from '../continuousEffects';
 import { calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower } from '../layers';
@@ -514,6 +514,26 @@ function compileCostStep(
     }
     return { ok: true, costs: [{ kind: 'flip_life', playerId: actorId, face: cost.face, count: cost.count }] };
   }
+  const isSelfBanish =
+    cost.kind === 'banish' &&
+    cost.count === 1 &&
+    /เนรเทศ\s*(?:การ์ด|Avatar|Construct|Magic)\s*ใบนี้/.test(clause.sourceText.split(':')[0] ?? clause.sourceText);
+  if (isSelfBanish) {
+    if (!sourceInstanceId) {
+      return fail('MISSING_COST_BINDING', `Clause "${clause.sourceText}" banishes itself as Cost but has no sourceInstanceId`);
+    }
+    const activatedFromHell = /สั่งใช้\s*จาก(?:ใน\s*)?นรก/.test(clause.sourceText);
+    const selfCard = activatedFromHell
+      ? state.players[actorId]?.hell.find(card => card.instanceId === sourceInstanceId)
+      : findCardAnywhere(state, sourceInstanceId);
+    if (!selfCard || selfCard.card.type === 'Life') {
+      return fail('INSUFFICIENT_COST', `Clause "${clause.sourceText}" requires source card in ${activatedFromHell ? 'Hell' : 'play'} to banish as Cost`);
+    }
+    if (costQueue[0] === sourceInstanceId) {
+      costQueue.splice(0, 1);
+    }
+    return { ok: true, costs: [{ kind: 'banish_cards', playerId: actorId, instanceIds: [sourceInstanceId] }] };
+  }
   const count = 'count' in cost ? cost.count : 1;
   if (costQueue.length < count) {
     return fail('MISSING_COST_BINDING', `Clause "${clause.sourceText}" requires ${count} cost card(s) but the context provides only ${costQueue.length}`);
@@ -794,6 +814,16 @@ function compileEffectStep(
       return { ok: true, effect: { kind: effect.kind, targetId } };
     }
     case 'return_to_deck': {
+      if (effect.target === 'source_card') {
+        if (!context.sourceInstanceId) {
+          return fail('MISSING_TARGET_BINDING', `Clause "${label}" returns the source card to Deck but the context has no sourceInstanceId`);
+        }
+        const sourceCard = findCardAnywhere(state, context.sourceInstanceId);
+        if (!sourceCard || sourceCard.card.type === 'Life') {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" cannot find the source card in any surviving player's zone`);
+        }
+        return { ok: true, effect: { kind: 'return_to_deck', instanceIds: [sourceCard.instanceId], position: effect.position } };
+      }
       if (candidates && candidates.length === 0) {
         return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal candidate for its selector`);
       }
@@ -869,11 +899,17 @@ function compileEffectStep(
       } };
     }
     case 'recover_from_hell': {
-      const hell = state.players[actorId]?.hell ?? [];
+      const targetPlayerId = conditionPlayerId(state, effect.player ?? 'self', actorId);
+      if (!targetPlayerId) {
+        return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" targets an opponent's Hell but multiple opponents are alive`);
+      }
+      const hell = state.players[targetPlayerId]?.hell ?? [];
       const references = effect.name ? [effect.name, ...(effect.alternateNames ?? [])] : [];
       const matches = hell.filter(card => card.card.type !== 'Life' &&
         (!effect.cardType || effect.cardType === 'ANY' || card.card.type === effect.cardType) &&
         (!effect.magicSubtype || card.card.subtype === effect.magicSubtype) &&
+        (!effect.color || card.card.color === effect.color) &&
+        (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
         (effect.costAtLeast === undefined || (card.card.cost ?? 0) >= effect.costAtLeast) &&
         (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
         (references.length === 0 || references.some(reference => matchesCardName(card.card.name, reference))));
@@ -885,25 +921,42 @@ function compileEffectStep(
         destination: effect.destination,
         ...(effect.cardType ? { cardType: effect.cardType } : {}),
         ...(effect.magicSubtype ? { magicSubtype: effect.magicSubtype } : {}),
+        ...(effect.color ? { color: effect.color } : {}),
+        ...(effect.symbol ? { symbol: effect.symbol } : {}),
         ...(effect.costAtLeast !== undefined ? { costAtLeast: effect.costAtLeast } : {}),
         ...(effect.costAtMost !== undefined ? { costAtMost: effect.costAtMost } : {}),
         ...names
       };
+      const matchIds = new Set(matches.map(card => card.instanceId));
+      const queuedSlice = targetQueue.slice(0, effect.count);
+      if (queuedSlice.length === effect.count &&
+        new Set(queuedSlice).size === effect.count &&
+        queuedSlice.every(id => matchIds.has(id))) {
+        const chosenIds = targetQueue.splice(0, effect.count);
+        return { ok: true, effect: {
+          kind: 'recover_from_hell', playerId: targetPlayerId, count: effect.count,
+          instanceIds: chosenIds, ...shared
+        } };
+      }
       if (matches.length === effect.count) {
         // Deterministic: Hell holds exactly the requested number of matches.
         return { ok: true, effect: {
-          kind: 'recover_from_hell', playerId: actorId, count: effect.count,
+          kind: 'recover_from_hell', playerId: targetPlayerId, count: effect.count,
           instanceIds: matches.map(card => card.instanceId), ...shared
         } };
       }
       // Ambiguous: the existing pendingHellChoice pipeline lets the player choose.
       return { ok: true, pendingChoice: true, effect: {
-        kind: 'recover_from_hell', playerId: actorId, count: effect.count,
+        kind: 'recover_from_hell', playerId: targetPlayerId, count: effect.count,
         instanceIds: [], ...shared
       } };
     }
     case 'banish_from_hell': {
-      const hell = state.players[actorId]?.hell ?? [];
+      const targetPlayerId = conditionPlayerId(state, effect.player ?? 'self', actorId);
+      if (!targetPlayerId) {
+        return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" targets an opponent's Hell but multiple opponents are alive`);
+      }
+      const hell = state.players[targetPlayerId]?.hell ?? [];
       const references = effect.name ? [effect.name, ...(effect.alternateNames ?? [])] : [];
       const matches = hell.filter(card => card.card.type !== 'Life' &&
         (!effect.cardType || effect.cardType === 'ANY' || card.card.type === effect.cardType) &&
@@ -926,14 +979,25 @@ function compileEffectStep(
         ...(effect.costAtMost !== undefined ? { costAtMost: effect.costAtMost } : {}),
         ...names
       };
+      const matchIds = new Set(matches.map(card => card.instanceId));
+      const queuedSlice = targetQueue.slice(0, effect.count);
+      if (queuedSlice.length === effect.count &&
+        new Set(queuedSlice).size === effect.count &&
+        queuedSlice.every(id => matchIds.has(id))) {
+        const chosenIds = targetQueue.splice(0, effect.count);
+        return { ok: true, effect: {
+          kind: 'banish_from_hell', playerId: targetPlayerId, count: effect.count,
+          instanceIds: chosenIds, ...shared
+        } };
+      }
       if (matches.length === effect.count) {
         return { ok: true, effect: {
-          kind: 'banish_from_hell', playerId: actorId, count: effect.count,
+          kind: 'banish_from_hell', playerId: targetPlayerId, count: effect.count,
           instanceIds: matches.map(card => card.instanceId), ...shared
         } };
       }
       return { ok: true, pendingChoice: true, effect: {
-        kind: 'banish_from_hell', playerId: actorId, count: effect.count,
+        kind: 'banish_from_hell', playerId: targetPlayerId, count: effect.count,
         instanceIds: [], ...shared
       } };
     }
@@ -971,19 +1035,55 @@ function compileEffectStep(
       } };
     }
     case 'summon_from_hell': {
-      const hell = state.players[actorId]?.hell ?? [];
-      const matches = hell.filter(card => card.card.type === 'Avatar' &&
-        (!effect.name || matchesCardName(card.card.name, effect.name)) &&
-        (!effect.symbol || (card.card.symbol ?? '').includes(effect.symbol)) &&
-        (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost));
+      const actor = state.players[actorId];
+      const freedBySacrifice = clause.cost?.kind === 'sacrifice_avatar' ? clause.cost.count : 0;
+      if (!actor || (getRemainingAvatarSlots(actor) + freedBySacrifice) < effect.count) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" cannot summon from Hell because Avatar Zone is full`);
+      }
+      if (effect.target === 'source_card') {
+        if (!context.sourceInstanceId) {
+          return fail('MISSING_TARGET_BINDING', `Clause "${label}" summons the source Avatar from Hell but has no sourceInstanceId`);
+        }
+        const sourceCard = actor.hell.find(card => card.instanceId === context.sourceInstanceId && card.card.type === 'Avatar');
+        if (!sourceCard ||
+          /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(sourceCard.card.mainEffect ?? '') ||
+          validateAvatarSummonRules(state, actorId, sourceCard, { fromZone: 'hell' }) !== null) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" cannot summon source Avatar from Hell`);
+        }
+        return { ok: true, effect: {
+          kind: 'summon_from_hell', playerId: actorId, instanceId: sourceCard.instanceId,
+          rested: effect.rested, cardType: 'Avatar'
+        } };
+      }
+      const references = effect.name ? [effect.name, ...(effect.alternateNames ?? [])] : [];
+      const matches = actor.hell.filter(card => card.card.type === 'Avatar' &&
+        (references.length === 0 || references.some(reference => matchesCardName(card.card.name, reference))) &&
+        (!effect.color || card.card.color === effect.color) &&
+        (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
+        (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost) &&
+        (effect.costAtLeast === undefined || (card.card.cost ?? 0) >= effect.costAtLeast) &&
+        (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
+        !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '') &&
+        validateAvatarSummonRules(state, actorId, card, { fromZone: 'hell' }) === null);
       if (matches.length < effect.count) {
-        return fail('NO_LEGAL_TARGET', `Clause "${label}" summons ${effect.count} Avatar(s) but Hell holds ${matches.length} match(es)`);
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" summons ${effect.count} Avatar(s) but Hell holds ${matches.length} legal match(es)`);
       }
       const filters = {
-        ...(effect.name ? { names: [{ value: effect.name.value, matching: effect.name.matching }] } : {}),
+        ...(references.length ? { names: references.map(reference => ({ value: reference.value, matching: reference.matching })) } : {}),
+        ...(effect.color ? { color: effect.color } : {}),
         ...(effect.symbol ? { symbol: effect.symbol } : {}),
-        ...(effect.powerAtMost !== undefined ? { powerAtMost: effect.powerAtMost } : {})
+        ...(effect.powerAtMost !== undefined ? { powerAtMost: effect.powerAtMost } : {}),
+        ...(effect.costAtLeast !== undefined ? { costAtLeast: effect.costAtLeast } : {}),
+        ...(effect.costAtMost !== undefined ? { costAtMost: effect.costAtMost } : {})
       };
+      const matchIds = new Set(matches.map(card => card.instanceId));
+      if (targetQueue.length >= 1 && matchIds.has(targetQueue[0])) {
+        const chosenId = targetQueue.splice(0, 1)[0];
+        return { ok: true, effect: {
+          kind: 'summon_from_hell', playerId: actorId, instanceId: chosenId,
+          rested: effect.rested, cardType: 'Avatar', ...filters
+        } };
+      }
       if (matches.length === effect.count) {
         return { ok: true, effect: {
           kind: 'summon_from_hell', playerId: actorId, instanceId: matches[0].instanceId,
@@ -2026,9 +2126,14 @@ export function analyzeAstClauseRequirements(
     };
   }
   const isActivated = isActivatedAstClause(clause);
+  const isActivatedFromHell = isActivated && /สั่งใช้\s*จาก(?:ใน\s*)?นรก/.test(clause.sourceText);
   const isOncePerTurn = clause.timing?.frequency === 'ONCE_PER_TURN';
   const activeFieldSource = context.sourceInstanceId ? findActiveFieldSource(state, context.sourceInstanceId) : undefined;
-  const usedThisTurn = !!activeFieldSource?.instance.aiActivatedClausesThisTurn?.includes(clauseIndex);
+  const activeHellSource = isActivatedFromHell && context.sourceInstanceId
+    ? state.players[context.actorId]?.hell.find(card => card.instanceId === context.sourceInstanceId)
+    : undefined;
+  const activeSourceInstance = activeFieldSource?.instance ?? activeHellSource;
+  const usedThisTurn = !!activeSourceInstance?.aiActivatedClausesThisTurn?.includes(clauseIndex);
 
   const staticFailure = staticClauseSupportFailure(ast, clause);
   if (staticFailure) {
@@ -2059,29 +2164,44 @@ export function analyzeAstClauseRequirements(
   }
 
   if (isActivated) {
-    if (!context.sourceInstanceId || !activeFieldSource) {
-      return {
-        clauseIndex,
-        sourceText: clause.sourceText,
-        isActivated,
-        isOncePerTurn,
-        usedThisTurn,
-        status: 'UNAVAILABLE',
-        code: 'NOT_CONTROLLER',
-        reason: 'การ์ดต้องอยู่บนสนามจึงจะสั่งใช้ความสามารถได้'
-      };
-    }
-    if (activeFieldSource.instance.controllerId !== actorId) {
-      return {
-        clauseIndex,
-        sourceText: clause.sourceText,
-        isActivated,
-        isOncePerTurn,
-        usedThisTurn,
-        status: 'UNAVAILABLE',
-        code: 'NOT_CONTROLLER',
-        reason: 'สั่งใช้ความสามารถได้เฉพาะการ์ดที่คุณควบคุมอยู่เท่านั้น'
-      };
+    if (isActivatedFromHell) {
+      if (!context.sourceInstanceId || !activeHellSource) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NOT_CONTROLLER',
+          reason: 'การ์ดต้องอยู่ในนรกของคุณจึงจะสั่งใช้ความสามารถนี้ได้'
+        };
+      }
+    } else {
+      if (!context.sourceInstanceId || !activeFieldSource) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NOT_CONTROLLER',
+          reason: 'การ์ดต้องอยู่บนสนามจึงจะสั่งใช้ความสามารถได้'
+        };
+      }
+      if (activeFieldSource.instance.controllerId !== actorId) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NOT_CONTROLLER',
+          reason: 'สั่งใช้ความสามารถได้เฉพาะการ์ดที่คุณควบคุมอยู่เท่านั้น'
+        };
+      }
     }
     const activeTurnPlayerId = state.playerOrder[state.currentTurnPlayerIndex];
     const requiredPhase = clause.timing?.phase ?? 'MAIN';
@@ -2097,7 +2217,7 @@ export function analyzeAstClauseRequirements(
         reason: `ความสามารถสั่งใช้ใช้ได้ใน ${requiredPhase} Phase ของคุณเท่านั้น`
       };
     }
-    if (isCardAbilitiesBlanked(activeFieldSource.instance, state.turnNumber)) {
+    if (activeFieldSource && isCardAbilitiesBlanked(activeFieldSource.instance, state.turnNumber)) {
       return {
         clauseIndex,
         sourceText: clause.sourceText,
@@ -2109,7 +2229,7 @@ export function analyzeAstClauseRequirements(
         reason: 'ความสามารถของการ์ดนี้ถูกทำให้ไร้ผลในเทิร์นนี้'
       };
     }
-    if (isHospitalRestrictedThisTurn(state, actorId, activeFieldSource.instance.card.name)) {
+    if (activeSourceInstance && isHospitalRestrictedThisTurn(state, actorId, activeSourceInstance.card.name)) {
       return {
         clauseIndex,
         sourceText: clause.sourceText,
@@ -2138,7 +2258,9 @@ export function analyzeAstClauseRequirements(
   const branchResult = inspectSingleClauseBody(state, ast, clause, clauseIndex, context, {
     isActivated,
     isOncePerTurn,
-    usedThisTurn
+    usedThisTurn,
+    isActivatedFromHell,
+    activeHellSource
   });
   return branchResult;
 }
@@ -2196,9 +2318,15 @@ function inspectSingleClauseBody(
   clause: AiEffectClause,
   clauseIndex: number,
   context: AstAdapterContext,
-  meta: { isActivated: boolean; isOncePerTurn: boolean; usedThisTurn: boolean }
+  meta: {
+    isActivated: boolean;
+    isOncePerTurn: boolean;
+    usedThisTurn: boolean;
+    isActivatedFromHell?: boolean;
+    activeHellSource?: CardInstance;
+  }
 ): AstClauseRequirements {
-  const { isActivated, isOncePerTurn, usedThisTurn } = meta;
+  const { isActivated, isOncePerTurn, usedThisTurn, isActivatedFromHell = false, activeHellSource } = meta;
   const actorId = context.actorId;
   const compiledConditions = compileConditions(state, clause, actorId, context.sourceInstanceId);
   if (compiledConditions.ok === false) {
@@ -2355,30 +2483,51 @@ function inspectSingleClauseBody(
         };
       }
     } else if (cost.kind === 'banish') {
-      const banishSelector: AstSelector = costSelector
-        ? { ...costSelector, controller: 'self' }
-        : { controller: 'self', cardTypes: [], zones: ['ในนรก'] };
-      const candidates = resolveSelectorCandidates(state, banishSelector, actorId);
-      if (candidates.length < cost.count) {
-        return {
-          clauseIndex,
-          sourceText: clause.sourceText,
-          isActivated,
-          isOncePerTurn,
-          usedThisTurn,
-          status: 'UNAVAILABLE',
-          code: 'INSUFFICIENT_COST',
-          reason: `การ์ดสำหรับส่งไปมิติมืดจ่าย Cost ไม่พอ (ต้องการ ${cost.count} ใบ)`
-        };
-      }
-      const validProvided = providedCosts.filter(id => candidates.includes(id));
-      if (new Set(validProvided).size < cost.count || providedCosts.length < cost.count) {
-        costPrompt = {
-          kind: 'banish',
-          requiredCount: cost.count,
-          candidateIds: candidates,
-          label: `เลือกการ์ด ${cost.count} ใบเพื่อส่งไปมิติมืดจ่าย Cost`
-        };
+      const isSelfBanish =
+        cost.count === 1 &&
+        /เนรเทศ\s*(?:การ์ด|Avatar|Construct|Magic)\s*ใบนี้/.test(clause.sourceText.split(':')[0] ?? clause.sourceText);
+      if (isSelfBanish) {
+        const selfCard = isActivatedFromHell
+          ? activeHellSource
+          : (context.sourceInstanceId ? findCardAnywhere(state, context.sourceInstanceId) : undefined);
+        if (!selfCard || selfCard.card.type === 'Life') {
+          return {
+            clauseIndex,
+            sourceText: clause.sourceText,
+            isActivated,
+            isOncePerTurn,
+            usedThisTurn,
+            status: 'UNAVAILABLE',
+            code: 'INSUFFICIENT_COST',
+            reason: 'ไม่พบการ์ดใบนี้สำหรับเนรเทศจ่าย Cost'
+          };
+        }
+      } else {
+        const banishSelector: AstSelector = costSelector
+          ? { ...costSelector, controller: 'self' }
+          : { controller: 'self', cardTypes: [], zones: ['ในนรก'] };
+        const candidates = resolveSelectorCandidates(state, banishSelector, actorId);
+        if (candidates.length < cost.count) {
+          return {
+            clauseIndex,
+            sourceText: clause.sourceText,
+            isActivated,
+            isOncePerTurn,
+            usedThisTurn,
+            status: 'UNAVAILABLE',
+            code: 'INSUFFICIENT_COST',
+            reason: `การ์ดสำหรับส่งไปมิติมืดจ่าย Cost ไม่พอ (ต้องการ ${cost.count} ใบ)`
+          };
+        }
+        const validProvided = providedCosts.filter(id => candidates.includes(id));
+        if (new Set(validProvided).size < cost.count || providedCosts.length < cost.count) {
+          costPrompt = {
+            kind: 'banish',
+            requiredCount: cost.count,
+            candidateIds: candidates,
+            label: `เลือกการ์ด ${cost.count} ใบเพื่อส่งไปมิติมืดจ่าย Cost`
+          };
+        }
       }
     } else if (cost.kind === 'destroy_avatar_in_magic_zone') {
       const magicZone = state.players[actorId]?.magicZone ?? [];
@@ -2635,12 +2784,34 @@ function inspectSingleClauseBody(
       }
       return null;
     }
+    const clauseHasOtherFieldTarget = clause.effects.some(other =>
+      other !== effect &&
+      (('target' in other && (other.target === 'selected_avatar' || other.target === 'selected_construct' || other.target === 'selected_card')))
+    );
+    const clauseHasMillBeforeSelfHell = clause.effects.some(other =>
+      other.kind === 'mill_self' || (other.kind === 'mill_cards' && other.player === 'self')
+    );
     if (effect.kind === 'recover_from_hell') {
-      const hell = state.players[actorId]?.hell ?? [];
+      const targetPlayerId = conditionPlayerId(state, effect.player ?? 'self', actorId);
+      if (!targetPlayerId) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'AMBIGUOUS_OPPONENT_CONDITION',
+          reason: 'ไม่สามารถระบุนรกของฝ่ายตรงข้ามได้ชัดเจน'
+        };
+      }
+      const hell = state.players[targetPlayerId]?.hell ?? [];
       const references = effect.name ? [effect.name, ...(effect.alternateNames ?? [])] : [];
       const matches = hell.filter(card => card.card.type !== 'Life' &&
         (!effect.cardType || effect.cardType === 'ANY' || card.card.type === effect.cardType) &&
         (!effect.magicSubtype || card.card.subtype === effect.magicSubtype) &&
+        (!effect.color || card.card.color === effect.color) &&
+        (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
         (effect.costAtLeast === undefined || (card.card.cost ?? 0) >= effect.costAtLeast) &&
         (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
         (references.length === 0 || references.some(reference => matchesCardName(card.card.name, reference))));
@@ -2656,10 +2827,29 @@ function inspectSingleClauseBody(
           reason: `มีการ์ดในนรกไม่ครบ ${effect.count} ใบสำหรับนำกลับมา`
         };
       }
+      if (matches.length > effect.count && !clauseHasOtherFieldTarget && !targetCandidatePool &&
+        !(targetPlayerId === actorId && clauseHasMillBeforeSelfHell)) {
+        requiredTargetCount += effect.count;
+        targetKind = 'CARD';
+        targetCandidatePool = matches.map(card => card.instanceId);
+      }
       return null;
     }
     if (effect.kind === 'banish_from_hell') {
-      const hell = state.players[actorId]?.hell ?? [];
+      const targetPlayerId = conditionPlayerId(state, effect.player ?? 'self', actorId);
+      if (!targetPlayerId) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'AMBIGUOUS_OPPONENT_CONDITION',
+          reason: 'ไม่สามารถระบุนรกของฝ่ายตรงข้ามได้ชัดเจน'
+        };
+      }
+      const hell = state.players[targetPlayerId]?.hell ?? [];
       const references = effect.name ? [effect.name, ...(effect.alternateNames ?? [])] : [];
       const matches = hell.filter(card => card.card.type !== 'Life' &&
         (!effect.cardType || effect.cardType === 'ANY' || card.card.type === effect.cardType) &&
@@ -2681,14 +2871,59 @@ function inspectSingleClauseBody(
           reason: `มีการ์ดในนรกไม่ครบ ${effect.count} ใบสำหรับส่งไปมิติมืด`
         };
       }
+      if (matches.length > effect.count && !clauseHasOtherFieldTarget && !targetCandidatePool &&
+        !(targetPlayerId === actorId && clauseHasMillBeforeSelfHell)) {
+        requiredTargetCount += effect.count;
+        targetKind = 'CARD';
+        targetCandidatePool = matches.map(card => card.instanceId);
+      }
       return null;
     }
     if (effect.kind === 'summon_from_hell') {
-      const hell = state.players[actorId]?.hell ?? [];
-      const matches = hell.filter(card => card.card.type === 'Avatar' &&
-        (!effect.name || matchesCardName(card.card.name, effect.name)) &&
-        (!effect.symbol || (card.card.symbol ?? '').includes(effect.symbol)) &&
-        (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost));
+      const actor = state.players[actorId];
+      const freedBySacrifice = clause.cost?.kind === 'sacrifice_avatar' ? clause.cost.count : 0;
+      if (!actor || (getRemainingAvatarSlots(actor) + freedBySacrifice) < effect.count) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'Avatar Zone เต็ม ไม่สามารถอัญเชิญ Avatar จากนรกได้'
+        };
+      }
+      if (effect.target === 'source_card') {
+        const sourceCard = context.sourceInstanceId
+          ? actor.hell.find(card => card.instanceId === context.sourceInstanceId && card.card.type === 'Avatar')
+          : undefined;
+        if (!sourceCard ||
+          /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(sourceCard.card.mainEffect ?? '') ||
+          validateAvatarSummonRules(state, actorId, sourceCard, { fromZone: 'hell' }) !== null) {
+          return {
+            clauseIndex,
+            sourceText: clause.sourceText,
+            isActivated,
+            isOncePerTurn,
+            usedThisTurn,
+            status: 'UNAVAILABLE',
+            code: 'NO_LEGAL_TARGET',
+            reason: 'ไม่สามารถอัญเชิญ Avatar ใบนี้จากนรกได้'
+          };
+        }
+        return null;
+      }
+      const references = effect.name ? [effect.name, ...(effect.alternateNames ?? [])] : [];
+      const matches = actor.hell.filter(card => card.card.type === 'Avatar' &&
+        (references.length === 0 || references.some(reference => matchesCardName(card.card.name, reference))) &&
+        (!effect.color || card.card.color === effect.color) &&
+        (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
+        (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost) &&
+        (effect.costAtLeast === undefined || (card.card.cost ?? 0) >= effect.costAtLeast) &&
+        (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
+        !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '') &&
+        validateAvatarSummonRules(state, actorId, card, { fromZone: 'hell' }) === null);
       if (matches.length < effect.count) {
         return {
           clauseIndex,
@@ -2700,6 +2935,11 @@ function inspectSingleClauseBody(
           code: 'NO_LEGAL_TARGET',
           reason: 'ไม่มี Avatar ในนรกที่ตรงเงื่อนไขสำหรับอัญเชิญ'
         };
+      }
+      if (matches.length > effect.count && !clauseHasOtherFieldTarget && !targetCandidatePool && !clauseHasMillBeforeSelfHell) {
+        requiredTargetCount += effect.count;
+        targetKind = 'CARD';
+        targetCandidatePool = matches.map(card => card.instanceId);
       }
       return null;
     }
@@ -2980,6 +3220,22 @@ function inspectSingleClauseBody(
       return null;
     }
 
+    if (effect.kind === 'return_to_deck' && effect.target === 'source_card') {
+      const sourceCard = context.sourceInstanceId ? findCardAnywhere(state, context.sourceInstanceId) : undefined;
+      if (!sourceCard || sourceCard.card.type === 'Life') {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่พบการ์ดใบนี้สำหรับนำกลับเข้า Deck'
+        };
+      }
+      return null;
+    }
     if (effect.kind === 'return_to_deck' ||
       ((effect.kind === 'return_to_hand' || effect.kind === 'send_to_dark_dimension') &&
         (effect.target === 'selected_card' || (effect.target === 'selected_avatar' && !!clause.selector?.zones.includes('ในนรก'))))) {
@@ -3133,14 +3389,16 @@ function markClauseActivatedOnField(
       const hasInZone =
         player.avatarZone.some(c => c.instanceId === sourceInstanceId) ||
         player.constructZone.some(c => c.instanceId === sourceInstanceId) ||
-        player.magicZone.some(c => c.instanceId === sourceInstanceId);
+        player.magicZone.some(c => c.instanceId === sourceInstanceId) ||
+        player.hell.some(c => c.instanceId === sourceInstanceId);
       if (!hasInZone) return [pid, player];
       found = true;
       return [pid, {
         ...player,
         avatarZone: player.avatarZone.map(patchCard),
         constructZone: player.constructZone.map(patchCard),
-        magicZone: player.magicZone.map(patchCard)
+        magicZone: player.magicZone.map(patchCard),
+        hell: player.hell.map(patchCard)
       }];
     })
   );

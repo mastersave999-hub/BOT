@@ -1428,7 +1428,7 @@ function mapAiClauseToTriggerSpec(clause: AiEffectClause, card: Card): BridgedTr
         ...(timing.actorRelation ? { actorRelation: timing.actorRelation } : {}),
         ...(timing.eventSubject
           ? { eventSubject: timing.eventSubject }
-          : /ใบนี้|นี้ถูกธรณีสูบ|ตกนรกจากกอง/.test(prefix)
+          : /ใบนี้|นี้ถูก\s*ธรณีสูบ|ตกนรกจากกอง/.test(prefix)
             ? { eventSubject: 'SOURCE' as const }
             : {}),
         ...(allowedZones ? { allowedZones } : {})

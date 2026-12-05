@@ -1,9 +1,10 @@
 import type { GameEvent } from './gameEvents';
 import { appendGameEvents } from './gameEvents';
-import { getOriginalOwnerId, moveCardBetweenZones, normalizeCardNameText } from './gameRules';
+import { recomputeContinuousEffects } from './continuousEffects';
+import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, normalizeCardNameText, validateAvatarSummonRules } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
-import { applyKd01015DeckStep, cleanupResolvingMagicToHell } from './modalContinuation';
-import { cardMatchesName } from './layers';
+import { applyKd01015DeckStep, cleanupResolvingMagicToHell, deterministicModalRandom } from './modalContinuation';
+import { calculateEffectiveSymbol, cardMatchesName } from './layers';
 import type { CardInstance, GameState, PendingHellChoice } from './types';
 
 export type HellChoiceRequest = Omit<PendingHellChoice, 'candidateInstanceIds' | 'expectedRevision' | 'commandId' | 'minSelect' | 'maxSelect'> & {
@@ -23,8 +24,14 @@ function matchesName(cardOrName: string | CardInstance, reference: NonNullable<P
 
 export function beginHellChoice(state: GameState, request: HellChoiceRequest): HellChoiceResult {
   const player = state.players[request.playerId];
+  const allowOpponentHellDestination =
+    request.destination === 'magicZone' ||
+    request.destination === 'banish' ||
+    request.destination === 'deck_top' ||
+    request.destination === 'deck_bottom' ||
+    request.destination === 'deck_shuffle';
   if (!player || !state.players[request.actorId] || !state.players[request.authorizedViewerId] ||
-    (request.playerId !== request.actorId && request.destination !== 'magicZone' && request.destination !== 'banish')) {
+    (request.playerId !== request.actorId && !allowOpponentHellDestination)) {
     return { ok: false, state, reason: 'Hell choice player does not exist' };
   }
   if (request.destinationPlayerId !== undefined && !state.players[request.destinationPlayerId]) {
@@ -32,6 +39,9 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
   }
   if (!Number.isSafeInteger(request.count) || request.count < 1) {
     return { ok: false, state, reason: 'Hell choice count must be a positive integer' };
+  }
+  if (request.destination === 'avatarZone' && getRemainingAvatarSlots(player) < request.count) {
+    return { ok: false, state, reason: 'Not enough open Avatar Zone slots' };
   }
   if (state.pendingDeckChoice || state.pendingHellChoice || state.pendingModalChoice || state.pendingDeckSearchVerification ||
     state.pendingEndPhaseDiscardPlayerId || state.pendingExitPrevention) {
@@ -42,7 +52,8 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     (!request.names?.length || request.names.some(reference => matchesName(card, reference))) &&
     (!request.excludeExactName || card.card.name.trim() !== request.excludeExactName.trim()) &&
     (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
-    (!request.symbol || card.card.symbol?.includes(request.symbol)) &&
+    (!request.color || card.card.color === request.color) &&
+    (!request.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(request.symbol)) &&
     (request.powerAtMost === undefined || card.card.power <= request.powerAtMost) &&
     (request.gemAtLeast === undefined || (card.card.gem ?? 0) >= request.gemAtLeast) &&
     (request.costAtLeast === undefined || (card.card.cost ?? 0) >= request.costAtLeast) &&
@@ -50,7 +61,8 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     (!request.excludeOnlyOne || !card.card.isOnlyOne) &&
     (request.effectKind !== 'summon_from_hell' || (
       !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '') &&
-      !/#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(card.card.mainEffect ?? '')
+      !/#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(card.card.mainEffect ?? '') &&
+      validateAvatarSummonRules(state, request.playerId, card, { fromZone: 'hell' }) === null
     ))
   ).map(card => card.instanceId);
   if (candidates.length < request.count) return { ok: false, state, reason: 'Not enough matching cards in Hell' };
@@ -67,6 +79,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     ...(request.names?.length ? { names: request.names } : {}),
     ...(request.excludeExactName ? { excludeExactName: request.excludeExactName } : {}),
     ...(request.magicSubtype ? { magicSubtype: request.magicSubtype } : {}),
+    ...(request.color ? { color: request.color } : {}),
     ...(request.symbol ? { symbol: request.symbol } : {}),
     ...(request.powerAtMost !== undefined ? { powerAtMost: request.powerAtMost } : {}),
     ...(request.gemAtLeast !== undefined ? { gemAtLeast: request.gemAtLeast } : {}),
@@ -136,7 +149,8 @@ export function resolveHellChoice(
       }
       if (!card || (pending.cardType === 'ANY' ? card.card.type === 'Life' : card.card.type !== pending.cardType) ||
         (pending.magicSubtype && card.card.subtype !== pending.magicSubtype) ||
-        (pending.symbol && !card.card.symbol?.includes(pending.symbol)) ||
+        (pending.color && card.card.color !== pending.color) ||
+        (pending.symbol && !(calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(pending.symbol)) ||
         (pending.powerAtMost !== undefined && card.card.power > pending.powerAtMost) ||
         (pending.gemAtLeast !== undefined && (card.card.gem ?? 0) < pending.gemAtLeast) ||
         (pending.costAtLeast !== undefined && (card.card.cost ?? 0) < pending.costAtLeast) ||
@@ -174,8 +188,12 @@ export function resolveHellChoice(
         };
         continue;
       }
-      const toDeck = pending.destination === 'deck_top' || pending.destination === 'deck_bottom';
+      const toDeck = pending.destination === 'deck_top' || pending.destination === 'deck_bottom' || pending.destination === 'deck_shuffle';
       const magicDestPlayerId = pending.destinationPlayerId ?? pending.actorId;
+      if (pending.destination === 'avatarZone' &&
+        validateAvatarSummonRules(next, pending.playerId, card, { fromZone: 'hell' }) !== null) {
+        return null;
+      }
       const moved = moveCardBetweenZones(next, {
         instanceId,
         actorId: pending.actorId,
@@ -199,11 +217,11 @@ export function resolveHellChoice(
         } } };
       } else if (pending.destination === 'avatarZone') {
         const player = next.players[pending.playerId];
-        next = { ...next, players: { ...next.players, [player.id]: {
+        next = recomputeContinuousEffects({ ...next, players: { ...next.players, [player.id]: {
           ...player, avatarZone: player.avatarZone.map(item => item.instanceId === instanceId
             ? { ...item, isFaceUp: true, isRested: pending.rested ?? false, layerModifiers: [] }
             : item)
-        } } };
+        } } });
       } else if (pending.destination === 'magicZone') {
         const targetOwner = next.players[magicDestPlayerId];
         next = { ...next, players: { ...next.players, [targetOwner.id]: {
@@ -235,6 +253,25 @@ export function resolveHellChoice(
             }
           };
         }
+      }
+    }
+    if (pending.destination === 'deck_shuffle') {
+      const ownerId = pending.playerId;
+      const owner = next.players[ownerId];
+      if (owner) {
+        const deck = [...owner.deck];
+        const random = deterministicModalRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:hell-shuffle:${selectedInstanceIds.join(',')}`);
+        for (let i = deck.length - 1; i > 0; i -= 1) {
+          const j = Math.floor(random() * (i + 1));
+          [deck[i], deck[j]] = [deck[j], deck[i]];
+        }
+        next = { ...next, players: { ...next.players, [ownerId]: { ...owner, deck } } };
+        events.push({
+          type: 'DECK_SHUFFLED',
+          playerId: ownerId,
+          cardCount: deck.length,
+          eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${pending.actorId}:hell-choice-shuffle:${selectedInstanceIds.join(',')}`
+        });
       }
     }
     if (continuation?.kind === 'KD01_015_STEP2') {

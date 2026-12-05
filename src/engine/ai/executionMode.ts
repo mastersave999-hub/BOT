@@ -137,11 +137,15 @@ export function currentVersionContext(): {
 
 const PHASE_11_4_SUITE = 'tests/phase11_4CardCertification.test.ts';
 const PHASE_11_4_VERIFIED_AT = '2026-12-05T01:35:00.000Z';
+const PHASE_12_1_SUITE = 'tests/phase12_1HellAndMillCertification.test.ts';
+const PHASE_12_1_VERIFIED_AT = '2026-12-05T02:50:00.000Z';
 
 function certEntry(
   printId: string,
   hash: string,
-  verifiedMechanics: readonly string[]
+  verifiedMechanics: readonly string[],
+  verifiedBy: string = PHASE_11_4_SUITE,
+  verifiedAt: string = PHASE_11_4_VERIFIED_AT
 ): [string, VerifiedAiCardCertification] {
   return [
     printId,
@@ -151,11 +155,19 @@ function certEntry(
       rulebookVersion: RULEBOOK_VERSION,
       astSchemaVersion: AI_EFFECT_AST_SCHEMA_VERSION,
       promptVersion: EFFECT_COMPILER_PROMPT_VERSION,
-      verifiedBy: PHASE_11_4_SUITE,
-      verifiedAt: PHASE_11_4_VERIFIED_AT,
+      verifiedBy,
+      verifiedAt,
       verifiedMechanics
     }
   ];
+}
+
+function certPhase12_1(
+  printId: string,
+  hash: string,
+  verifiedMechanics: readonly string[]
+): [string, VerifiedAiCardCertification] {
+  return certEntry(printId, hash, verifiedMechanics, PHASE_12_1_SUITE, PHASE_12_1_VERIFIED_AT);
 }
 
 /**
@@ -166,6 +178,7 @@ function certEntry(
  */
 export const VERIFIED_AI_CARD_REGISTRY: Readonly<Record<string, VerifiedAiCardCertification>> = Object.freeze(
   Object.fromEntries([
+    // --- Phase 11.4 (20 cards) ---
     // 1. Ubiquitous Staples / Normal & React Magic
     certEntry('BT04-044', 'd6d13289d5a9d073', ['Normal Magic', 'discard_from_hand cost', 'targeted destroy_avatar']),
     certEntry('BT01-036', 'c0b9d59fa6d68229', ['Normal Magic', 'destroy_avatar all_opponent_avatars']),
@@ -198,7 +211,35 @@ export const VERIFIED_AI_CARD_REGISTRY: Readonly<Record<string, VerifiedAiCardCe
 
     // 7. Modal Choice (เลือกปฏิบัติ) & Conditional (ถ้า... / หาก...)
     certEntry('BT09-056', '7d32672c13f3a95e', ['Modal Choice เลือกปฏิบัติ (Option 0 search_deck, Option 1 recover_from_hell + if_condition hell_count Magic >= 8)']),
-    certEntry('BT05-053', '6c5df9048ddb9522', ['Conditional zone_count(opponent avatarZone >= 5)', 'true/false branch preflight', 'destroy_avatar all_opponent_avatars'])
+    certEntry('BT05-053', '6c5df9048ddb9522', ['Conditional zone_count(opponent avatarZone >= 5)', 'true/false branch preflight', 'destroy_avatar all_opponent_avatars']),
+
+    // --- Phase 12.1 (19 cards): Mill Trigger Headers + Hell Recovery / Summon / Banish ---
+    // Group A: Trigger-Header DECK_MILLED (5 cards)
+    certPhase12_1('BT01-015', 'd73ac629c14e7b03', ['DECK_MILLED source trigger header (non-cost)', 'placement safety', 'mill_cards self(2) + opponent(2)']),
+    certPhase12_1('BT01-018', '1b7836dd38295027', ['DECK_MILLED source trigger header (non-cost)', 'return_to_deck source_card + shuffle']),
+    certPhase12_1('CC02-014', '50ae44859caa6c8f', ['AUTOMATIC ONCE_PER_TURN DECK_MILLED any trigger', 'draw_self(1)']),
+    certPhase12_1('ODY1-030', 'ccd1098a522759bc', ['DECK_MILLED source trigger header (reprint)', 'mill_cards self(2) + opponent(2)']),
+    certPhase12_1('ODY1-031', '74ea83d735d5ab4d', ['DECK_MILLED source trigger header (reprint)', 'return_to_deck source_card + shuffle']),
+
+    // Group B: Hell Recovery — Hell -> Hand (6 cards)
+    certPhase12_1('BT01-013', '05d4855f7f7f32d5', ['Last Words AVATAR_DESTROYED', 'recover_from_hell Avatar symbol สัตว์ cost <= 4', 'interactive NEEDS_INPUT selection']),
+    certPhase12_1('BT06-063', 'b29cf2ba6040aa78', ['Land Magic ONCE_PER_TURN ACTIVATED', 'genuine mill(2) Cost', 'recover_from_hell Avatar เทพธิดาแห่งวัลฮัลลา']),
+    certPhase12_1('BT07-038', 'ba50a545700b79a7', ['Juti AVATAR_SUMMONED', 'dual conditions avatar_name ตั๊กแตน + face_up_life >= 2', 'recover_from_hell ตั๊กแตน']),
+    certPhase12_1('BT05-005', '32afbfba1f844808', ['ONCE_PER_TURN ACTIVATED', 'recover_from_hell Modification Magic ขวาน']),
+    certPhase12_1('BT04-026', '602a53d8438fa12a', ['Juti AVATAR_SUMMONED', 'search_deck_or_hell_to_hand Magic แผนการ']),
+    certPhase12_1('BT11-015', '3f741ed052a8765e', ['Juti recover_from_hell Magic symbol ทหาร', 'Continuous Layer 2 Avatar หน่วยรบ XVI POWER +1']),
+
+    // Group C: Hell Summon — Hell -> Avatar Zone (5 cards)
+    certPhase12_1('SD03-001', '718ef429c8b27b0b', ['Juti AVATAR_SUMMONED', 'summon_from_hell Avatar นายนิรยบาล', 'board-full All-or-Nothing + interactive selection']),
+    certPhase12_1('BT04-024', '100d4ee7d46f1141', ['Juti double-colon discard_from_hand(1) Cost', 'mill_self(3)', 'summon_from_hell Avatar symbol นรก cost <= 4']),
+    certPhase12_1('BT04-034', '508abef2d81b0ee4', ['Last Words AVATAR_DESTROYED', 'summon_from_hell Avatar หมา or แมว symbol สัตว์ cost <= 3']),
+    certPhase12_1('BT07-053', 'df8b1269dbdd8227', ['Normal Magic', 'critical (สาหัส) condition', 'summon_from_hell ตั๊กแตนหยิน or ตั๊กแตนหยาง']),
+    certPhase12_1('SD09-009', 'a2b16b98f0338b7e', ['ONCE_PER_TURN ACTIVATED', 'sacrifice_avatar(2, symbol สัตว์) Cost', 'summon_from_hell พาลี']),
+
+    // Group D: Hell Banish / Exile — Hell -> Dark Dimension (3 cards)
+    certPhase12_1('BT09-003', '13a85389cecc7023', ['ACTIVATED from Hell (สั่งใช้ จากนรก)', 'self-banish Cost -> darkDimension', 'modify_power(+2, END_OF_TURN)']),
+    certPhase12_1('BT12-021', '5dbcc907a9a16a21', ['ACTIVATED from Hell (สั่งใช้ จากนรก)', 'self-banish Cost -> darkDimension', 'symbol รัททาทุย modify_power(+1, END_OF_TURN)']),
+    certPhase12_1('PRMO-122', '13a85389cecc7023', ['ACTIVATED from Hell (สั่งใช้ จากนรก, promo)', 'self-banish Cost -> darkDimension', 'modify_power(+2, END_OF_TURN)'])
   ])
 );
 

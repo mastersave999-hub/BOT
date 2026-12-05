@@ -924,4 +924,183 @@ describe('Phase 11.1 Semantic Completeness Gate', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  // 13. Phase 12.1: Passive Trigger-Header ธรณีสูบ is DECK_MILLED timing, NOT a Mill Cost
+  it('13. accepts passive DECK_MILLED trigger headers without a mill Cost and rejects missing DECK_MILLED timing', () => {
+    // BT01-015 real printed text
+    const bt01015Text = 'เมื่อการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ ธรณีสูบ(การ์ดตกนรกจาก Deck) : ทั้งสองฝ่าย ธรณีสูบ 2ใบ';
+    const bt01015Ast = makeGateAst('BT01-015', [
+      makeGateClause({
+        sourceText: bt01015Text,
+        timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', eventSubject: 'SOURCE' },
+        effects: [
+          { kind: 'mill_cards', player: 'self', count: 2 },
+          { kind: 'mill_cards', player: 'opponent', count: 2 }
+        ]
+      })
+    ]);
+    expect(checkSemanticCompleteness(bt01015Ast, bt01015Text)).toEqual({ complete: true, issues: [] });
+    const bt01015Res = validateCompiledAst(bt01015Ast, bt01015Text, 'BT01-015');
+    expect(bt01015Res.ok).toBe(true);
+    expect(bt01015Res.ast?.fullySupported).toBe(true);
+
+    // BT01-018 real printed text
+    const bt01018Text = 'เมื่อการ์ดใบนี้ตกนรกด้วยผลของ ธรณีสูบ(การ์ดตกนรกจาก Deck) : นำการ์ดใบนี้กลับ Deck แล้วสับ';
+    const bt01018Ast = makeGateAst('BT01-018', [
+      makeGateClause({
+        sourceText: bt01018Text,
+        timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', eventSubject: 'SOURCE' },
+        effects: [{ kind: 'return_to_deck', target: 'source_card', count: 1, position: 'shuffle' }]
+      })
+    ]);
+    expect(checkSemanticCompleteness(bt01018Ast, bt01018Text)).toEqual({ complete: true, issues: [] });
+    expect(validateCompiledAst(bt01018Ast, bt01018Text, 'BT01-018').ok).toBe(true);
+
+    // CC02-014 real printed text
+    const cc02014Text = 'อัตโนมัติ เทิร์นละครั้ง เมื่อมีการ ธรณีสูบ : จั่วการ์ด 1 ใบ';
+    const cc02014Ast = makeGateAst('CC02-014', [
+      makeGateClause({
+        sourceText: cc02014Text,
+        timing: { mode: 'AUTOMATIC', frequency: 'ONCE_PER_TURN', event: 'DECK_MILLED' },
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(checkSemanticCompleteness(cc02014Ast, cc02014Text)).toEqual({ complete: true, issues: [] });
+    expect(validateCompiledAst(cc02014Ast, cc02014Text, 'CC02-014').ok).toBe(true);
+
+    // Fail-closed: if the AI drops DECK_MILLED timing on BT01-015 / BT01-018 / CC02-014, reject with INCOMPLETE_TRANSLATION
+    const missingTimingAst = makeGateAst('BT01-015', [
+      makeGateClause({
+        sourceText: bt01015Text,
+        timing: undefined,
+        effects: [
+          { kind: 'mill_cards', player: 'self', count: 2 },
+          { kind: 'mill_cards', player: 'opponent', count: 2 }
+        ]
+      })
+    ]);
+    const timingCheck = checkSemanticCompleteness(missingTimingAst, bt01015Text);
+    expect(timingCheck.complete).toBe(false);
+    expect(timingCheck.issues.some(i => i.includes('TIMING_MISSING_MILL_TRIGGER'))).toBe(true);
+    expect(validateCompiledAst(missingTimingAst, bt01015Text, 'BT01-015')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+  });
+
+  // 14. Phase 12.1: Genuine Mill Costs before ":" MUST remain strictly enforced (100% fail-closed)
+  it('14. strictly enforces genuine active Mill Costs before ":" and rejects omitted mill Cost with INCOMPLETE_TRANSLATION', () => {
+    const millCostCases = [
+      {
+        id: 'MILL-COST-1',
+        text: 'ธรณีสูบ 3 ใบ : จั่วการ์ด 1 ใบ',
+        timing: undefined,
+        millCount: 3,
+        effect: { kind: 'draw_self' as const, count: 1 }
+      },
+      {
+        id: 'MILL-COST-2',
+        text: 'ทำการธรณีสูบ 2 ใบ : จั่วการ์ด 1 ใบ',
+        timing: undefined,
+        millCount: 2,
+        effect: { kind: 'draw_self' as const, count: 1 }
+      },
+      {
+        id: 'MILL-COST-3',
+        text: 'จุติ ธรณีสูบ 9 ใบ : จั่วการ์ด 2 ใบ',
+        timing: { mode: 'AUTOMATIC' as const, event: 'AVATAR_SUMMONED' as const, eventSubject: 'SOURCE' as const },
+        millCount: 9,
+        effect: { kind: 'draw_self' as const, count: 2 }
+      },
+      {
+        id: 'BT06-063',
+        text: 'เทิร์นละครั้ง สั่งใช้ ธรณีสูบ 2 ใบ : เลือก Avatar "เทพธิดาแห่งวัลฮัลลา" 1 ใบ ในนรกฝ่ายเรานำกลับขึ้นมือ',
+        timing: { mode: 'ACTIVATED' as const, frequency: 'ONCE_PER_TURN' as const },
+        millCount: 2,
+        effect: {
+          kind: 'recover_from_hell' as const,
+          cardType: 'Avatar' as const,
+          name: { kind: 'quoted-word' as const, value: 'เทพธิดาแห่งวัลฮัลลา', matching: 'DELIMITED_WORD_SEQUENCE' as const },
+          count: 1,
+          destination: 'hand' as const
+        }
+      },
+      {
+        id: 'MILL-COST-5',
+        text: 'เมื่อโจมตี ธรณีสูบ 1 ใบ : จั่วการ์ด 1 ใบ',
+        timing: { mode: 'AUTOMATIC' as const, event: 'ATTACK_DECLARED' as const, eventSubject: 'SOURCE' as const },
+        millCount: 1,
+        effect: { kind: 'draw_self' as const, count: 1 }
+      }
+    ];
+
+    for (const tc of millCostCases) {
+      // Omitting cost -> MUST fail closed with INCOMPLETE_TRANSLATION
+      const missingCostAst = makeGateAst(tc.id, [
+        makeGateClause({
+          sourceText: tc.text,
+          timing: tc.timing,
+          cost: undefined,
+          effects: [tc.effect]
+        })
+      ]);
+      const checkMissing = checkSemanticCompleteness(missingCostAst, tc.text);
+      expect(checkMissing.complete, `${tc.id} should fail without mill cost`).toBe(false);
+      expect(checkMissing.issues.some(i => i.includes('MISSING_OR_MISMATCHED_COST:mill'))).toBe(true);
+      expect(validateCompiledAst(missingCostAst, tc.text, tc.id)).toEqual({
+        ok: false,
+        reason: 'INCOMPLETE_TRANSLATION'
+      });
+
+      // Providing cost.kind === 'mill' -> MUST pass
+      const validCostAst = makeGateAst(tc.id, [
+        makeGateClause({
+          sourceText: tc.text,
+          timing: tc.timing,
+          cost: { kind: 'mill', count: tc.millCount },
+          effects: [tc.effect]
+        })
+      ]);
+      const checkValid = checkSemanticCompleteness(validCostAst, tc.text);
+      expect(checkValid, `${tc.id} should pass with mill cost`).toEqual({ complete: true, issues: [] });
+      expect(validateCompiledAst(validCostAst, tc.text, tc.id).ok).toBe(true);
+    }
+  });
+
+  // 15. Phase 12.1: Hell recovery wording ("ในนรกเรา นำกลับขึ้นมือ") maps cleanly to recover_from_hell without weakening field bounce checks
+  it('15. disambiguates Hell recovery phrasing from field bounce without weakening bounce detection', () => {
+    const bt01013Text = 'คำสั่งเสีย (เมื่อAvatarใบนี้ถูกทำลาย) : เลือก Avatar {symbol สัตว์} Cost ไม่เกิน 4 ในนรกเรา นำกลับขึ้นมือ';
+    const bt01013Ast = makeGateAst('BT01-013', [
+      makeGateClause({
+        sourceText: bt01013Text,
+        timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' },
+        effects: [
+          {
+            kind: 'recover_from_hell',
+            cardType: 'Avatar',
+            symbol: 'สัตว์',
+            costAtMost: 4,
+            count: 1,
+            destination: 'hand'
+          }
+        ]
+      })
+    ]);
+    expect(checkSemanticCompleteness(bt01013Ast, bt01013Text)).toEqual({ complete: true, issues: [] });
+    expect(validateCompiledAst(bt01013Ast, bt01013Text, 'BT01-013').ok).toBe(true);
+
+    // Genuine field bounce STILL requires bounce_avatar / return_to_hand
+    const bounceText = 'เลือก Avatar บนสนามฝ่ายตรงข้าม 1 ใบ นำกลับขึ้นมือ';
+    const missingBounceAst = makeGateAst('BOUNCE-ONLY', [
+      makeGateClause({
+        sourceText: bounceText,
+        effects: [{ kind: 'draw_self', count: 1 }]
+      })
+    ]);
+    expect(validateCompiledAst(missingBounceAst, bounceText, 'BOUNCE-ONLY')).toEqual({
+      ok: false,
+      reason: 'INCOMPLETE_TRANSLATION'
+    });
+  });
 });
+

@@ -121,9 +121,11 @@ export type EffectDefinition =
       playerId: string;
       count: number;
       instanceIds: string[];
-      destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'magicZone';
+      destination: 'deck_top' | 'deck_bottom' | 'deck_shuffle' | 'hand' | 'banish' | 'magicZone';
       cardType?: 'Avatar' | 'Construct' | 'Magic' | 'ANY';
       magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
+      color?: string;
+      symbol?: string;
       names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>;
       gemAtLeast?: number;
       costAtLeast?: number;
@@ -133,7 +135,7 @@ export type EffectDefinition =
       renameTo?: string;
       setSymbolTo?: string;
     }
-  | { kind: 'summon_from_hell'; playerId: string; instanceId: string; rested?: boolean; cardType?: 'Avatar'; names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>; symbol?: string; powerAtMost?: number }
+  | { kind: 'summon_from_hell'; playerId: string; instanceId: string; rested?: boolean; cardType?: 'Avatar'; names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>; color?: string; symbol?: string; powerAtMost?: number; costAtLeast?: number; costAtMost?: number }
   | { kind: 'change_avatar_control'; targetId: string; controllerId: string }
   | { kind: 'change_avatar_control_temporary'; targetId: string; controllerId: string }
   | { kind: 'cancel_chain_entry'; targetId: string }
@@ -405,8 +407,9 @@ function applyCost(state: GameState, cost: EffectCost): GameState | null {
 
 function matchesExpectedName(cardName: string, name: string, matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME'): boolean {
   if (matching === 'EXACT_CARD_NAME') return cardName.trim() === name;
-  const escaped = name.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[\\s\\p{P}])${escaped}(?=$|[\\s\\p{P}])`, 'u').test(cardName);
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[\\s\\p{P}])${escaped}(?=$|[\\s\\p{P}])`, 'u').test(cardName) ||
+    (name.length >= 5 && cardName.includes(name));
 }
 
 function deterministicRandom(seedText: string): () => number {
@@ -918,6 +921,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         cardType: effect.cardType ?? 'ANY',
         names: effect.names,
         magicSubtype: effect.magicSubtype,
+        color: effect.color,
+        symbol: effect.symbol,
         gemAtLeast: effect.gemAtLeast,
         costAtLeast: effect.costAtLeast,
         costAtMost: effect.costAtMost,
@@ -934,14 +939,17 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (cards.some(card => !card || card.card.type === 'Life')) return null;
     if (effect.cardType && effect.cardType !== 'ANY' && cards.some(card => card!.card.type !== effect.cardType)) return null;
     if (effect.magicSubtype && cards.some(card => card!.card.subtype !== effect.magicSubtype)) return null;
+    if (effect.color && cards.some(card => card!.card.color !== effect.color)) return null;
+    if (effect.symbol && cards.some(card => !(calculateEffectiveSymbol(card!) ?? card!.card.symbol ?? '').includes(effect.symbol!))) return null;
     if (effect.gemAtLeast !== undefined && cards.some(card => (card!.card.gem ?? 0) < effect.gemAtLeast!)) return null;
     if (effect.costAtLeast !== undefined && cards.some(card => (card!.card.cost ?? 0) < effect.costAtLeast!)) return null;
     if (effect.costAtMost !== undefined && cards.some(card => (card!.card.cost ?? 0) > effect.costAtMost!)) return null;
     if (effect.excludeOnlyOne && cards.some(card => card!.card.isOnlyOne)) return null;
     if (effect.names?.length && cards.some(card => !effect.names!.some(ref => matchesExpectedName(card!.card.name, ref.value, ref.matching)))) return null;
     let next = state;
+    const shuffledOwners = new Set<string>();
     for (const card of cards as CardInstance[]) {
-      const toDeck = effect.destination === 'deck_top' || effect.destination === 'deck_bottom';
+      const toDeck = effect.destination === 'deck_top' || effect.destination === 'deck_bottom' || effect.destination === 'deck_shuffle';
       const magicDestPlayerId = effect.destinationPlayerId ?? plan.actorId;
       const moved = moveCardBetweenZones(next, {
         instanceId: card.instanceId, actorId: plan.actorId,
@@ -960,6 +968,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         next = { ...next, players: { ...next.players, [owner.id]: {
           ...owner, deck: owner.deck.map(item => item.instanceId === card.instanceId ? { ...item, isFaceUp: false } : item)
         } } };
+        if (effect.destination === 'deck_shuffle') shuffledOwners.add(owner.id);
       } else if (effect.destination === 'magicZone') {
         const targetOwner = next.players[magicDestPlayerId];
         next = { ...next, players: { ...next.players, [targetOwner.id]: {
@@ -975,6 +984,25 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
             : item)
         } } };
       }
+    }
+    for (const ownerId of shuffledOwners) {
+      const owner = next.players[ownerId];
+      if (!owner) continue;
+      const deck = [...owner.deck];
+      const random = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:recover-shuffle:${effect.instanceIds.join(',')}`);
+      for (let i = deck.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(random() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+      }
+      next = appendGameEvents(
+        { ...next, players: { ...next.players, [ownerId]: { ...owner, deck } } },
+        [{
+          type: 'DECK_SHUFFLED',
+          playerId: ownerId,
+          cardCount: deck.length,
+          eventId: `${state.id}:${state.gameEvents?.length ?? 0}:recover-hell-shuffle:${effect.instanceIds.join(',')}`
+        }]
+      );
     }
     return next;
   },
@@ -1044,7 +1072,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!effect.instanceId && effect.cardType === 'Avatar') {
       const choice = beginHellChoice(state, {
         effectKind: 'summon_from_hell', playerId: effect.playerId, actorId: plan.actorId, authorizedViewerId: plan.actorId,
-        count: 1, cardType: 'Avatar', names: effect.names, symbol: effect.symbol, powerAtMost: effect.powerAtMost,
+        count: 1, cardType: 'Avatar', names: effect.names, color: effect.color, symbol: effect.symbol,
+        powerAtMost: effect.powerAtMost, costAtLeast: effect.costAtLeast, costAtMost: effect.costAtMost,
         destination: 'avatarZone', rested: effect.rested
       });
       return choice.ok ? choice.state : null;
@@ -1052,6 +1081,11 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const player = state.players[effect.playerId];
     const card = player?.hell.find(item => item.instanceId === effect.instanceId && item.card.type === 'Avatar');
     if (!player || !card) return null;
+    if (effect.color && card.card.color !== effect.color) return null;
+    if (effect.symbol && !(calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) return null;
+    if (effect.powerAtMost !== undefined && card.card.power > effect.powerAtMost) return null;
+    if (effect.costAtLeast !== undefined && (card.card.cost ?? 0) < effect.costAtLeast) return null;
+    if (effect.costAtMost !== undefined && (card.card.cost ?? 0) > effect.costAtMost) return null;
     if (/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '')) return null;
     if (validateAvatarSummonRules(state, effect.playerId, card, { fromZone: 'hell' }) !== null) return null;
     const moved = moveCardBetweenZones(state, {
@@ -1061,7 +1095,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!moved.ok) return null;
     const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
     const updated = moved.state.players[effect.playerId];
-    return { ...moved.state, players: { ...moved.state.players, [effect.playerId]: {
+    return recomputeContinuousEffects({ ...moved.state, players: { ...moved.state.players, [effect.playerId]: {
       ...updated, avatarZone: updated.avatarZone.map(item => item.instanceId === effect.instanceId
         ? {
             ...item,
@@ -1071,7 +1105,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
             ...(sourceCard && sourceCard.instanceId !== item.instanceId ? { summonedByCardName: sourceCard.card.name } : {})
           }
         : item)
-    } } };
+    } } });
   },
   grant_keyword: ({ state, plan, effect }) => {
     if (effect.kind !== 'grant_keyword') return null;
@@ -1891,6 +1925,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         cardType: effect.cardType ?? 'ANY',
         ...(effect.names ? { names: effect.names } : {}),
         ...(effect.magicSubtype ? { magicSubtype: effect.magicSubtype } : {}),
+        ...(effect.color ? { color: effect.color } : {}),
+        ...(effect.symbol ? { symbol: effect.symbol } : {}),
         ...(effect.costAtLeast !== undefined ? { costAtLeast: effect.costAtLeast } : {}),
         ...(effect.costAtMost !== undefined ? { costAtMost: effect.costAtMost } : {}),
         destination: 'banish'

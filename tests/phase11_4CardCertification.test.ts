@@ -1087,13 +1087,15 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   // 8. 1-to-1 Registry Integrity Assertion
   // -------------------------------------------------------------------------
   describe('8. Registry Integrity', () => {
-    it('ensures every single printId in VERIFIED_AI_CARD_REGISTRY was certified by a real GameState E2E test in this suite', () => {
-      const registered = listAutoVerifiedPrintIds().sort();
+    it('ensures every Phase 11.4 printId in VERIFIED_AI_CARD_REGISTRY was certified by a real GameState E2E test in this suite', () => {
+      const registeredInPhase11_4 = listAutoVerifiedPrintIds()
+        .filter(id => VERIFIED_AI_CARD_REGISTRY[id]?.verifiedBy === 'tests/phase11_4CardCertification.test.ts')
+        .sort();
       const tested = [...CERTIFIED_IN_SUITE].sort();
-      expect(registered.length).toBe(20);
-      expect(tested).toEqual(registered);
+      expect(registeredInPhase11_4.length).toBe(20);
+      expect(tested).toEqual(registeredInPhase11_4);
 
-      for (const printId of registered) {
+      for (const printId of listAutoVerifiedPrintIds()) {
         const card = realCard(printId);
         expect(VERIFIED_AI_CARD_REGISTRY[printId]).toBeDefined();
         expect(resolveCertifiedExecutionMode(card).mode).toBe('AUTO_VERIFIED');

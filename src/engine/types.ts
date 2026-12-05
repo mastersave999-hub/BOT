@@ -545,6 +545,7 @@ export interface PendingHellChoice {
   excludeExactName?: string;
   /** Optional Magic subtype filter ("นำ Normal Magic … จากนรก"). */
   magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
+  color?: string;
   symbol?: string;
   powerAtMost?: number;
   gemAtLeast?: number;
@@ -555,7 +556,7 @@ export interface PendingHellChoice {
   /** When true, candidateInstanceIds may come from any player's Hell (e.g. CC02-011). */
   allPlayersHell?: boolean;
   excludeOnlyOne?: boolean;
-  destination: 'deck_top' | 'deck_bottom' | 'hand' | 'banish' | 'avatarZone' | 'magicZone' | 'attach_to_avatar';
+  destination: 'deck_top' | 'deck_bottom' | 'deck_shuffle' | 'hand' | 'banish' | 'avatarZone' | 'magicZone' | 'attach_to_avatar';
   /** Host Avatar instanceId on playerId's Avatar Zone when destination === 'attach_to_avatar'. */
   attachHostInstanceId?: string;
   destinationPlayerId?: string;

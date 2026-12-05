@@ -244,17 +244,21 @@ const leafEffectVariants = [
   }),
   z.object({
     kind: z.literal('recover_from_hell'),
+    player: z.enum(['self', 'opponent']).optional(),
     cardType: z.enum(['Avatar', 'Construct', 'Magic', 'ANY']).optional(),
     magicSubtype: z.enum(['Normal', 'Modification', 'React', 'Land']).optional(),
     name: nameReferenceSchema.optional(),
     alternateNames: z.array(nameReferenceSchema).max(4).optional(),
+    color: z.string().min(1).max(40).optional(),
+    symbol: z.string().min(1).max(60).optional(),
     costAtMost: z.number().int().min(0).max(99).optional(),
     costAtLeast: z.number().int().min(0).max(99).optional(),
     count: z.number().int().min(1).max(10),
-    destination: z.enum(['hand', 'deck_top', 'deck_bottom', 'banish'])
+    destination: z.enum(['hand', 'deck_top', 'deck_bottom', 'deck_shuffle', 'banish'])
   }),
   z.object({
     kind: z.literal('banish_from_hell'),
+    player: z.enum(['self', 'opponent']).optional(),
     cardType: z.enum(['Avatar', 'Construct', 'Magic', 'ANY']).optional(),
     magicSubtype: z.enum(['Normal', 'Modification', 'React', 'Land']).optional(),
     name: nameReferenceSchema.optional(),
@@ -268,8 +272,13 @@ const leafEffectVariants = [
   z.object({
     kind: z.literal('summon_from_hell'),
     cardType: z.literal('Avatar'),
+    target: z.enum(['filter', 'source_card']).optional(),
     name: nameReferenceSchema.optional(),
+    alternateNames: z.array(nameReferenceSchema).max(4).optional(),
+    color: z.string().min(1).max(40).optional(),
     symbol: z.string().min(1).max(60).optional(),
+    costAtMost: z.number().int().min(0).max(99).optional(),
+    costAtLeast: z.number().int().min(0).max(99).optional(),
     powerAtMost: z.number().int().min(0).max(999).optional(),
     count: z.literal(1),
     rested: z.boolean().default(false)
@@ -300,7 +309,7 @@ const leafEffectVariants = [
   }),
   z.object({
     kind: z.literal('return_to_deck'),
-    target: z.literal('selected_card'),
+    target: z.enum(['selected_card', 'source_card']),
     count: z.number().int().min(1).max(20),
     position: z.enum(['shuffle', 'top', 'bottom'])
   }),
@@ -605,22 +614,46 @@ function collectAllConditions(clause: AstClauseLike): AiEffectClause['conditions
   return out;
 }
 
-/** Splits a normalized clause at the first colon outside quotation marks. */
+/** Splits a normalized clause at its pre-effect colon outside quotation marks. */
 function splitClauseAtColon(text: string): { beforeColon: string; afterColon: string; hasColon: boolean } {
+  const colonIndices: number[] = [];
   let inQuotes = false;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (ch === '"') inQuotes = !inQuotes;
     if (!inQuotes && (ch === ':' || ch === '：')) {
-      return {
-        beforeColon: text.slice(0, i).trim(),
-        afterColon: text.slice(i + 1).trim(),
-        hasColon: true
-      };
+      colonIndices.push(i);
     }
   }
-  return { beforeColon: '', afterColon: text.trim(), hasColon: false };
+  if (colonIndices.length === 0) {
+    return { beforeColon: '', afterColon: text.trim(), hasColon: false };
+  }
+  let splitIdx = colonIndices[0];
+  // Handle printed BOT double-colon headers like "จุติ : ทิ้งการ์ดจากบนมือ 1 ใบ : <effect>"
+  // without ever splitting across modal "เลือกปฏิบัติ : 1) ...".
+  if (colonIndices.length >= 2) {
+    const firstPart = text.slice(0, colonIndices[0]).trim();
+    const middlePart = text.slice(colonIndices[0] + 1, colonIndices[1]).trim();
+    if (
+      /^(?:เทิร์นละครั้ง\s*|สั่งใช้\s*|อัตโนมัติ\s*|จุติ\s*|คำสั่งเสีย\s*)+$/.test(firstPart) &&
+      !/เลือกปฏิบัติ|\b1\)/.test(middlePart)
+    ) {
+      splitIdx = colonIndices[1];
+    }
+  }
+  return {
+    beforeColon: text.slice(0, splitIdx).trim(),
+    afterColon: text.slice(splitIdx + 1).trim(),
+    hasColon: true
+  };
 }
+
+/**
+ * Phase 12.1 — Passive/trigger-header ธรณีสูบ patterns (DECK_MILLED event headers),
+ * strictly disjoint from active Mill Cost phrases ("ธรณีสูบ N ใบ :", "ทำการธรณีสูบ N ใบ :").
+ */
+const PASSIVE_MILL_TRIGGER_HEADER_RE =
+  /เมื่อ[^,:]{0,90}?(?:(?:ถูกส่งลงนรก|ตกนรก)ด้วยผลของ\s*ธรณีสูบ|ถูก\s*ธรณีสูบ|มีการ\s*ธรณีสูบ)|เมื่อ(?:อีกฝ่าย|ฝ่ายตรงข้าม|เรา|ฝ่ายเรา|ผู้เล่น)[^,:]{0,30}?ทำการ\s*ธรณีสูบ(?!\s*\d)|(?:ถ้า|หาก)\s*(?:การ์ด|Avatar|Construct|Magic)[^,:]{0,45}?(?:(?:ถูกส่งลงนรก|ตกนรก)ด้วยผลของ\s*ธรณีสูบ|ถูก\s*ธรณีสูบ)/g;
 
 type SemanticActionCategory =
   | 'draw'
@@ -667,9 +700,10 @@ function sanitizeBodyForPositiveActions(body: string): string {
   return body
     // Strip leading timing headers when no colon is present
     .replace(/^(?:เทิร์นละครั้ง\s*)?(?:สั่งใช้|อัตโนมัติ|ต่อเนื่อง|จุติ|คำสั่งเสีย)\s+/g, match => ' '.repeat(match.length))
-    // Strip trigger subclauses ("เมื่อ ... ถูกทำลาย / โจมตี / ต่อสู้ / ...")
+    // Strip trigger subclauses ("เมื่อ ... ถูกทำลาย / โจมตี / ต่อสู้ / ถูกธรณีสูบ ...")
+    .replace(PASSIVE_MILL_TRIGGER_HEADER_RE, match => ' '.repeat(match.length))
     .replace(
-      /เมื่อ[^:,]{0,80}?(?:ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ถูกเนรเทศ|ถูกส่งลงนรก|ถูกธรณีสูบ|ถูกอัญเชิญ|ออกจากสนาม|ประกาศโจมตี|โจมตี|จบการต่อสู้|ต่อสู้|เป็นเป้าหมายการโจมตี)/g,
+      /เมื่อ[^:,]{0,80}?(?:ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ถูกเนรเทศ|ถูกส่งลงนรก|ถูกอัญเชิญ|ออกจากสนาม|ประกาศโจมตี|โจมตี|จบการต่อสู้|ต่อสู้|เป็นเป้าหมายการโจมตี)/g,
       match => ' '.repeat(match.length)
     )
     // Strip destruction prevention / immunity ("จะไม่ถูกทำลาย...", "ไม่ถูกทำลาย...", "ป้องกันการถูกทำลาย")
@@ -736,23 +770,27 @@ function detectRequiredActions(effectBody: string): DetectedAction[] {
 
   scan(/(?<!ถูก)เนรเทศ|(?:ส่ง|นำ)[^:,]{0,45}?(?:ไปยัง|เข้าสู่|เข้า|ไป)?\s*(?:มิติดำ|มิติมืด)/g, 'banish');
   scan(/ค้น(?:หา)?(?:\s*ใน)?\s*Deck|(?:นำ|เลือก)[^:,]{0,55}?จาก(?:\s*ใน)?\s*Deck[^:,]{0,40}?(?:ขึ้น(?:บน)?มือ|เข้ามือ)/gi, 'search_deck');
-  scan(/(?:นำ|คืน|เก็บ)[^:,]{0,55}?(?:จาก(?:\s*ใน)?\s*นรก|ในนรก[^:,]{0,30}?)(?:ขึ้น(?:บน)?มือ|เข้ามือ|กลับ(?:เข้า)?\s*Deck)/gi, 'recover_hell');
+  scan(
+    /(?:นำ|คืน|เก็บ|เลือก)[^:,]{0,55}?(?:จาก(?:\s*ใน)?\s*นรก|ในนรก[^:,]{0,30}?)(?:กลับ(?:ขึ้น)?(?:บน)?มือ|ขึ้น(?:บน)?มือ|เข้ามือ|กลับ(?:เข้า)?(?:ใต้|บน)?\s*Deck)|(?:จาก(?:\s*ใน)?\s*นรก|ในนรก)[^:,]{0,45}?(?:นำ(?:การ์ด(?:ใบนั้น|ที่เลือก)?)?\s*)?(?:กลับ(?:ขึ้น)?(?:บน)?มือ|ขึ้น(?:บน)?มือ|เข้ามือ|กลับ(?:เข้า)?(?:ใต้|บน)?\s*Deck)/gi,
+    'recover_hell'
+  );
   scan(/(?<!ถูก)อัญเชิญ/g, 'summon');
   scan(/(?:สร้าง|เรียก|วาง)\s*(?:Token|โทเคน)/gi, 'create_token');
 
-  // Bounce (return from field to hand — exclude Deck/Hell searches/recoveries)
+  // Bounce (return from field to hand — exclude Deck/Hell searches/recoveries, including preceding Hell/Deck zone text)
   const bounceRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับ(?:ขึ้น)?(?:บน)?มือ)/g;
   while ((m = bounceRe.exec(clean)) !== null) {
-    const segment = m[1] ?? '';
-    if (!/(?:Deck|นรก)/i.test(segment)) {
+    const contextSlice = clean.slice(Math.max(0, m.index - 65), m.index + m[0].length);
+    if (!/(?:Deck|นรก)/i.test(contextSlice)) {
       pushUnique('bounce', m.index);
     }
   }
 
-  // Return to deck (excluding scout remainder already stripped)
-  const returnDeckRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับเข้า(?:ใต้|บน)?\s*Deck|เข้า(?:ใต้|บน)?\s*Deck)/gi;
+  // Return to deck (excluding scout remainder already stripped and Hell recoveries already tracked)
+  const returnDeckRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับ(?:เข้า)?(?:ใต้|บน)?\s*Deck|เข้า(?:ใต้|บน)?\s*Deck)/gi;
   while ((m = returnDeckRe.exec(clean)) !== null) {
-    if (!/นรก/.test(m[1] ?? '')) {
+    const contextSlice = clean.slice(Math.max(0, m.index - 65), m.index + m[0].length);
+    if (!/นรก/.test(contextSlice)) {
       pushUnique('return_deck', m.index);
     }
   }
@@ -833,7 +871,8 @@ function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticAct
       return (
         effect.kind === 'return_to_deck' ||
         effect.kind === 'scout_cards' ||
-        (effect.kind === 'recover_from_hell' && (effect.destination === 'deck_top' || effect.destination === 'deck_bottom'))
+        (effect.kind === 'recover_from_hell' &&
+          (effect.destination === 'deck_top' || effect.destination === 'deck_bottom' || effect.destination === 'deck_shuffle'))
       );
     case 'modify_power':
       return (
@@ -904,11 +943,14 @@ type ExpectedCostKind = NonNullable<AiEffectClause['cost']>['kind'] | 'UNSUPPORT
 function detectRequiredCost(beforeColon: string): ExpectedCostKind | null {
   if (!beforeColon) return null;
   // Strip timing/trigger headers and condition clauses from pre-colon text.
+  // Phase 12.1: strip passive/trigger-header ธรณีสูบ phrases BEFORE checking for
+  // active Mill Cost ("ธรณีสูบ N ใบ :", "ทำการธรณีสูบ N ใบ :", "จุติ ธรณีสูบ 9 ใบ :").
   const cleaned = beforeColon
-    .replace(/^(?:เทิร์นละครั้ง\s*|สั่งใช้\s*|อัตโนมัติ\s*|ต่อเนื่อง\s*|จุติ\s*|คำสั่งเสีย\s*|เลือกปฏิบัติ\s*)+/g, '')
+    .replace(/^(?:เทิร์นละครั้ง\s*|สั่งใช้\s*(?:จาก(?:ใน\s*)?นรก\s*)?|อัตโนมัติ\s*|ต่อเนื่อง\s*|จุติ\s*|คำสั่งเสีย\s*|เลือกปฏิบัติ\s*)+/g, '')
     .replace(/ในช่วง\s*(?:Draw|Main|Battle|End)\s*Phase/gi, '')
+    .replace(PASSIVE_MILL_TRIGGER_HEADER_RE, '')
     .replace(
-      /เมื่อ[^,]{0,90}?(?:ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ถูกเนรเทศ|ถูกส่งลงนรก|ถูกธรณีสูบ|ถูกอัญเชิญ|ออกจากสนาม|ประกาศโจมตี|โจมตี|จบการต่อสู้|ต่อสู้|เป็นเป้าหมายการโจมตี|เข้าสู่สนาม)/g,
+      /เมื่อ[^,]{0,90}?(?:ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ถูกเนรเทศ|ถูกส่งลงนรก|ถูกอัญเชิญ|ออกจากสนาม|ประกาศโจมตี|โจมตี|จบการต่อสู้|ต่อสู้|เป็นเป้าหมายการโจมตี|เข้าสู่สนาม)/g,
       ''
     )
     .replace(/^(?:ถ้า|หาก|ตราบเท่าที่).*$/g, '')
@@ -934,17 +976,17 @@ function detectConditionRequirement(clauseText: string): { required: boolean; ex
   // Exclude pure shuffle instructions and trivial continuous on-field phrasing
   // ("ตราบเท่าที่ Avatar ใบนี้อยู่บน Avatar Zone").
   const cleaned = clauseText
-    .replace(/(?:ถ้า|หาก)\s*(?:อัญเชิญ|นำ|ค้น)\s*จาก\s*Deck\s*ให้สับ\s*Deck/gi, '')
+    .replace(/(?:ถ้า|หาก)\s*(?:อัญเชิญ|นำ|ค้น|ก่อสร้าง)\s*(?:ขึ้นมือ\s*)?จาก\s*(?:ใน\s*)?Deck\s*ให้สับ\s*Deck(?:\s*ด้วย)?/gi, '')
     .replace(/ตราบเท่าที่\s*(?:Avatar|Construct|การ์ด)\s*(?:ใบนี้|ตัวนี้)\s*อยู่บน\s*(?:Avatar Zone|Construct Zone|Magic Zone|สนาม)/gi, '')
     .trim();
 
   const condMatch = /(?:^|[\s,:])((?:ถ้า|หาก|ตราบเท่าที่)[^:]{2,120})/.exec(cleaned);
-  const criticalMatch = /เมื่อ(?:เรา|ฝ่ายเรา|อีกฝ่าย|ฝ่ายตรงข้าม)?อยู่ในสถานะ\s*Critical/i.exec(cleaned);
+  const criticalMatch = /เมื่อ(?:เรา|ฝ่ายเรา|อีกฝ่าย|ฝ่ายตรงข้าม|\s)*อยู่ในสถานะ\s*(?:Critical|สาหัส|คริติคอล)/i.exec(cleaned);
   if (!condMatch && !criticalMatch) return { required: false, expects: [] };
 
   const condText = condMatch ? condMatch[1] : (criticalMatch ? criticalMatch[0] : '');
   const expects: string[] = [];
-  if (/Critical|คริติคอล/i.test(condText)) expects.push('critical');
+  if (/Critical|คริติคอล|สาหัส/i.test(condText)) expects.push('critical');
   if (/นรก/.test(condText)) expects.push('hell');
   if (/LIFE/i.test(condText)) expects.push('life');
   if (/\{symbol\s+[^}]+\}|Symbol\s+[^\s,:]+|เผ่า/i.test(condText)) expects.push('symbol');
@@ -1030,7 +1072,8 @@ function checkTimingSemantics(clause: AstClauseLike, clauseText: string, beforeC
       issues.push('TIMING_MISSING_BATTLE_TRIGGER');
     }
   }
-  if (/เมื่อ[^:]{0,60}?ถูกธรณีสูบ/.test(header)) {
+  PASSIVE_MILL_TRIGGER_HEADER_RE.lastIndex = 0;
+  if (PASSIVE_MILL_TRIGGER_HEADER_RE.test(header)) {
     if (timing?.event !== 'DECK_MILLED') {
       issues.push('TIMING_MISSING_MILL_TRIGGER');
     }
@@ -1150,7 +1193,8 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
     .replace(/^(?:ถ้า|หาก|ตราบเท่าที่)[^:]{1,120}:/g, '')
     .replace(/(?:ถ้า|หาก)[^:,]{1,80}?ให้(?=\s)/g, '')
     .replace(/จนจบเทิร์น(?:ถัดไป)?ของฝ่ายตรงข้าม/g, '')
-    .replace(/เมื่อ[^:,]{0,80}?(?:ถูกทำลาย|โจมตี|ต่อสู้|ถูกอัญเชิญ|ถูกธรณีสูบ)/g, '');
+    .replace(PASSIVE_MILL_TRIGGER_HEADER_RE, '')
+    .replace(/เมื่อ[^:,]{0,80}?(?:ถูกทำลาย|โจมตี|ต่อสู้|ถูกอัญเชิญ)/g, '');
 
   const selectors = collectSelectors(clause, allEffects);
   const continuousEffects = clause.continuousEffects;
