@@ -1,20 +1,27 @@
-import { AI_EFFECT_AST_SCHEMA_VERSION, RULEBOOK_VERSION } from './effectAst';
+import {
+  AI_EFFECT_AST_SCHEMA_VERSION,
+  RULEBOOK_VERSION,
+  normalizeCardText,
+  validateCompiledAst
+} from './effectAst';
+import { EFFECT_COMPILER_PROMPT_VERSION } from './effectCompilerCore';
 
 /**
- * Phase 9 — centralized execution-mode registry (future-proof requirement).
+ * Phase 9 / Phase 11.4 — centralized execution-mode & `AUTO_VERIFIED` certification registry.
  *
  * This is an execution-mode architecture OVER the existing engine, not a second
  * resolver. `CardVerificationStatus` in hybridMode.ts ('VERIFIED_WORKING' etc.)
  * describes what the deterministic card-text adapter can execute today; this
  * registry describes how a compiled effect definition is ALLOWED to run and how
- * it migrates MANUAL -> AUTO without touching card data or effect definitions.
+ * it migrates MANUAL -> AUTO_CANDIDATE -> AUTO_VERIFIED without touching card data.
  *
  * Rules enforced here:
- * - AI compilation can never grant AUTO_VERIFIED (only deterministic real
- *   GameState verification can).
+ * - AI compilation can NEVER grant AUTO_VERIFIED (only deterministic real
+ *   GameState end-to-end verification tests can register an entry here).
  * - Demotion AUTO -> MANUAL preserves the compiled definition and metadata.
- * - Verification metadata is invalidated when card text, schema, or rulebook
- *   versions change.
+ * - Certification is automatically revoked (fail-closed) when card text hash,
+ *   Rulebook version, AST schema version, or compiler prompt version changes,
+ *   or when a supplied AST fails Phase 11.1 (`INCOMPLETE_TRANSLATION`).
  */
 
 export type ExecutionMode = 'MANUAL' | 'AUTO_CANDIDATE' | 'AUTO_VERIFIED' | 'NEEDS_REVIEW' | 'AUTO_DISABLED';
@@ -25,6 +32,8 @@ export interface EffectVerificationMetadata {
   effectHash: string;
   rulebookVersion: string;
   astSchemaVersion: string;
+  /** Compiler prompt version at certification time (optional for legacy records). */
+  promptVersion?: string;
   testResult?: 'PASS' | 'FAIL';
   /** ISO timestamp of the last deterministic GameState verification. */
   verifiedAt?: string;
@@ -33,6 +42,20 @@ export interface EffectVerificationMetadata {
 
 export interface ExecutionModeRecord extends EffectVerificationMetadata {
   mode: ExecutionMode;
+}
+
+export interface VerifiedAiCardCertification {
+  printId: string;
+  /** Exact FNV-1a hash of `normalizeCardText(card.mainEffect)` at certification time. */
+  effectHash: string;
+  rulebookVersion: string;
+  astSchemaVersion: string;
+  promptVersion: string;
+  /** Suite & test proving real GameState mutation. */
+  verifiedBy: string;
+  verifiedAt: string;
+  /** Summary of gameplay mechanics verified against real GameState assertions. */
+  verifiedMechanics: readonly string[];
 }
 
 /** Deterministic FNV-1a (two seeds) — dependency-free and stable across runtimes. */
@@ -87,14 +110,180 @@ export function isAutoExecutable(record: ExecutionModeRecord | undefined): boole
 
 /** Cache/verification invalidation when any versioned input changed. */
 export function isVerificationStale(
-  record: ExecutionModeRecord,
-  current: { effectHash: string; rulebookVersion?: string; astSchemaVersion?: string }
+  record: Pick<EffectVerificationMetadata, 'effectHash' | 'rulebookVersion' | 'astSchemaVersion' | 'promptVersion'>,
+  current: { effectHash: string; rulebookVersion?: string; astSchemaVersion?: string; promptVersion?: string }
 ): boolean {
   return record.effectHash !== current.effectHash ||
     (current.rulebookVersion !== undefined && record.rulebookVersion !== current.rulebookVersion) ||
-    (current.astSchemaVersion !== undefined && record.astSchemaVersion !== current.astSchemaVersion);
+    (current.astSchemaVersion !== undefined && record.astSchemaVersion !== current.astSchemaVersion) ||
+    (current.promptVersion !== undefined && record.promptVersion !== undefined && record.promptVersion !== current.promptVersion);
 }
 
-export function currentVersionContext(): { rulebookVersion: string; astSchemaVersion: string } {
-  return { rulebookVersion: RULEBOOK_VERSION, astSchemaVersion: AI_EFFECT_AST_SCHEMA_VERSION };
+export function currentVersionContext(): {
+  rulebookVersion: string;
+  astSchemaVersion: string;
+  promptVersion: string;
+} {
+  return {
+    rulebookVersion: RULEBOOK_VERSION,
+    astSchemaVersion: AI_EFFECT_AST_SCHEMA_VERSION,
+    promptVersion: EFFECT_COMPILER_PROMPT_VERSION
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 11.4 — Deterministic `AUTO_VERIFIED` Certification Registry
+// ---------------------------------------------------------------------------
+
+const PHASE_11_4_SUITE = 'tests/phase11_4CardCertification.test.ts';
+const PHASE_11_4_VERIFIED_AT = '2026-12-05T01:35:00.000Z';
+
+function certEntry(
+  printId: string,
+  hash: string,
+  verifiedMechanics: readonly string[]
+): [string, VerifiedAiCardCertification] {
+  return [
+    printId,
+    {
+      printId,
+      effectHash: hash,
+      rulebookVersion: RULEBOOK_VERSION,
+      astSchemaVersion: AI_EFFECT_AST_SCHEMA_VERSION,
+      promptVersion: EFFECT_COMPILER_PROMPT_VERSION,
+      verifiedBy: PHASE_11_4_SUITE,
+      verifiedAt: PHASE_11_4_VERIFIED_AT,
+      verifiedMechanics
+    }
+  ];
+}
+
+/**
+ * Authoritative manifest of AI-compiled cards certified end-to-end against real
+ * `GameState` assertions. Passing AST compilation alone NEVER enters this map.
+ * Any card text edit, version bump, or Phase 11.1 validation failure immediately
+ * revokes `AUTO_VERIFIED` via `resolveCertifiedExecutionMode()`.
+ */
+export const VERIFIED_AI_CARD_REGISTRY: Readonly<Record<string, VerifiedAiCardCertification>> = Object.freeze(
+  Object.fromEntries([
+    // 1. Ubiquitous Staples / Normal & React Magic
+    certEntry('BT04-044', 'd6d13289d5a9d073', ['Normal Magic', 'discard_from_hand cost', 'targeted destroy_avatar']),
+    certEntry('BT01-036', 'c0b9d59fa6d68229', ['Normal Magic', 'destroy_avatar all_opponent_avatars']),
+    certEntry('SD01-018', '11565a1ad9e3ce5c', ['Normal Magic', 'symbol-filtered discard_from_hand cost', 'draw_self(2)']),
+    certEntry('BT02-052', '1f229cadd4afd9c3', ['React Magic', 'ATTACK_DECLARED opponent timing', 'modify_power(-2, END_OF_TURN)']),
+    certEntry('BT03-047', 'b48950d4bbf7c4f6', ['React Magic', 'AVATAR_SUMMONED timing', 'set_avatar_rest(true)']),
+
+    // 2. Juti (จุติ) with Cost
+    certEntry('BT02-019', '806fb073e6c80a35', ['Juti AVATAR_SUMMONED', 'mill(9) cost', 'search_deck symbol เทพ + shuffle']),
+    certEntry('BT08-024', 'db54e18df6e06633', ['Juti AVATAR_SUMMONED', 'mill(3) cost', 'search_deck_or_hell_to_hand Land Magic']),
+
+    // 3. Attack / Kill / Battle Triggers
+    certEntry('BT02-004', '63076dad3d34a117', ['ONCE_PER_TURN ATTACK_DECLARED', 'interactive discard cost (Phase 11.2b)', 'modify_power(+2, END_OF_TURN)']),
+    certEntry('BT03-008', '8b6bd52f53ac9c55', ['ON_KILL_AVATAR battle survival (Rulebook p.23)', 'modify_power(+1, PERMANENT)']),
+    certEntry('SD03-002', '08cd8cc05f893b6e', ['ATTACK_DECLARED source trigger', 'mill_self(2) + DECK_MILLED event', 'modify_power(+1, END_OF_TURN)']),
+
+    // 4. Last Words (คำสั่งเสีย) & Mill Triggers
+    certEntry('BT03-027', 'ca8595dc53facd6a', ['Last Words AVATAR_DESTROYED', 'Phase 11.2b interactive target queue', 'cost <= 4 destroy_avatar']),
+    certEntry('BT01-012', '921a1ec5729947af', ['Last Words AVATAR_DESTROYED', 'flip_life down(1)']),
+
+    // 5. Construct / Land Magic Lifecycle & Phase Triggers
+    certEntry('BT06-070', '81c257720daed110', ['Construct placement safety', 'ACTIVATED Draw Phase clause withheld on placement']),
+    certEntry('BT01-047', 'a9e1f6bd70c1a0ef', ['Land Magic placement safety', 'ATTACK_DECLARED mill_self(2) via triggerEngine']),
+    certEntry('BT01-007', '4d42870117fb3423', ['Placement safety', 'controller-only END_PHASE trigger modify_power(+1)']),
+
+    // 6. Continuous Effects (ต่อเนื่อง)
+    certEntry('BT01-004', '25a980e95415e8bf', ['Continuous Layer 1 perSymbolCountPower (เทพ +1)', 'recomputeContinuousEffects']),
+    certEntry('SD01-020', '981ec1a3bf932229', ['Continuous Layer 2 Land Magic aura (เทพ POWER +1)', 'recomputeContinuousEffects']),
+    certEntry('BT04-032', '12e1dc5a1d3d372c', ['Continuous conditional keyword grant (เตะไข่ + requiresAllyNamed)', 'recomputeContinuousEffects']),
+
+    // 7. Modal Choice (เลือกปฏิบัติ) & Conditional (ถ้า... / หาก...)
+    certEntry('BT09-056', '7d32672c13f3a95e', ['Modal Choice เลือกปฏิบัติ (Option 0 search_deck, Option 1 recover_from_hell + if_condition hell_count Magic >= 8)']),
+    certEntry('BT05-053', '6c5df9048ddb9522', ['Conditional zone_count(opponent avatarZone >= 5)', 'true/false branch preflight', 'destroy_avatar all_opponent_avatars'])
+  ])
+);
+
+export function listAutoVerifiedPrintIds(): string[] {
+  return Object.keys(VERIFIED_AI_CARD_REGISTRY);
+}
+
+/**
+ * Deterministic fail-closed certification resolver.
+ *
+ * Guarantees:
+ * 1. A card NOT present in `VERIFIED_AI_CARD_REGISTRY` NEVER receives `AUTO_VERIFIED`
+ *    (even if its compiled AST passes Phase 11.1 — at most it gets `AUTO_CANDIDATE`).
+ * 2. A registered card whose normalized text hash or Rulebook/AST/Prompt version
+ *    drifted automatically drops out of `AUTO_VERIFIED` (`NEEDS_REVIEW`).
+ * 3. If a `compiledAst` is supplied and fails Phase 11.1 (`validateCompiledAst`,
+ *    e.g. `INCOMPLETE_TRANSLATION` or `fullySupported !== true`), it ALWAYS drops
+ *    out of `AUTO_VERIFIED` and resolves to `MANUAL` (fail-closed).
+ */
+export function resolveCertifiedExecutionMode(
+  card: { printId: string; mainEffect?: string },
+  compiledAst?: unknown
+): ExecutionModeRecord {
+  const normalizedText = normalizeCardText(card.mainEffect ?? '');
+  const currentHash = effectHash(normalizedText);
+  const versions = currentVersionContext();
+
+  // Fail-closed Phase 11.1 gate whenever an AST payload is evaluated.
+  let astValidatedFullySupported: boolean | undefined;
+  if (compiledAst !== undefined) {
+    const validation = validateCompiledAst(compiledAst, normalizedText, card.printId);
+    if (!validation.ok || !validation.ast || validation.ast.fullySupported !== true || validation.ast.status !== 'COMPILE_CANDIDATE') {
+      return {
+        printId: card.printId,
+        effectHash: currentHash,
+        ...versions,
+        mode: 'MANUAL',
+        testResult: 'FAIL',
+        reason: validation.ok ? 'AST_NOT_FULLY_SUPPORTED' : validation.reason
+      };
+    }
+    astValidatedFullySupported = true;
+  }
+
+  const cert = VERIFIED_AI_CARD_REGISTRY[card.printId];
+  if (!cert) {
+    return {
+      printId: card.printId,
+      effectHash: currentHash,
+      ...versions,
+      mode: astValidatedFullySupported ? 'AUTO_CANDIDATE' : 'MANUAL',
+      reason: astValidatedFullySupported
+        ? 'UNVERIFIED_IN_CERTIFICATION_REGISTRY'
+        : 'NOT_CERTIFIED'
+    };
+  }
+
+  if (isVerificationStale(cert, { effectHash: currentHash, ...versions })) {
+    return {
+      printId: card.printId,
+      effectHash: currentHash,
+      ...versions,
+      mode: 'NEEDS_REVIEW',
+      testResult: 'FAIL',
+      reason: 'CERTIFICATION_STALE_TEXT_OR_VERSION'
+    };
+  }
+
+  return {
+    printId: cert.printId,
+    effectHash: cert.effectHash,
+    rulebookVersion: cert.rulebookVersion,
+    astSchemaVersion: cert.astSchemaVersion,
+    promptVersion: cert.promptVersion,
+    mode: 'AUTO_VERIFIED',
+    testResult: 'PASS',
+    verifiedAt: cert.verifiedAt,
+    reason: cert.verifiedBy
+  };
+}
+
+/** True ONLY when the card holds a fresh, Phase 11.1-valid `AUTO_VERIFIED` certification. */
+export function isCardAutoVerified(
+  card: { printId: string; mainEffect?: string },
+  compiledAst?: unknown
+): boolean {
+  return resolveCertifiedExecutionMode(card, compiledAst).mode === 'AUTO_VERIFIED';
 }

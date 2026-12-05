@@ -2,13 +2,45 @@
 
 ## Scope and method
 
-### Phase 4B Game State verification and adapter dry-run (Rule Book 3.2)
+### Phase 11.4 Live Audit Refresh (Rule Book 3.2 + AI Effect Compiler Bridge)
 
-The deterministic dry-run classifies every effect-bearing catalog row with `src/engine/cardTextAdapter.ts`; it is a parser audit, not a substitute for per-card runtime evidence. Run `npx tsx scripts/audit-card-text-adapter.ts` to reproduce parser totals. The official `cards_clean.json` database contains 2,014 rows, of which 1,833 have printed effect text (1,462 distinct effect-bearing `printId` values). Batch 4D totals are **VERIFIED_WORKING 174, PARSED_READY 386 (including verified), UNSUPPORTED 1,443, AMBIGUOUS 4**; 212 parser-ready rows remain unverified. Exact grammars were added for the listed Naga POWER/Juti text, giant Hell summon, +4/End Phase destruction, two Land Magic tribe auras, and attached-Avatar End Phase awakening. The End Phase +4 lifecycle and giant Hell summons have per-row before/after evidence. Naga-symbol and broad tribe auras parse but remain unverified because no current official catalog Avatar satisfies the corresponding target selector; the attached awakening rows likewise remain unverified. Parser readiness is not verification, and no row is promoted without matching catalog fixtures and observed state changes.
+Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adapter.ts` against the current `cards_clean.json` catalog (`2,105` total rows, `1,693` distinct `printId` values; `181` vanilla rows with no printed effect text; `1,924` effect-bearing rows across `1,522` distinct effect-bearing `printId` values). No audit criteria were relaxed or inflated.
+
+| Live Metric (`cards_clean.json` — effect-bearing rows) | Rows | Notes |
+|---|---:|---|
+| `VERIFIED_WORKING` (`classifyCard()` deterministic engine) | **500** | `417` unique effect-bearing `printId`s (`498` inside `PARSED_READY` + `2` registered continuous Land Magic hooks) |
+| `PARSED_READY` (`scripts/audit-card-text-adapter.ts`) | **552** | Includes `498` `VERIFIED_WORKING` rows + `54` parser-ready rows still gated by runtime blockers |
+| `UNSUPPORTED` (`scripts/audit-card-text-adapter.ts`) | **1,370** | Deterministic `classifyCard()` marks `1,422` rows `UNSUPPORTED` (`1,370` unparsed − `2` Land hooks + `54` runtime-blocked) |
+| `AMBIGUOUS` (`scripts/audit-card-text-adapter.ts`) | **2** | Explicit conservative ambiguity marker matches (down from 4 in Batch 4D) |
+| **Total effect-bearing rows** | **1,924** | Plus `181` vanilla rows = **2,105** total database rows |
+
+| Live Structural Text Pattern (overlapping rows from `audit-card-text-adapter.ts`) | Rows |
+|---|---:|
+| Inherent `#` Rule Text marker | 206 |
+| `:` Cost / Effect separator | 1,478 |
+| Quoted name token | 839 |
+| Named keyword markers | 1,414 |
+| Condition / timing terms (`ถ้า`, `หาก`, `เมื่อ`, `ตราบเท่าที่`) | 1,268 |
+| Duration terms (`จนจบ`, `ตราบเท่าที่`) | 391 |
+| “ความสามารถนี้ถือเป็นการใช้ … Magic” | 3 |
+| “โดยถือว่าเป็นการใช้ … Magic” | 6 |
+
+**Live top unparsed clause clusters (overlapping rows from `scripts/audit-card-text-adapter.ts`):** Hell recovery/summon/banish **273**; continuous POWER/Symbol buff **141**; end-of-turn self-exit/removal **39**; cancellation **38**; Modification equip restriction **36**; conditional `ถ้า/หาก...:` clauses **15**; opponent Magic use **10**; opponent Avatar summon reaction **2**; destruction prevention **1**; “ability counts as Normal Magic” **0**.
+
+**Phase 11.1 / 11.2 / 11.2b / 11.4 AI Bridge & `AUTO_VERIFIED` Certification Boundary:**
+- Deterministic `VERIFIED_WORKING` cards (`500` effect-bearing rows / `417` unique `printId`s) bypass the AI compiler completely (Zero Double-Firing).
+- Unverified cards (`1,422` deterministic `UNSUPPORTED` rows) run through the **Phase 11.1 Semantic Completeness Gate** (`validateCompiledAst()` — fail-closed `INCOMPLETE_TRANSLATION` on any omitted action, cost, condition, selector, timing, or duration), **Phase 11.2 Unified AI Trigger Bridge** (pure synchronous bridging into `triggerEngine.ts`), and **Phase 11.2b Interactive Trigger Queue** (`PendingInteractiveTrigger` with Rulebook pp. 12–13 All-or-Nothing preflight and p. 23 LIFO Last Words ordering).
+- **Strict `AUTO_VERIFIED` Rule (Phase 11.4):** Passing AI AST compilation alone NEVER grants `AUTO_VERIFIED` (compile outputs receive `AUTO_CANDIDATE` at most). Only cards explicitly registered in `VERIFIED_AI_CARD_REGISTRY` (`src/engine/ai/executionMode.ts`) with matching normalized `effectHash`, Rulebook/AST/Prompt versions, and passing real `GameState` end-to-end assertions in `tests/phase11_4CardCertification.test.ts` (**20 real cards certified in Phase 11.4**) qualify for `AUTO_VERIFIED`. Any card text drift or Phase 11.1 failure automatically revokes `AUTO_VERIFIED` (fail-closed).
+
+---
+
+### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
+
+The deterministic dry-run classifies every effect-bearing catalog row with `src/engine/cardTextAdapter.ts`; it is a parser audit, not a substitute for per-card runtime evidence. Run `npx tsx scripts/audit-card-text-adapter.ts` to reproduce parser totals. The official `cards_clean.json` database at Batch 4D contained 2,014 rows, of which 1,833 had printed effect text (1,462 distinct effect-bearing `printId` values). Batch 4D totals were **VERIFIED_WORKING 174, PARSED_READY 386 (including verified), UNSUPPORTED 1,443, AMBIGUOUS 4**; 212 parser-ready rows remained unverified. Exact grammars were added for the listed Naga POWER/Juti text, giant Hell summon, +4/End Phase destruction, two Land Magic tribe auras, and attached-Avatar End Phase awakening. The End Phase +4 lifecycle and giant Hell summons have per-row before/after evidence. Naga-symbol and broad tribe auras parse but remain unverified because no current official catalog Avatar satisfies the corresponding target selector; the attached awakening rows likewise remain unverified. Parser readiness is not verification, and no row is promoted without matching catalog fixtures and observed state changes.
 
 **Current unverified-row blocker breakdown (overlapping reason counts, not unique row totals), from the Phase 4 catalog harness:** timing/event context 95; keyword behavior 72; no executable effect in one or more clauses 20; effect plan did not compile with generated bindings 21; LIFE timing outside active-field simulation 5; continuous effect did not match a legal catalog target 5; typed event ability could not compile 5; equip restriction lacks a positive/negative target pair 4; missing catalog target for Naga Symbol selector 3. Multiple reasons can apply to one row. The pending Hell choice simulator now seeds criteria-limited Avatar candidates and resolves the selected candidate; rows with unavailable catalog targets remain unverified.
 
-| Current Batch 4D status | Rows |
+| Historical Batch 4D status | Rows |
 |---|---:|
 | VERIFIED_WORKING (subset of PARSED_READY; exact per-row state assertions) | 174 |
 | PARSED_READY (including VERIFIED_WORKING) | 386 |
@@ -17,7 +49,7 @@ The deterministic dry-run classifies every effect-bearing catalog row with `src/
 | AMBIGUOUS | 4 |
 | **Total effect-bearing rows** | **1,833** |
 
-| Structural text pattern (overlapping row counts) | Rows |
+| Structural text pattern (Batch 4D overlapping row counts) | Rows |
 |---|---:|
 | Inherent `#` Rule Text marker | 184 |
 | `:` separator | 1,401 |
