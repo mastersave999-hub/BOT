@@ -95,14 +95,19 @@ describe('Deck Validator (Official Rule Book 3.2)', () => {
     expect(result.errors.some(e => e.includes('exceeds maximum allowed 4 copies'))).toBe(true);
   });
 
-  it('should reject decks containing ลำเอียง (Bias) cards', () => {
+  it('allows ลำเอียง (Bias) cards in default casual mode with warnings, while strictTournament still rejects them', () => {
     const mainDeck = Array(49).fill(null).map((_, i) => createDummyCard(`C-${i}`, `Card ${i}`));
     mainDeck[0] = createDummyCard('PROMO-1', 'Promo Biased Card', false, true); // Bias card
     mainDeck.push(createDummyCard('ONLY-1', 'Only One', true));
 
     const lifeDeck = Array(5).fill(null).map((_, i) => createLifeCard(`L-${i}`, `Unique Life ${i}`));
-    const result = validateDeck(mainDeck, lifeDeck);
-    expect(result.isValid).toBe(false);
-    expect(result.errors.some(e => e.includes('ลำเอียง'))).toBe(true);
+    const casualResult = validateDeck(mainDeck, lifeDeck);
+    expect(casualResult.isValid).toBe(true);
+    expect(casualResult.hasBiasCards).toBe(true);
+    expect(casualResult.warnings?.some(w => w.includes('ลำเอียง'))).toBe(true);
+
+    const tournamentResult = validateDeck(mainDeck, lifeDeck, { strictTournament: true });
+    expect(tournamentResult.isValid).toBe(false);
+    expect(tournamentResult.errors.some(e => e.includes('ลำเอียง'))).toBe(true);
   });
 });

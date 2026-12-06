@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { CardInstance } from '../../engine/types';
-import { ClassificationBadge, OrnamentDivider, getCardClassification } from './botTheme';
+import { ClassificationBadge, OrnamentDivider, getCardExecutionStatus } from './botTheme';
 import { peekRuntimeCompileStatus, type ActivatedClauseInspectorEntry } from '../../engine/ai/runtimeFallback';
 import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { resolveEffectiveGemColors } from '../../engine/gemPayment';
@@ -38,8 +38,8 @@ interface CardDetailModalProps {
 
 /**
  * BOT Card Inspector: uncropped original artwork, exact Thai text and the
- * classifyCard() resolution status. Tap-first: opened by tapping the info
- * corner of any visible card.
+ * unified Tier 1 + Static AUTO_VERIFIED resolution status. Tap-first: opened by
+ * tapping the info corner of any visible card.
  */
 export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   cardInstance,
@@ -61,9 +61,9 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   const { card } = cardInstance;
   const displayName = cardInstance.nameOverride ?? card.name;
   const displaySymbol = cardInstance.symbolOverride ?? card.symbol;
-  const classification = getCardClassification(card);
-  const isAuto = classification.status === 'VERIFIED_WORKING';
-  // Phase 9.5: synchronous peek at the versioned hybrid cache (never fetches).
+  const execStatus = getCardExecutionStatus(card);
+  const isAuto = execStatus.isAuto;
+  // Phase 9.5 / 13.1: synchronous peek at static bundle + hybrid cache (never fetches).
   const aiCompile = peekRuntimeCompileStatus(card);
 
   return (
@@ -115,6 +115,11 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                 {card.rarity}
               </span>
               <ClassificationBadge card={card} size="md" />
+              {card.isBias && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-fuchsia-950/90 text-fuchsia-200 border border-fuchsia-500/50">
+                  ลำเอียง · Casual
+                </span>
+              )}
             </div>
 
             <h2 className="text-xl font-bold text-amber-300 mt-2">{displayName}</h2>
@@ -337,9 +342,11 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
               สถานะการแก้ผลโดยเอนจิน
             </p>
             <p className="mt-1 text-slate-300">
-              {isAuto
+              {execStatus.tier === 'ENGINE_VERIFIED'
                 ? 'การ์ดนี้ถูกแก้ผลครบถ้วนโดยอัตโนมัติ 100% ตาม Rule Book 3.2'
-                : `ต้องใช้ช่องทางจัดการด้วยมือ (Manual Fallback) เมื่อเล่น: ${classification.reason ?? 'ยังไม่รองรับ'}`}
+                : execStatus.tier === 'AUTO_VERIFIED'
+                  ? 'การ์ดนี้ผ่านการรับรอง AUTO_VERIFIED (Static AST 0ms) แก้ผลอัตโนมัติครบถ้วนตาม Rule Book 3.2'
+                  : `ต้องใช้ช่องทางจัดการด้วยมือ (Manual Fallback) เมื่อเล่น: ${execStatus.reason ?? 'ยังไม่รองรับ'}`}
             </p>
             {!isAuto && aiCompile.status !== 'NOT_COMPILED' && (
               <p className="mt-1 text-[10px] text-sky-300">

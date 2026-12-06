@@ -5,6 +5,7 @@ import type { Card } from '../../../../engine/types'
 import { normalizeCardText } from '../../../../engine/ai/effectAst'
 import { modeAfterAiCompile } from '../../../../engine/ai/executionMode'
 import { cardEffectText, compileCardEffect } from '../../../../engine/ai/effectCompilerCore'
+import { getVerifiedStaticAst } from '../../../../engine/ai/verifiedStaticAsts'
 
 export const dynamic = 'force-dynamic'
 
@@ -88,13 +89,22 @@ export async function POST(request: Request) {
   }
   const { printId } = bodyResult.data
 
-  const apiKey = process.env.GEMINI_API_KEY
-  if (!apiKey) return fallbackResponse('MISSING_API_KEY')
-
   const card = catalog.find(item => item.printId === printId)
   if (!card) return fallbackResponse('CARD_NOT_FOUND', 404)
   const effectText = cardEffectText(card.mainEffect)
   if (!effectText) return fallbackResponse('NO_EFFECT_TEXT')
+
+  // Phase 13.1: Static Verified AST Bundle — zero Gemini quota or API key needed.
+  const staticAst = getVerifiedStaticAst(card)
+  if (staticAst) {
+    return NextResponse.json(
+      { fallback: false, compile: { ...staticAst, executionMode: 'AUTO_VERIFIED', model: 'static-verified' } },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+    )
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey) return fallbackResponse('MISSING_API_KEY')
 
   const envModel = process.env.GEMINI_MODEL?.trim()
   const primaryModel = envModel || (isComplexCardText(effectText) ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite')

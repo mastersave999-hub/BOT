@@ -5,7 +5,7 @@ import { ArrowLeft, BookOpen, Search, Sparkles } from 'lucide-react';
 import allCardsData from '../../../cards_clean.json';
 import type { Card, CardInstance } from '../../engine/types';
 import { CardDetailModal } from '../game/CardDetailModal';
-import { ClassificationBadge, getCardClassification } from '../game/botTheme';
+import { ClassificationBadge, getCardExecutionStatus } from '../game/botTheme';
 
 interface CardLibraryViewProps {
   onBack: () => void;
@@ -51,9 +51,9 @@ export const CardLibraryView: React.FC<CardLibraryViewProps> = ({
         if (costFilter === '4+' ? c < 4 : c !== Number(costFilter)) return false;
       }
       if (supportFilter !== 'ALL') {
-        const status = getCardClassification(card).status;
-        if (supportFilter === 'AUTO' && status !== 'VERIFIED_WORKING') return false;
-        if (supportFilter === 'MANUAL' && status === 'VERIFIED_WORKING') return false;
+        const isAuto = getCardExecutionStatus(card).isAuto;
+        if (supportFilter === 'AUTO' && !isAuto) return false;
+        if (supportFilter === 'MANUAL' && isAuto) return false;
       }
       return true;
     });

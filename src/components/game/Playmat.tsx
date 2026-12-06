@@ -1994,8 +1994,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       finalizeMagicCast?: boolean;
     }
   ) => {
-    setAiResolvingInstanceId(source.instanceId);
-    showNotification('กำลังแปลความสามารถด้วย AI...');
+    const hasImmediateAst = Boolean(peekRuntimeCompileStatus(source.card).ast);
+    if (!hasImmediateAst) {
+      setAiResolvingInstanceId(source.instanceId);
+      showNotification('กำลังแปลความสามารถด้วย AI...');
+    }
     void compileCardAstForRuntime(source.card).then(async loaded => {
       // Execute the compiled AST against the CURRENT live GameState so a re-render
       // or log update during the 1-3s API call NEVER silently drops the effect.

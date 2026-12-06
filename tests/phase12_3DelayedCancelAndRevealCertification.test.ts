@@ -21,11 +21,9 @@ import {
 } from '../src/engine/ai/effectAst';
 import {
   EffectCache,
-  InMemoryLruEffectCacheStore,
-  currentCacheVersionContext
+  InMemoryLruEffectCacheStore
 } from '../src/engine/ai/effectCache';
 import {
-  RUNTIME_CACHE_MODEL_ID,
   attemptActivatedClauseExecution,
   attemptInteractivePlacementResolution,
   resetRuntimeFallbackForTests
@@ -36,6 +34,7 @@ import {
   listAutoVerifiedPrintIds,
   resolveCertifiedExecutionMode
 } from '../src/engine/ai/executionMode';
+import { getVerifiedStaticAst, toRawAiEffectAst } from '../src/engine/ai/verifiedStaticAsts';
 
 const REAL_CARD_DB = JSON.parse(
   readFileSync(new URL('../cards_clean.json', import.meta.url), 'utf8')
@@ -186,35 +185,27 @@ function cl(
 }
 
 function prepareCertifiedCard(
-  printId: string,
-  buildClauses: (normalizedText: string) => AiEffectClause[]
+  printId: string
 ): { card: Card; ast: AiEffectAst; cache: EffectCache } {
   const card = realCard(printId);
   expect(classifyCard(card).status).toBe('UNSUPPORTED');
+
+  const compiled = getVerifiedStaticAst(card);
+  expect(compiled, `Expected verified static AST for ${printId}`).not.toBeNull();
+  const staticAst = compiled!;
+
   const normalized = normalizeCardText(card.mainEffect ?? '');
-  const candidate: AiEffectAst = {
-    status: 'COMPILE_CANDIDATE',
-    printId,
-    clauses: buildClauses(normalized),
-    unsupportedReasons: []
-  };
-  const validation = validateCompiledAst(candidate, normalized, printId);
+  const rawAst = toRawAiEffectAst(staticAst);
+  const validation = validateCompiledAst(rawAst, normalized, printId);
   expect(validation.ok, `Phase 11.1 rejected ${printId}: ${validation.reason ?? ''}`).toBe(true);
   expect(validation.ast?.fullySupported).toBe(true);
 
-  const cache = new EffectCache(new InMemoryLruEffectCacheStore(32));
-  cache.putCompile({
-    printId,
-    mainEffect: card.mainEffect ?? '',
-    context: currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID),
-    ast: candidate,
-    fullySupported: true
-  });
-
-  const cert = resolveCertifiedExecutionMode(card, candidate);
+  const cert = resolveCertifiedExecutionMode(card, staticAst);
   expect(cert.mode, `Expected ${printId} to resolve as AUTO_VERIFIED`).toBe('AUTO_VERIFIED');
-  expect(isCardAutoVerified(card, candidate)).toBe(true);
-  return { card, ast: candidate, cache };
+  expect(isCardAutoVerified(card, staticAst)).toBe(true);
+
+  const cache = new EffectCache(new InMemoryLruEffectCacheStore(32));
+  return { card, ast: rawAst, cache };
 }
 
 const CERTIFIED_IN_PHASE_12_3 = new Set<string>();
@@ -234,13 +225,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
   describe('Group A: Private Opponent Hand Reveal & Hand->Deck Interaction', () => {
     it('[PRE0-003] ผู้เล่นเหลี่ยม — Juti reveals opponent hand privately with zero multiplayer/log leak and dismiss helper', async () => {
       const id = trackCertified('PRE0-003');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          effects: [{ kind: 'reveal_opponent_hand', player: 'opponent' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const source = makeInstance(card, 'p1-cheater', 'p1');
       const oppSecretCard1 = makeFillerAvatar('p2-sec-1', 'p2', { name: 'การ์ดลับสุดยอด A' });
@@ -288,13 +273,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[PRE0-002] ผู้เล่นภักดี — Juti moves 1 random opponent hand card face-down to top of opponent Deck', async () => {
       const id = trackCertified('PRE0-002');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          effects: [{ kind: 'return_to_deck', target: 'random_opponent_hand', count: 1, position: 'top' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const source = makeInstance(card, 'p1-loyal', 'p1');
       const oppH1 = makeFillerAvatar('p2-h1', 'p2', { name: 'การ์ดบนมือ 1' });
@@ -325,36 +304,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
   describe('Group B: Delayed End-of-Turn Removal & Self-Exit', () => {
     it('[BT06-031] งี่เง่า และ งอแง — Modal option 1 sacrifices self + draws 2; option 2 grants เตะไข่ + destroys at End Phase (and no-ops if gone early)', async () => {
       const id = trackCertified('BT06-031');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' },
-          effects: [{
-            kind: 'modal_choice',
-            promptLabel: 'เลือกปฏิบัติ (งี่เง่า และ งอแง)',
-            options: [
-              [
-                cl({
-                  sourceText: 'เซ่นไหว้ Avatar ใบนี้ จั่วการ์ด 2 ใบ',
-                  effects: [
-                    { kind: 'sacrifice_avatar', target: 'source_avatar' },
-                    { kind: 'draw_self', count: 2 }
-                  ]
-                })
-              ],
-              [
-                cl({
-                  sourceText: 'ได้รับ ความสามารถ เตะไข่ จนจบเทิร์น จากนั้นทำลาย Avatar ใบนี้ ในช่วง End Phase',
-                  effects: [
-                    { kind: 'grant_keyword', target: 'source_avatar', keyword: 'เตะไข่' },
-                    { kind: 'schedule_delayed_removal', target: 'source_avatar', action: 'DESTROY_AVATAR', timing: 'END_OF_CURRENT_TURN' }
-                  ]
-                })
-              ]
-            ]
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       // Option 1 (index 0): sacrifice self + draw 2
       const av1 = makeInstance(card, 'p1-silly-1', 'p1');
@@ -405,36 +355,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[SL02-006] งี่เง่ากับงอแง — Reprint modal choice with delayed End Phase self-destruction', async () => {
       const id = trackCertified('SL02-006');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' },
-          effects: [{
-            kind: 'modal_choice',
-            promptLabel: 'เลือกปฏิบัติ (งี่เง่ากับงอแง)',
-            options: [
-              [
-                cl({
-                  sourceText: 'เซ่นไหว้ Avatar ใบนี้ จั่วการ์ด 2 ใบ',
-                  effects: [
-                    { kind: 'sacrifice_avatar', target: 'source_avatar' },
-                    { kind: 'draw_self', count: 2 }
-                  ]
-                })
-              ],
-              [
-                cl({
-                  sourceText: 'ได้รับ ความสามารถ เตะไข่ จนจบเทิร์น จากนั้นทำลาย Avatar ใบนี้ ในช่วง End Phase',
-                  effects: [
-                    { kind: 'grant_keyword', target: 'source_avatar', keyword: 'เตะไข่' },
-                    { kind: 'schedule_delayed_removal', target: 'source_avatar', action: 'DESTROY_AVATAR', timing: 'END_OF_CURRENT_TURN' }
-                  ]
-                })
-              ]
-            ]
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const av = makeInstance(card, 'p1-sl02-006', 'p1');
       const opt2 = await attemptActivatedClauseExecution(makeState({ avatarZone: [av] }), av, 0, {
@@ -451,23 +372,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[BT06-034] เสามงคล ทรงญี่ปุ่น — Continuous cannotAttack + activated hand summon ผู้เจริญ +1 POWER + End Phase sends only summoned Avatar to Hell', async () => {
       const id = trackCertified('BT06-034');
-      const lines = realCard(id).mainEffect.split('\n');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: lines[0],
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{ layer: 1, powerMod: 0, targetSelf: true, cannotAttack: true }]
-        }),
-        cl({
-          sourceText: lines[1],
-          timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' },
-          effects: [
-            { kind: 'summon_from_hand', cardType: 'Avatar', name: { kind: 'quoted-word', value: 'ผู้เจริญ', matching: 'DELIMITED_WORD_SEQUENCE' }, count: 1, rested: false },
-            { kind: 'modify_power', target: 'summoned_avatar', amount: 1, duration: 'PERMANENT' },
-            { kind: 'schedule_delayed_removal', target: 'summoned_avatar', action: 'DESTROY_AVATAR', timing: 'END_OF_CURRENT_TURN' }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const pillar = makeInstance(card, 'p1-pillar-jp', 'p1');
       const pujaroen = makeFillerAvatar('p1-pj-hand', 'p1', { name: 'ผู้เจริญ ขั้น 1', power: 3 });
@@ -511,22 +416,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[CC01-018] เสามงคล ทรงจีน — Continuous cannotAttack + Juti summon_from_deck ผู้เจริญ + End Phase bounce to hand', async () => {
       const id = trackCertified('CC01-018');
-      const lines = realCard(id).mainEffect.split('\n');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: lines[0],
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{ layer: 1, powerMod: 0, targetSelf: true, cannotAttack: true }]
-        }),
-        cl({
-          sourceText: lines[1],
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          effects: [
-            { kind: 'summon_from_deck', cardType: 'Avatar', name: { kind: 'quoted-word', value: 'ผู้เจริญ', matching: 'DELIMITED_WORD_SEQUENCE' }, count: 1, rested: false },
-            { kind: 'schedule_delayed_removal', target: 'summoned_avatar', action: 'BOUNCE_TO_HAND', timing: 'END_OF_CURRENT_TURN' }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const pillarCn = makeInstance(card, 'p1-pillar-cn', 'p1');
       const deckPujaroen = makeFillerAvatar('p1-pj-deck', 'p1', { name: 'ผู้เจริญ สายฟ้า', power: 3 });
@@ -560,16 +450,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[SD06-013] วิญญาณวีรชน — Discard cost summons Avatar with ค่ายบางระจัน in text box from Hell + sends to Hell on opponent next End Phase', async () => {
       const id = trackCertified('SD06-013');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          cost: { kind: 'discard_from_hand', count: 1 },
-          effects: [
-            { kind: 'summon_from_hell', cardType: 'Avatar', textBoxIncludes: 'ค่ายบางระจัน', count: 1, rested: false },
-            { kind: 'schedule_delayed_removal', target: 'summoned_avatar', action: 'DESTROY_AVATAR', timing: 'OPPONENT_NEXT_END_PHASE' }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const spell = makeInstance(card, 'p1-sd06-013', 'p1');
       const discardFuel = makeFillerAvatar('p1-discard', 'p1');
@@ -613,23 +494,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[CC03-047] รองเท้ากินขา — Equips own Avatar (+2 POWER), destroys attached host + self at End Phase via triggerEngine', async () => {
       const id = trackCertified('CC03-047');
-      const lines = realCard(id).mainEffect.split('\n').map(s => s.trim()).filter(Boolean);
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: lines[0],
-          effects: [{ kind: 'equip_modification', controller: 'self' }]
-        }),
-        cl({
-          sourceText: lines[1],
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{ layer: 1, powerMod: 2, onlyAttachedHost: true }]
-        }),
-        cl({
-          sourceText: lines[2],
-          timing: { mode: 'AUTOMATIC', phase: 'END' },
-          effects: [{ kind: 'destroy_avatar', target: 'attached_host' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const boots = makeInstance(card, 'p1-boots', 'p1');
       const ownHost = makeFillerAvatar('p1-host', 'p1', { power: 3 });
@@ -683,13 +548,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
   describe('Group C: React Cancellation & Destruction Prevention', () => {
     it('[BT08-057] แหม่อ้ายก็~~~ — React cancel_attack aborts battleContext and clears battle pendingAction with zero damage/kill', async () => {
       const id = trackCertified('BT08-057');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' },
-          effects: [{ kind: 'cancel_attack' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const reactCard = makeInstance(card, 'p1-cancel-1', 'p1');
       const attacker = makeFillerAvatar('p2-atk', 'p2', { power: 8 });
@@ -741,13 +600,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[PRMO-133] & [RM01-049] แหม่อ้ายก็~~~ — Promo and Reprint both cancel active attack cleanly', async () => {
       for (const pid of [trackCertified('PRMO-133'), trackCertified('RM01-049')]) {
-        const { card, cache } = prepareCertifiedCard(pid, text => [
-          cl({
-            sourceText: text,
-            timing: { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' },
-            effects: [{ kind: 'cancel_attack' }]
-          })
-        ]);
+        const { card, cache } = prepareCertifiedCard(pid);
         const reactCard = makeInstance(card, `p1-cancel-${pid}`, 'p1');
         const attacker = makeFillerAvatar('p2-atk', 'p2', { power: 5 });
         const state = makeState(
@@ -791,21 +644,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[SD05-016] น้ำวนชักโครก — Requires บึงทมิฬ People, cancels attack & toggles rest/wake of all Avatars except attacker', async () => {
       const id = trackCertified('SD05-016');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_TARGETED' },
-          conditions: [{
-            kind: 'avatar_name',
-            controller: 'self',
-            name: { kind: 'quoted-word', value: 'บึงทมิฬ People', matching: 'DELIMITED_WORD_SEQUENCE' }
-          }],
-          effects: [
-            { kind: 'cancel_attack' },
-            { kind: 'set_avatar_rest', target: 'all_avatars_except_attacker', rested: true, toggle: true }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const flush = makeInstance(card, 'p1-sd05-016', 'p1');
       const swampTarget = makeFillerAvatar('p1-swamp', 'p1', { name: 'บึงทมิฬ People ทดสอบ' }, { isRested: false });
@@ -859,13 +698,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[BT08-055] แผนการ : ตอกฝาโลง — LIFO cancels opponent LAST_WORDS trigger on chain & respects # protection', async () => {
       const id = trackCertified('BT08-055');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'ABILITY_USED', actorRelation: 'OPPONENT' },
-          effects: [{ kind: 'cancel_chain_ability', targetScope: 'LAST_WORDS', player: 'opponent' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const coffin = makeInstance(card, 'p1-coffin', 'p1');
       const oppLastWords = makeFillerAvatar('p2-lw-1', 'p2', { name: 'ตัวคำสั่งเสีย 1', mainEffect: 'คำสั่งเสีย : จั่วการ์ด 1 ใบ' });
@@ -953,13 +786,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[BT05-060] & [CC02-056] เหน็บกินมือ — React cancels opponent deck-to-hand Magic/Avatar ability while respecting # protection', async () => {
       for (const pid of [trackCertified('BT05-060'), trackCertified('CC02-056')]) {
-        const { card, cache } = prepareCertifiedCard(pid, text => [
-          cl({
-            sourceText: text,
-            timing: { mode: 'AUTOMATIC', event: 'ABILITY_USED', actorRelation: 'OPPONENT' },
-            effects: [{ kind: 'cancel_chain_ability', targetScope: 'DECK_TO_HAND_ABILITY', player: 'opponent' }]
-          })
-        ]);
+        const { card, cache } = prepareCertifiedCard(pid);
 
         const react = makeInstance(card, `p1-cramp-${pid}`, 'p1');
         const oppSearchMagic = makeInstance(realCard('BT02-019'), 'p2-search-magic', 'p2', {
@@ -1008,14 +835,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[SD07-016] หนีคือยอดกลยุทธ์ — React bounces attacked own Avatar to hand and automatically aborts combat', async () => {
       const id = trackCertified('SD07-016');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_TARGETED', actorRelation: 'SELF' },
-          selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
-          effects: [{ kind: 'bounce_avatar', target: 'selected_avatar' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const retreat = makeInstance(card, 'p1-sd07-016', 'p1');
       const attackedAlly = makeFillerAvatar('p1-def', 'p1', { power: 1 });
@@ -1053,14 +873,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[SD07-017] & [ODY1-073] หมอมาแล้วววว — Grants Avatar destruction shield so subsequent destruction is prevented', async () => {
       for (const pid of [trackCertified('SD07-017'), trackCertified('ODY1-073')]) {
-        const { card, cache } = prepareCertifiedCard(pid, text => [
-          cl({
-            sourceText: text,
-            timing: { mode: 'AUTOMATIC', event: 'AVATAR_WOULD_BE_DESTROYED' },
-            selector: { controller: 'either', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
-            effects: [{ kind: 'grant_destruction_shield', target: 'selected_avatar' }]
-          })
-        ]);
+        const { card, cache } = prepareCertifiedCard(pid);
 
         const doctor = makeInstance(card, `p1-doc-${pid}`, 'p1');
         const target = makeFillerAvatar('p1-patient', 'p1', { power: 2 });
@@ -1091,14 +904,7 @@ describe('Phase 12.3 Real-Card Certification: Delayed Removal, React Cancellatio
 
     it('[BT06-050] ช่างมาแล้วววว — Grants Construct destruction shield so subsequent Construct destruction is prevented', async () => {
       const id = trackCertified('BT06-050');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'CONSTRUCT_WOULD_BE_DESTROYED' },
-          selector: { controller: 'either', cardTypes: ['Construct'], zones: ['บนสนาม'] },
-          effects: [{ kind: 'grant_destruction_shield', target: 'selected_construct' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const mechanic = makeInstance(card, 'p1-mech', 'p1');
       const targetConstruct = makeFillerConstruct('p1-fort', 'p1');

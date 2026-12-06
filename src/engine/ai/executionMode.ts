@@ -332,6 +332,28 @@ export function listAutoVerifiedPrintIds(): string[] {
  *    e.g. `INCOMPLETE_TRANSLATION` or `fullySupported !== true`), it ALWAYS drops
  *    out of `AUTO_VERIFIED` and resolves to `MANUAL` (fail-closed).
  */
+function unwrapAstForValidation(
+  input: unknown
+): { ok: true; raw: unknown } | { ok: false; reason: string } {
+  if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
+    const obj = input as Record<string, unknown>;
+    if ('schemaVersion' in obj || 'ruleVersion' in obj || 'fullySupported' in obj) {
+      if (obj.schemaVersion !== undefined && obj.schemaVersion !== AI_EFFECT_AST_SCHEMA_VERSION) {
+        return { ok: false, reason: 'AST_SCHEMA_VERSION_MISMATCH' };
+      }
+      if (obj.ruleVersion !== undefined && obj.ruleVersion !== RULEBOOK_VERSION) {
+        return { ok: false, reason: 'RULEBOOK_VERSION_MISMATCH' };
+      }
+      if (obj.fullySupported !== undefined && obj.fullySupported !== true) {
+        return { ok: false, reason: 'AST_NOT_FULLY_SUPPORTED' };
+      }
+      const { schemaVersion: _sv, ruleVersion: _rv, fullySupported: _fs, ...stripped } = obj;
+      return { ok: true, raw: stripped };
+    }
+  }
+  return { ok: true, raw: input };
+}
+
 export function resolveCertifiedExecutionMode(
   card: { printId: string; mainEffect?: string },
   compiledAst?: unknown
@@ -343,7 +365,18 @@ export function resolveCertifiedExecutionMode(
   // Fail-closed Phase 11.1 gate whenever an AST payload is evaluated.
   let astValidatedFullySupported: boolean | undefined;
   if (compiledAst !== undefined) {
-    const validation = validateCompiledAst(compiledAst, normalizedText, card.printId);
+    const unwrapped = unwrapAstForValidation(compiledAst);
+    if (unwrapped.ok === false) {
+      return {
+        printId: card.printId,
+        effectHash: currentHash,
+        ...versions,
+        mode: 'MANUAL',
+        testResult: 'FAIL',
+        reason: unwrapped.reason
+      };
+    }
+    const validation = validateCompiledAst(unwrapped.raw, normalizedText, card.printId);
     if (!validation.ok || !validation.ast || validation.ast.fullySupported !== true || validation.ast.status !== 'COMPILE_CANDIDATE') {
       return {
         printId: card.printId,

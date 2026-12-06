@@ -125,6 +125,17 @@ export const DeckImportModal: React.FC<DeckImportModalProps> = ({ catalog, curre
                 </ul>
               )}
 
+              {parsed.validation.warnings && parsed.validation.warnings.length > 0 && (
+                <ul className="space-y-1 rounded-lg border border-fuchsia-800/50 bg-fuchsia-950/25 p-2 text-[10px] text-fuchsia-200">
+                  {parsed.validation.warnings.map((warning, index) => (
+                    <li key={index} className="flex items-start gap-1.5">
+                      <Info className="mt-0.5 h-3 w-3 shrink-0 text-fuchsia-300" />
+                      <span>{warning}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
               {parsed.warnings.length > 0 && (
                 <ul className="space-y-1 text-[10px] text-slate-500">
                   {parsed.warnings.map((warning, index) => (

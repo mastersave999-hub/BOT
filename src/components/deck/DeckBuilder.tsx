@@ -3,7 +3,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Card } from '../../engine/types';
 import { validateDeck, getCardCopyLimit, DeckValidationResult } from '../../engine/deckValidator';
-import { ClassificationBadge, getCardClassification } from '../game/botTheme';
+import { ClassificationBadge, getCardExecutionStatus } from '../game/botTheme';
 import allCardsData from '../../../cards_clean.json';
 import starterDeckData from '../../engine/starterDeck.json';
 import {
@@ -166,11 +166,11 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
         c.mainEffect.toLowerCase().includes(searchTerm.toLowerCase());
       const matchType = selectedType === 'ALL' || c.type === selectedType;
       const matchColor = selectedColor === 'ALL' || c.color === selectedColor;
-      const status = getCardClassification(c).status;
+      const isAuto = getCardExecutionStatus(c).isAuto;
       const matchResolution =
         resolutionFilter === 'ALL' ||
-        (resolutionFilter === 'AUTO' && status === 'VERIFIED_WORKING') ||
-        (resolutionFilter === 'MANUAL' && status !== 'VERIFIED_WORKING');
+        (resolutionFilter === 'AUTO' && isAuto) ||
+        (resolutionFilter === 'MANUAL' && !isAuto);
       return matchSearch && matchType && matchColor && matchResolution;
     });
   }, [allCards, searchTerm, selectedType, selectedColor, resolutionFilter]);
@@ -185,7 +185,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
   // Live AUTO/MANUAL breakdown of the current deck (50 Main + 5 LIFE)
   const deckBreakdown = useMemo(() => {
     const all = [...mainDeck, ...lifeDeck];
-    const auto = all.filter(c => getCardClassification(c).status === 'VERIFIED_WORKING').length;
+    const auto = all.filter(c => getCardExecutionStatus(c).isAuto).length;
     return { auto, manual: all.length - auto, total: all.length };
   }, [mainDeck, lifeDeck]);
 
@@ -228,13 +228,13 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       showToast('ใส่การ์ด Only #1 ได้เพียง 1 ใบเท่านั้น');
       return;
     }
-    if (card.isBias) {
-      showToast('การ์ดลำเอียงไม่อนุญาตในเด็ค');
-      return;
-    }
 
     setMainDeck(prev => [...prev, card]);
-    showToast(`เพิ่ม "${card.name}" เข้าเด็ค (${sameNameCount + 1}/${copyLimit})`);
+    showToast(
+      card.isBias
+        ? `เพิ่ม "${card.name}" (การ์ดลำเอียง · Casual) เข้าเด็ค (${sameNameCount + 1}/${copyLimit})`
+        : `เพิ่ม "${card.name}" เข้าเด็ค (${sameNameCount + 1}/${copyLimit})`
+    );
   };
 
   // Remove One Copy from Main Deck
@@ -556,11 +556,21 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                       <ClassificationBadge card={card} size="sm" />
                     </div>
 
-                    {card.isOnlyOne && (
-                      <span className="absolute top-1 right-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-red-600 text-white shadow">
-                        Only #1
-                      </span>
-                    )}
+                    <div className="absolute top-1 right-1 flex flex-col items-end gap-0.5">
+                      {card.isOnlyOne && (
+                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-red-600 text-white shadow">
+                          Only #1
+                        </span>
+                      )}
+                      {card.isBias && (
+                        <span
+                          title="การ์ดลำเอียง (Casual / Fun — ใส่เด็คและเล่นได้ปกติ)"
+                          className="text-[9px] font-black px-1.5 py-0.5 rounded bg-fuchsia-950/90 text-fuchsia-200 border border-fuchsia-400/60 shadow"
+                        >
+                          ลำเอียง
+                        </span>
+                      )}
+                    </div>
 
                     {/* Eye icon overlay on hover */}
                     <div className="absolute inset-0 bg-slate-950/30 opacity-0 group-hover/art:opacity-100 flex items-center justify-center transition">
@@ -765,6 +775,18 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
             </div>
           )}
 
+          {/* Non-blocking Casual / Bias Notice */}
+          {validation.hasBiasCards && validation.warnings && validation.warnings.length > 0 && (
+            <div className="bg-fuchsia-950/35 border-b border-fuchsia-800/50 p-2 px-3 md:px-4 text-[11px] text-fuchsia-200 space-y-0.5 shrink-0 max-h-20 overflow-y-auto">
+              {validation.warnings.map((warn, i) => (
+                <div key={i} className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-fuchsia-400 shrink-0" />
+                  <span>{warn}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Active Deck Cards List */}
           <div className="flex-1 p-2 md:p-3 overflow-y-auto content-start">
             {activeTab === 'MAIN' ? (
@@ -814,6 +836,11 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                             {card.isOnlyOne && (
                               <span className="px-1 py-0.2 rounded bg-red-600 text-white text-[8px] font-bold shrink-0">
                                 Only #1
+                              </span>
+                            )}
+                            {card.isBias && (
+                              <span className="px-1 py-0.2 rounded bg-fuchsia-950/90 text-fuchsia-200 border border-fuchsia-500/50 text-[8px] font-bold shrink-0">
+                                ลำเอียง
                               </span>
                             )}
                           </div>
@@ -1004,6 +1031,11 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                 <h3 className="flex items-center gap-2 font-bold text-base text-amber-400 min-w-0">
                   <span className="truncate">{previewCard.name}</span>
                   <ClassificationBadge card={previewCard} size="md" />
+                  {previewCard.isBias && (
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-fuchsia-950/90 text-fuchsia-200 border border-fuchsia-500/50 shrink-0">
+                      ลำเอียง · Casual
+                    </span>
+                  )}
                 </h3>
                 <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
                   {previewCard.printId}

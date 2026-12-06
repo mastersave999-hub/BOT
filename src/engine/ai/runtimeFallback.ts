@@ -30,6 +30,7 @@ import {
 } from './astEngineAdapter';
 import { isTransientCompileFailureReason } from './effectCompilerCore';
 import type { ExecutionMode } from './executionMode';
+import { getVerifiedStaticAst, toRawAiEffectAst } from './verifiedStaticAsts';
 
 /**
  * Phase 9.5 — live runtime hybrid fallback pipeline.
@@ -40,15 +41,17 @@ import type { ExecutionMode } from './executionMode';
  *
  * 1. `VERIFIED_WORKING` cards never enter this module — they execute directly
  *    through the deterministic engine with zero AI calls or latency.
- * 2. Unverified cards check the versioned hybrid effect cache (in-memory LRU
+ * 2. Phase 13.1 statically verified cards (`AUTO_VERIFIED` via `getVerifiedStaticAst`)
+ *    resolve synchronously at 0ms with zero cache/network/API calls.
+ * 3. Unverified cards check the versioned hybrid effect cache (in-memory LRU
  *    plus an optional precompiled JSON artifact loaded read-only).
- * 3. On a cache miss the pipeline calls `/api/ai/resolve-card` with a bounded
+ * 4. On a cache miss the pipeline calls `/api/ai/resolve-card` with a bounded
  *    5s timeout, then RE-VALIDATES the wire payload against the local Zod
  *    schema and grounding rules — a network response is never trusted.
- * 4. One-shot clauses execute through `executeAstOneShot()` (which runs inside
+ * 5. One-shot clauses execute through `executeAstOneShot()` (which runs inside
  *    the `gameTransaction` rollback) and continuous clauses register through
  *    `registerAstContinuousEffects()` + `recomputeContinuousEffects()`.
- * 5. Fail-closed guarantee: on any compile error, timeout, 429, invalid AST,
+ * 6. Fail-closed guarantee: on any compile error, timeout, 429, invalid AST,
  *    execution-mode block, or preflight rejection the ORIGINAL state object is
  *    returned untouched — zero Cost paid, zero partial mutations — with a
  *    concise Thai reason so the caller opens the Universal Manual Resolver.
@@ -81,7 +84,7 @@ export type RuntimeFallbackOutcome =
     state: GameState;
     logs: string[];
     /** Where the compiled AST came from for this execution. */
-    source: 'CACHE' | 'NETWORK';
+    source: 'STATIC' | 'CACHE' | 'NETWORK';
     kind: 'ONE_SHOT' | 'CONTINUOUS';
     registeredContinuous?: number;
   }
@@ -311,17 +314,31 @@ export function shouldAttemptAiResolution(card: Card): boolean {
   return classifyCard(card).status !== 'VERIFIED_WORKING';
 }
 
+function lookupVerifiedStaticAiAst(card: Card): AiEffectAst | null {
+  const verified = getVerifiedStaticAst(card);
+  return verified ? toRawAiEffectAst(verified) : null;
+}
+
 export interface RuntimeCompilePeek {
   status: EffectCacheStatus | 'NOT_COMPILED';
   compiledAt?: string;
   failureReasons?: string[];
   ast?: AiEffectAst;
+  isStaticVerified?: boolean;
 }
 
-/** Synchronous cache peek for UI surfaces (CardDetailModal). Never fetches. */
+/** Synchronous cache/static peek for UI surfaces (CardDetailModal / Playmat). Never fetches. */
 export function peekRuntimeCompileStatus(card: Card, cache?: EffectCache): RuntimeCompilePeek {
   const effectText = normalizeCardText(card.mainEffect ?? '');
   if (!effectText) return { status: 'NOT_COMPILED' };
+  const staticAst = lookupVerifiedStaticAiAst(card);
+  if (staticAst) {
+    return {
+      status: 'COMPILE_CANDIDATE',
+      ast: staticAst,
+      isStaticVerified: true
+    };
+  }
   const lookup = (cache ?? getRuntimeEffectCache()).get(card.printId, effectText, currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID));
   if (!lookup.hit) return { status: 'NOT_COMPILED' };
   return {
@@ -333,7 +350,7 @@ export function peekRuntimeCompileStatus(card: Card, cache?: EffectCache): Runti
 }
 
 export type RuntimeAstLoadResult =
-  | { ok: true; ast: AiEffectAst; source: 'CACHE' | 'NETWORK' }
+  | { ok: true; ast: AiEffectAst; source: 'STATIC' | 'CACHE' | 'NETWORK' }
   | { ok: false; code: string; reason: string };
 
 /**
@@ -349,6 +366,21 @@ export async function compileCardAstForRuntime(
   if (!effectText) {
     return { ok: false, code: 'EMPTY_EFFECT_TEXT', reason: 'การ์ดนี้ไม่มีข้อความความสามารถให้คอมไพล์' };
   }
+
+  // Phase 13.1: Static Verified AST fast-path (0ms, zero API / cache storage overhead).
+  const staticAst = lookupVerifiedStaticAiAst(card);
+  if (staticAst) {
+    const overrideMode = getRuntimeExecutionMode(card.printId);
+    if (!modeAllowsAutoExecution(overrideMode)) {
+      return {
+        ok: false,
+        code: 'AI_EXECUTION_MODE_BLOCKED',
+        reason: thaiFallbackReason('AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${overrideMode}`)
+      };
+    }
+    return { ok: true, ast: staticAst, source: 'STATIC' };
+  }
+
   const context = currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID);
   const cache = options.cache ?? getRuntimeEffectCache();
 
@@ -459,6 +491,7 @@ export function isPrewarmTriggerCandidate(card: Card): boolean {
   const effectText = normalizeCardText(card.mainEffect ?? '');
   if (!effectText) return false;
   if (classifyCard(card).status === 'VERIFIED_WORKING') return false;
+  if (getVerifiedStaticAst(card) !== null) return false;
   return TRIGGER_PREWARM_INDICATOR_RE.test(effectText);
 }
 
@@ -503,6 +536,10 @@ export async function prewarmTriggerCandidates(
       continue;
     }
     if (classifyCard(card).status === 'VERIFIED_WORKING') {
+      summary.skippedVerified += 1;
+      continue;
+    }
+    if (getVerifiedStaticAst(card) !== null) {
       summary.skippedVerified += 1;
       continue;
     }
@@ -581,15 +618,15 @@ export interface EvaluatedAiTriggers {
 /**
  * Phase 11.2 / 11.2b — Unified AI Trigger Bridge (100% synchronous & pure).
  *
- * Evaluates already-cached, Phase 11.1-validated AI AST clauses matching `event`
- * and splits them into:
+ * Evaluates static-verified (`AUTO_VERIFIED`) or already-cached, Phase 11.1-validated
+ * AI AST clauses matching `event` and splits them into:
  * - `ready`: auto-resolvable `TriggerAbility[]` (directly executable via `triggerEngine.ts`)
  * - `interactive`: `NEEDS_INPUT` triggers that passed Rulebook pp. 12–13 All-or-Nothing
  *   preflight (legal targets/costs/modal options exist) and must be queued for player input.
  *
  * Guarantees:
  * - Zero Double-Firing: `VERIFIED_WORKING` cards always return empty sets.
- * - Fail-Closed (Phase 11.1): Any cached AST failing `validateCompiledAst()`,
+ * - Fail-Closed (Phase 11.1): Any cached/static AST failing `validateCompiledAst()`,
  *   returning `INCOMPLETE_TRANSLATION`, or with `fullySupported !== true` returns empty sets.
  * - All-or-Nothing (Rulebook pp. 12–13): `UNAVAILABLE` clauses (0 targets, 0 legal costs,
  *   unmet conditions) are cleanly skipped with zero prompts queued and zero `GameState` mutation.
@@ -607,14 +644,17 @@ export function evaluateCachedAiTriggeredClauses(
   if (classifyCard(card).status === 'VERIFIED_WORKING') return empty;
   if (!modeAllowsAutoExecution(getRuntimeExecutionMode(card.printId))) return empty;
 
-  const cache = options?.cache ?? getRuntimeEffectCache();
-  const context = currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID);
-  const lookup = cache.get(card.printId, effectText, context);
-  if (!lookup.hit || lookup.entry.status !== 'COMPILE_CANDIDATE' || !lookup.entry.ast) return empty;
+  let ast: AiEffectAst | null = lookupVerifiedStaticAiAst(card);
+  if (!ast) {
+    const cache = options?.cache ?? getRuntimeEffectCache();
+    const context = currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID);
+    const lookup = cache.get(card.printId, effectText, context);
+    if (!lookup.hit || lookup.entry.status !== 'COMPILE_CANDIDATE' || !lookup.entry.ast) return empty;
 
-  const validated = validateRuntimeAstForCard(lookup.entry.ast, card);
-  if (validated.ok === false) return empty;
-  const ast = validated.ast;
+    const validated = validateRuntimeAstForCard(lookup.entry.ast, card);
+    if (validated.ok === false) return empty;
+    ast = validated.ast;
+  }
 
   const subjectId = extractEventSubjectId(event);
   const ready: TriggerAbility[] = [];
@@ -758,7 +798,7 @@ export type InteractiveRuntimeOutcome =
       outcome: 'EXECUTED';
       state: GameState;
       logs: string[];
-      source: 'CACHE' | 'NETWORK';
+      source: 'STATIC' | 'CACHE' | 'NETWORK';
       kind: 'ONE_SHOT' | 'CONTINUOUS';
       registeredContinuous?: number;
       ast?: AiEffectAst;
@@ -766,7 +806,7 @@ export type InteractiveRuntimeOutcome =
   | {
       outcome: 'NEEDS_INPUT';
       state: GameState;
-      source: 'CACHE' | 'NETWORK';
+      source: 'STATIC' | 'CACHE' | 'NETWORK';
       ast: AiEffectAst;
       requirements: AstClauseRequirements;
       registeredContinuous?: number;
@@ -795,7 +835,7 @@ export async function attemptActivatedClauseExecution(
   options: RuntimeFallbackOptions & { ast?: AiEffectAst }
 ): Promise<InteractiveRuntimeOutcome> {
   let ast = options.ast;
-  let astSource: 'CACHE' | 'NETWORK' = 'CACHE';
+  let astSource: 'STATIC' | 'CACHE' | 'NETWORK' = 'CACHE';
   if (!ast) {
     const loaded = await compileCardAstForRuntime(source.card, options);
     if (loaded.ok === false) {
@@ -889,7 +929,7 @@ export async function attemptInteractivePlacementResolution(
   }
 
   let ast = options.ast;
-  let astSource: 'CACHE' | 'NETWORK' = 'CACHE';
+  let astSource: 'STATIC' | 'CACHE' | 'NETWORK' = 'CACHE';
   if (ast) {
     const validated = validateRuntimeAstForCard(ast, card);
     if (validated.ok === false) {
@@ -1104,64 +1144,66 @@ export async function attemptRuntimeCardResolution(
 
   const context = currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID);
   const cache = options.cache ?? getRuntimeEffectCache();
-  let ast: AiEffectAst | null = null;
-  let astSource: 'CACHE' | 'NETWORK' = 'CACHE';
+  let ast: AiEffectAst | null = lookupVerifiedStaticAiAst(card);
+  let astSource: 'STATIC' | 'CACHE' | 'NETWORK' = ast ? 'STATIC' : 'CACHE';
 
-  const lookup = cache.get(card.printId, effectText, context);
-  if (lookup.hit) {
-    const entry = lookup.entry;
-    if (entry.status === 'NEEDS_MANUAL' || !entry.ast) {
-      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', entry.failureReasons.join(' | '));
+  if (!ast) {
+    const lookup = cache.get(card.printId, effectText, context);
+    if (lookup.hit) {
+      const entry = lookup.entry;
+      if (entry.status === 'NEEDS_MANUAL' || !entry.ast) {
+        return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', entry.failureReasons.join(' | '));
+      }
+      if (entry.status === 'COMPILED_UNVERIFIED') {
+        return manualOutcome(state, 'AI_COMPILE_UNVERIFIED', entry.failureReasons.join(' | '));
+      }
+      const cacheValidation = validateRuntimeAstForCard(entry.ast, card);
+      if (cacheValidation.ok === false) {
+        return manualOutcome(state, cacheValidation.code, cacheValidation.reason);
+      }
+      ast = cacheValidation.ast;
+    } else {
+      astSource = 'NETWORK';
+      const response = await fetchCompileResponse(card.printId, options.fetchCompile);
+      if (response.kind === 'TRANSIENT') {
+        // Transient failures are NEVER cached — retrying later must be possible.
+        return manualOutcome(state, 'AI_COMPILE_TRANSIENT', response.reason);
+      }
+      if (response.kind === 'FALLBACK') {
+        cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [response.reason] });
+        return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', response.reason);
+      }
+      // Defense in depth: re-validate the wire payload against the LOCAL schema,
+      // grounding rules, and layer invariants before anything is cached or run.
+      // The route decorates the compile with executionMode/model, so only the
+      // strict AST core fields are fed through the strictObject schema.
+      const compile = response.compile;
+      if (compile.status !== 'COMPILE_CANDIDATE' || compile.fullySupported !== true) {
+        const reasons = compileFailureReasons(compile);
+        cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons });
+        return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', reasons.join(' | ') || `status=${compile.status}`);
+      }
+      const validation = validateCompiledAst({
+        status: 'COMPILE_CANDIDATE',
+        printId: compile.printId,
+        clauses: compile.clauses,
+        unsupportedReasons: compile.unsupportedReasons ?? []
+      }, effectText, card.printId);
+      if (!validation.ok || !validation.ast) {
+        const validationDetail = validation.reason ?? 'AST_VALIDATION_FAILED';
+        cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [validationDetail] });
+        return manualOutcome(state, 'AI_COMPILE_INVALID', validationDetail);
+      }
+      const compiled = validation.ast;
+      const executionMode = getRuntimeExecutionMode(card.printId) ?? compile.executionMode;
+      if (!modeAllowsAutoExecution(executionMode)) {
+        // Preserve the compiled definition in the cache; only execution is blocked.
+        cache.putCompile({ printId: card.printId, mainEffect: effectText, context, ast: rawAstOf(compiled), fullySupported: true });
+        return manualOutcome(state, 'AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${executionMode}`);
+      }
+      ast = rawAstOf(compiled);
+      cache.putCompile({ printId: card.printId, mainEffect: effectText, context, ast, fullySupported: true });
     }
-    if (entry.status === 'COMPILED_UNVERIFIED') {
-      return manualOutcome(state, 'AI_COMPILE_UNVERIFIED', entry.failureReasons.join(' | '));
-    }
-    const cacheValidation = validateRuntimeAstForCard(entry.ast, card);
-    if (cacheValidation.ok === false) {
-      return manualOutcome(state, cacheValidation.code, cacheValidation.reason);
-    }
-    ast = cacheValidation.ast;
-  } else {
-    astSource = 'NETWORK';
-    const response = await fetchCompileResponse(card.printId, options.fetchCompile);
-    if (response.kind === 'TRANSIENT') {
-      // Transient failures are NEVER cached — retrying later must be possible.
-      return manualOutcome(state, 'AI_COMPILE_TRANSIENT', response.reason);
-    }
-    if (response.kind === 'FALLBACK') {
-      cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [response.reason] });
-      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', response.reason);
-    }
-    // Defense in depth: re-validate the wire payload against the LOCAL schema,
-    // grounding rules, and layer invariants before anything is cached or run.
-    // The route decorates the compile with executionMode/model, so only the
-    // strict AST core fields are fed through the strictObject schema.
-    const compile = response.compile;
-    if (compile.status !== 'COMPILE_CANDIDATE' || compile.fullySupported !== true) {
-      const reasons = compileFailureReasons(compile);
-      cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons });
-      return manualOutcome(state, 'AI_COMPILE_NEEDS_MANUAL', reasons.join(' | ') || `status=${compile.status}`);
-    }
-    const validation = validateCompiledAst({
-      status: 'COMPILE_CANDIDATE',
-      printId: compile.printId,
-      clauses: compile.clauses,
-      unsupportedReasons: compile.unsupportedReasons ?? []
-    }, effectText, card.printId);
-    if (!validation.ok || !validation.ast) {
-      const validationDetail = validation.reason ?? 'AST_VALIDATION_FAILED';
-      cache.putFailure({ printId: card.printId, mainEffect: effectText, context, reasons: [validationDetail] });
-      return manualOutcome(state, 'AI_COMPILE_INVALID', validationDetail);
-    }
-    const compiled = validation.ast;
-    const executionMode = getRuntimeExecutionMode(card.printId) ?? compile.executionMode;
-    if (!modeAllowsAutoExecution(executionMode)) {
-      // Preserve the compiled definition in the cache; only execution is blocked.
-      cache.putCompile({ printId: card.printId, mainEffect: effectText, context, ast: rawAstOf(compiled), fullySupported: true });
-      return manualOutcome(state, 'AI_EXECUTION_MODE_BLOCKED', `ExecutionMode=${executionMode}`);
-    }
-    ast = rawAstOf(compiled);
-    cache.putCompile({ printId: card.printId, mainEffect: effectText, context, ast, fullySupported: true });
   }
 
   // The override registry also gates cache hits (rollback without cache loss).
@@ -1636,7 +1678,7 @@ function executeCompiledAst(
   ast: AiEffectAst,
   source: CardInstance,
   options: RuntimeFallbackOptions,
-  astSource: 'CACHE' | 'NETWORK'
+  astSource: 'STATIC' | 'CACHE' | 'NETWORK'
 ): RuntimeFallbackOutcome {
   const shape = astExecutionShape(ast);
   if (shape === 'MIXED') return manualOutcome(state, 'AI_AST_MIXED_CLAUSES');

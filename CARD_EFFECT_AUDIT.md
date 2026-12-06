@@ -43,6 +43,12 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.1 — Static Verified AST Bundle (76 Cards, 0ms / Zero-API) & Unlock "การ์ดลำเอียง"
+
+- **Static Verified AST Bundle (`src/engine/ai/verifiedStaticAsts.ts`):** Persisted all **76** `AUTO_VERIFIED` `CompiledCardEffectAst` blueprints from Phases 11.4 (20), 12.1 (19), 12.2 (18), and 12.3 (19) into a synchronous bundle (`VERIFIED_STATIC_AST_REGISTRY`) with bounded memoization, strict `effectHash` + Rulebook `3.2` / Schema `'1'` / Prompt `'9'` / Phase 11.1 `validateCompiledAst` fail-closed guards inside `getVerifiedStaticAst()`, and a single-source-of-truth connection across all 4 certification suites (verified with empty `EffectCache` instances).
+- **Zero-API Runtime, Pre-warm & Unified UI Badges:** Wired `STATIC` 0ms lookup priority ahead of cache and network in `runtimeFallback.ts` (`peekRuntimeCompileStatus`, `compileCardAstForRuntime`, `isPrewarmTriggerCandidate`, `prewarmTriggerCandidates`, `evaluateCachedAiTriggeredClauses`, `attemptRuntimeCardResolution`), added a 0ms fast-path before `GEMINI_API_KEY` lookup in `src/app/api/ai/resolve-card/route.ts`, suppressed AI loading indicators in `Playmat.tsx` for immediate ASTs, and introduced `resolveCardUiExecutionStatus()` (`botTheme.tsx`, `DeckBuilder.tsx`, `CardLibraryView.tsx`, `CardDetailModal.tsx`) so all 76 `AUTO_VERIFIED` cards (including `PRE0-003 ผู้เล่นเหลี่ยม`) display accurate `AUTO` status without mutating Tier 1 `classifyCard()`.
+- **Deck Builder & Validator Unlock for "การ์ดลำเอียง" (`isBias: true`):** Audited `cards_clean.json` and confirmed 4 `isBias: true` Avatar cards (`PRE0-001`, `PRE0-002`, `PRE0-003`, `PRE0-004`). Removed the hard Deck Builder block in `DeckBuilder.tsx`, converted `validateDeck()` (`deckValidator.ts`) to emit non-blocking casual warnings (`hasBiasCards: true`) by default while retaining `{ strictTournament: true }` enforcement, surfaced warnings in `DeckBuilder.tsx` & `DeckImportModal.tsx`, and added `ลำเอียง` / `ลำเอียง · Casual` badges while keeping 50+5 / copy-limit / `Only #1` validation intact.
+
 ## Phase 12.3 — Delayed End-of-Turn Removal, React Cancellation & Private Opponent Hand Reveal (`AUTO_VERIFIED`: 76 total)
 
 Closed the 3 remaining high-priority gameplay/resolver clusters while keeping Phase 11.1 fail-closed completeness checks (`checkSemanticCompleteness`) and Rulebook Ver. 3.2 strictness intact:

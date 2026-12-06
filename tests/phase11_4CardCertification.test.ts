@@ -19,11 +19,9 @@ import {
 } from '../src/engine/ai/effectAst';
 import {
   EffectCache,
-  InMemoryLruEffectCacheStore,
-  currentCacheVersionContext
+  InMemoryLruEffectCacheStore
 } from '../src/engine/ai/effectCache';
 import {
-  RUNTIME_CACHE_MODEL_ID,
   attemptInteractivePlacementResolution,
   resetRuntimeFallbackForTests
 } from '../src/engine/ai/runtimeFallback';
@@ -34,6 +32,7 @@ import {
   modeAfterAiCompile,
   resolveCertifiedExecutionMode
 } from '../src/engine/ai/executionMode';
+import { getVerifiedStaticAst, toRawAiEffectAst } from '../src/engine/ai/verifiedStaticAsts';
 
 // Load REAL official Thai card catalog directly from cards_clean.json — ZERO invented dummy texts.
 const REAL_CARD_DB = JSON.parse(
@@ -152,34 +151,29 @@ function makeAst(printId: string, clauses: AiEffectClause[]): AiEffectAst {
  * 4) Seeds the validated AST into a fresh `EffectCache` for real engine execution.
  */
 function prepareCertifiedCard(
-  printId: string,
-  buildClauses: (normalizedText: string) => AiEffectClause[]
+  printId: string
 ): { card: Card; ast: AiEffectAst; cache: EffectCache } {
   const card = realCard(printId);
   expect(classifyCard(card).status).not.toBe('VERIFIED_WORKING');
 
+  const compiled = getVerifiedStaticAst(card);
+  expect(compiled, `Expected verified static AST for ${printId}`).not.toBeNull();
+  const staticAst = compiled!;
+
   const normalized = normalizeCardText(card.mainEffect ?? '');
-  const ast = makeAst(card.printId, buildClauses(normalized));
-  const validation = validateCompiledAst(ast, normalized, card.printId);
+  const rawAst = toRawAiEffectAst(staticAst);
+  const validation = validateCompiledAst(rawAst, normalized, card.printId);
   expect(validation.ok).toBe(true);
-  if (validation.ok) {
+  if (validation.ok && validation.ast) {
     expect(validation.ast.fullySupported).toBe(true);
   }
 
-  const cert = resolveCertifiedExecutionMode(card, ast);
+  const cert = resolveCertifiedExecutionMode(card, staticAst);
   expect(cert.mode).toBe('AUTO_VERIFIED');
-  expect(isCardAutoVerified(card, ast)).toBe(true);
+  expect(isCardAutoVerified(card, staticAst)).toBe(true);
 
   const cache = new EffectCache(new InMemoryLruEffectCacheStore());
-  cache.putCompile({
-    printId: card.printId,
-    mainEffect: card.mainEffect ?? '',
-    context: currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID),
-    ast,
-    fullySupported: true
-  });
-
-  return { card, ast, cache };
+  return { card, ast: rawAst, cache };
 }
 
 const CERTIFIED_IN_SUITE = new Set<string>();
@@ -254,14 +248,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   describe('1. Ubiquitous Staples — Normal & React Magic', () => {
     it('[BT04-044] บีมมมมมมมมมม — pays discard cost and destroys chosen opponent Avatar', async () => {
       const id = trackCertified('BT04-044');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          cost: { kind: 'discard_from_hand', count: 1 },
-          selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
-          effects: [{ kind: 'destroy_avatar', target: 'selected_avatar' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const magicInst = makeInstance(card, 'm-beam', 'p1');
       const costCard = makeInstance(realCard('BT01-004'), 'p1-hand-cost', 'p1');
@@ -291,12 +278,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT01-036] เมตตาระยะยาว — destroys every opponent Avatar on field while preserving own Avatars', async () => {
       const id = trackCertified('BT01-036');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          effects: [{ kind: 'destroy_avatar', target: 'all_opponent_avatars' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const magicInst = makeInstance(card, 'm-wipe', 'p1');
       const ownAv = makeInstance(realCard('BT01-004'), 'p1-av-1', 'p1');
@@ -318,17 +300,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[SD01-018] ความยุติธรรมสำหรับนนทก — requires discarding a {symbol เทพ} Avatar and draws 2 cards', async () => {
       const id = trackCertified('SD01-018');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          cost: {
-            kind: 'discard_from_hand',
-            count: 1,
-            selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['บนมือ'], symbol: 'เทพ' }
-          },
-          effects: [{ kind: 'draw_self', count: 2 }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const magicInst = makeInstance(card, 'm-justice', 'p1');
       const godAvatar = makeInstance({ ...realCard('BT01-004'), symbol: 'เทพ' }, 'p1-god-hand', 'p1');
@@ -358,14 +330,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT02-052] เอากล้วยมานี่ย์ !!!!!! — React Magic reduces chosen opponent Avatar POWER by -2 until end of turn', async () => {
       const id = trackCertified('BT02-052');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' },
-          selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['บนสนาม'] },
-          effects: [{ kind: 'modify_power', target: 'selected_avatar', amount: -2, duration: 'END_OF_TURN' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const reactInst = makeInstance(card, 'm-banana', 'p1');
       const oppAttacker = makeInstance({ ...realCard('BT01-007'), power: 5 }, 'p2-atk', 'p2');
@@ -387,14 +352,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT03-047] ไม่เจ้ายังไม่พร้อม — React Magic forces summoned Avatar into Rested state', async () => {
       const id = trackCertified('BT03-047');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' },
-          selector: { controller: 'either', cardTypes: ['Avatar'], zones: ['Avatar Zone'] },
-          effects: [{ kind: 'set_avatar_rest', target: 'selected_avatar', rested: true }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const reactInst = makeInstance(card, 'm-not-ready', 'p1');
       const summonedOpp = makeInstance(realCard('BT01-007'), 'p2-new-av', 'p2', { isRested: false });
@@ -419,14 +377,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   describe('2. Juti (จุติ) with Cost', () => {
     it('[BT02-019] โอดิน พ่อทุกสถาบัน แห่ง แอสการ์ด — Juti mills 9 cards as Cost, tutors {symbol เทพ} Avatar from Deck, and skips on free summon', async () => {
       const id = trackCertified('BT02-019');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' },
-          cost: { kind: 'mill', count: 9 },
-          effects: [{ kind: 'search_deck', cardType: 'Avatar', symbol: 'เทพ', count: 1 }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const odin = makeInstance(card, 'p1-odin', 'p1');
       const topNine = makeFillerCards(9, 'mill-fodder', 'p1', { symbol: 'คน' });
@@ -467,19 +418,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT08-024] อีสานสลิงเกอร์ ปิ๊ก — Juti mills 3 cards as Cost and tutors Land Magic "โคกอีสานนูน" from Deck/Hell', async () => {
       const id = trackCertified('BT08-024');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' },
-          cost: { kind: 'mill', count: 3 },
-          effects: [{
-            kind: 'search_deck_or_hell_to_hand',
-            cardType: 'Magic',
-            name: { kind: 'exact-name', value: 'โคกอีสานนูน', matching: 'EXACT_CARD_NAME' },
-            count: 1
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const pik = makeInstance(card, 'p1-pik', 'p1');
       const topThree = makeFillerCards(3, 'pik-mill', 'p1');
@@ -514,14 +453,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   describe('3. Attack / Kill / Battle Triggers', () => {
     it('[BT02-004] พี่เช 10 ล้อท่าอิฐ — queues interactive discard cost on ATTACK_DECLARED via Phase 11.2b, buffs +2, and enforces ONCE_PER_TURN', () => {
       const id = trackCertified('BT02-004');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', frequency: 'ONCE_PER_TURN', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' },
-          cost: { kind: 'discard_from_hand', count: 1 },
-          effects: [{ kind: 'modify_power', target: 'source_avatar', amount: 2, duration: 'END_OF_TURN' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const trucker = makeInstance(card, 'p1-trucker', 'p1');
       const basePower = calculateNetPower(trucker);
@@ -564,13 +496,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT03-008] กาฬสินธุ์แมน — fires ON_KILL_AVATAR when surviving battle and does NOT fire when destroyed in battle (Rulebook p.23)', () => {
       const id = trackCertified('BT03-008');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'ON_KILL_AVATAR', eventSubject: 'SOURCE' },
-          effects: [{ kind: 'modify_power', target: 'source_avatar', amount: 1, duration: 'PERMANENT' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const hero = makeInstance(card, 'p1-kalasin', 'p1');
       const basePower = calculateNetPower(hero);
@@ -607,16 +533,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[SD03-002] นายนิรยบาล พ่อจีจ้า — ATTACK_DECLARED trigger mills 2 cards (ธรณีสูบ) and grants POWER +1 until end of turn', () => {
       const id = trackCertified('SD03-002');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' },
-          effects: [
-            { kind: 'mill_self', count: 2 },
-            { kind: 'modify_power', target: 'source_avatar', amount: 1, duration: 'END_OF_TURN' }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const warden = makeInstance(card, 'p1-warden', 'p1');
       const basePower = calculateNetPower(warden);
@@ -646,14 +563,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   describe('4. Last Words (คำสั่งเสีย) Triggers', () => {
     it('[BT03-027] แมลงปอมีพิษ — Last Words queues interactive TARGET prompt via Phase 11.2b and destroys chosen Cost <= 4 Avatar', () => {
       const id = trackCertified('BT03-027');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' },
-          selector: { controller: 'either', cardTypes: ['Avatar'], zones: ['บนสนาม'], cost: { comparison: 'at_most', value: 4 } },
-          effects: [{ kind: 'destroy_avatar', target: 'selected_avatar' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const dragonfly = makeInstance(card, 'p1-dragonfly', 'p1');
       const lowCostOpp = makeInstance({ ...realCard('BT01-007'), cost: 3 }, 'p2-low-cost', 'p2');
@@ -688,13 +598,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT01-012] ลูกแม่ศรีนวล — Last Words flips 1 face-up LIFE Card back face-down', () => {
       const id = trackCertified('BT01-012');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' },
-          effects: [{ kind: 'flip_life', player: 'self', face: 'down', count: 1 }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const spirit = makeInstance(card, 'p1-spirit', 'p1');
       const life1 = makeInstance(realCard('SD01-021'), 'p1-life-1', 'p1', { isFaceUp: true });
@@ -723,14 +627,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   describe('5. Construct / Land Magic Lifecycle & Phase Triggers', () => {
     it('[BT06-070] ตู้วารีบำบัด — Construct placement safety keeps Draw Phase activated clause from firing on placement', async () => {
       const id = trackCertified('BT06-070');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'ACTIVATED', phase: 'DRAW' },
-          cost: { kind: 'sacrifice_avatar', count: 1 },
-          effects: [{ kind: 'flip_life', player: 'self', face: 'down', count: 1 }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const construct = makeInstance(card, 'p1-water-box', 'p1');
       const lifeUp = makeInstance(realCard('SD01-021'), 'p1-life-up', 'p1', { isFaceUp: true });
@@ -747,13 +644,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT01-047] เขาไกรลาสเอียง — Land Magic does NOT mill on placement and mills 2 on ATTACK_DECLARED via triggerEngine', async () => {
       const id = trackCertified('BT01-047');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED' },
-          effects: [{ kind: 'mill_self', count: 2 }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const land = makeInstance(card, 'land-kailas-tilt', 'p1');
       const state = makeState(
@@ -786,13 +677,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT01-007] แม่กบ — does NOT fire END_PHASE on placement, buffs +1 on own END_PHASE, and ignores opponent END_PHASE', async () => {
       const id = trackCertified('BT01-007');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'PHASE_STARTED', phase: 'END' },
-          effects: [{ kind: 'modify_power', target: 'source_avatar', amount: 1, duration: 'PERMANENT' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const frog = makeInstance(card, 'p1-frog', 'p1');
       const basePower = calculateNetPower(frog);
@@ -840,13 +725,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   describe('6. Continuous Effects (ต่อเนื่อง)', () => {
     it('[BT01-004] หนุมาน — Continuous Layer 1 perSymbolCountPower scales with own {symbol เทพ} Avatars', async () => {
       const id = trackCertified('BT01-004');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{ layer: 1, powerMod: 0, targetSelf: true, perSymbolCountPower: { symbol: 'เทพ', amount: 1 } }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const hanuman = makeInstance(card, 'p1-hanuman', 'p1');
       const basePower = hanuman.card.power ?? 0;
@@ -869,13 +748,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[SD01-020] เขาไกรลาส — Land Magic Continuous Layer 2 buffs POWER +1 to all {symbol เทพ} Avatars on both sides', async () => {
       const id = trackCertified('SD01-020');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{ layer: 2, powerMod: 1, targetCardType: 'Avatar', targetController: 'ANY', targetSymbol: 'เทพ' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const kailas = makeInstance(card, 'land-kailas', 'p1');
       const p1God = makeInstance({ ...realCard('BT01-007'), symbol: 'เทพ', power: 3, mainEffect: '' }, 'p1-god', 'p1');
@@ -899,19 +772,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT04-032] พลปืนอาณาจักรของแพง — grants keyword "เตะไข่" ONLY while named ally is on own Avatar Zone', async () => {
       const id = trackCertified('BT04-032');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 0,
-            targetSelf: true,
-            grantKeyword: 'เตะไข่',
-            requiresAllyNamed: 'ราชาอาณาจักรของแพง พระเจ้านิโคไล'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const rifleman = makeInstance(card, 'p1-rifleman', 'p1');
       const kingNikolai = makeInstance(
@@ -957,43 +818,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
   describe('7. Modal Choice (เลือกปฏิบัติ) & Conditional (ถ้า... / หาก...)', () => {
     it('[BT09-056] Skill : Full Drive — executes Option 0 (Deck search) and Option 1 (Hell recovery + conditional draw when Magic in Hell >= 8 vs < 8)', async () => {
       const id = trackCertified('BT09-056');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          effects: [{
-            kind: 'modal_choice',
-            promptLabel: 'เลือกปฏิบัติ 1 อย่าง',
-            options: [
-              [cl({
-                sourceText: 'นำ Avatar "เรื่องราว" 1 ใบ จาก Deck เราขึ้นมือ จากนั้นสับ Deck',
-                effects: [{
-                  kind: 'search_deck',
-                  cardType: 'Avatar',
-                  name: { kind: 'quoted-word', value: 'เรื่องราว', matching: 'DELIMITED_WORD_SEQUENCE' },
-                  count: 1
-                }]
-              })],
-              [cl({
-                sourceText: 'นำ Avatar "เรื่องราว" 1 ใบ จาก นรกเรา ขึ้นมือ หลังจากนั้น ถ้าในนรกฝ่ายมี Magic 8 ใบหรือมากกว่า เราสามารถจั่วการ์ด 1 ใบ',
-                effects: [
-                  {
-                    kind: 'recover_from_hell',
-                    cardType: 'Avatar',
-                    name: { kind: 'quoted-word', value: 'เรื่องราว', matching: 'DELIMITED_WORD_SEQUENCE' },
-                    count: 1,
-                    destination: 'hand'
-                  },
-                  {
-                    kind: 'if_condition',
-                    conditions: [{ kind: 'hell_count', controller: 'self', minimum: 8, cardType: 'Magic' }],
-                    thenEffects: [{ kind: 'draw_self', count: 1 }]
-                  }
-                ]
-              })]
-            ]
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const magicInst = makeInstance(card, 'm-full-drive', 'p1');
       const storyDeckAv = makeInstance({ ...realCard('BT01-007'), name: 'นักรบ เรื่องราว', mainEffect: '' }, 'p1-story-deck', 'p1');
@@ -1052,13 +877,7 @@ describe('Phase 11.4 — End-to-End Real Card Certification (`AUTO_VERIFIED`)', 
 
     it('[BT05-053] บ่อนแตก — Conditional (opponent avatarZone >= 5) wipes opponent board when true and blocks cleanly when false', async () => {
       const id = trackCertified('BT05-053');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          conditions: [{ kind: 'zone_count', controller: 'opponent', zone: 'avatarZone', comparison: 'at_least', value: 5 }],
-          effects: [{ kind: 'destroy_avatar', target: 'all_opponent_avatars' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const magicInst = makeInstance(card, 'm-bon-taek', 'p1');
       const fourOpp = makeFillerCards(4, 'opp-4', 'p2');

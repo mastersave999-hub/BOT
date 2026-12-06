@@ -4,6 +4,12 @@ import { parseCardNameRules } from './cardTextAdapter';
 export interface DeckValidationResult {
   isValid: boolean;
   errors: string[];
+  warnings?: string[];
+  hasBiasCards?: boolean;
+}
+
+export interface DeckValidationOptions {
+  strictTournament?: boolean;
 }
 
 export function getCardCopyLimit(card: Pick<Card, 'isOnlyOne' | 'mainEffect'>): number {
@@ -19,8 +25,15 @@ export function getCardCopyLimit(card: Pick<Card, 'isOnlyOne' | 'mainEffect'>): 
   return 4;
 }
 
-export function validateDeck(mainDeck: Card[], lifeDeck: Card[]): DeckValidationResult {
+export function validateDeck(
+  mainDeck: Card[],
+  lifeDeck: Card[],
+  options?: DeckValidationOptions
+): DeckValidationResult {
   const errors: string[] = [];
+  const warnings: string[] = [];
+  const biasCardNames = new Set<string>();
+  let hasBiasCards = false;
 
   // Rule 1: Main deck must be exactly 50 cards
   if (mainDeck.length !== 50) {
@@ -47,6 +60,15 @@ export function validateDeck(mainDeck: Card[], lifeDeck: Card[]): DeckValidation
       errors.push(`LIFE Deck cards must all have unique names. Duplicate found: "${card.name}" [RuleBook p.1, p.5]`);
     }
     lifeNames.add(card.name);
+    if (card.isBias) {
+      hasBiasCards = true;
+      if (options?.strictTournament) {
+        errors.push(`Card "${card.name}" has symbol "ลำเอียง" and is forbidden in standard competition [RuleBook p.1, p.5]`);
+      } else if (!biasCardNames.has(card.name)) {
+        biasCardNames.add(card.name);
+        warnings.push(`การ์ด "${card.name}" เป็นการ์ดลำเอียง (Casual / Fun — ใส่เด็คเล่นได้ แต่ไม่อนุญาตในการแข่งขันทางการ [RuleBook p.1, p.5])`);
+      }
+    }
   }
 
   // Rule 4: enforce primary-name caps (default 4, or printed copy-limit override like 50); secondary aliases permit up to eight combined copies.
@@ -68,7 +90,15 @@ export function validateDeck(mainDeck: Card[], lifeDeck: Card[]): DeckValidation
       secondaryPairs.add(pair);
     }
     if (card.isOnlyOne) onlyOneCount++;
-    if (card.isBias) errors.push(`Card "${card.name}" has symbol "ลำเอียง" and is forbidden in standard competition [RuleBook p.1, p.5]`);
+    if (card.isBias) {
+      hasBiasCards = true;
+      if (options?.strictTournament) {
+        errors.push(`Card "${card.name}" has symbol "ลำเอียง" and is forbidden in standard competition [RuleBook p.1, p.5]`);
+      } else if (!biasCardNames.has(card.name)) {
+        biasCardNames.add(card.name);
+        warnings.push(`การ์ด "${card.name}" เป็นการ์ดลำเอียง (Casual / Fun — ใส่เด็คเล่นได้ แต่ไม่อนุญาตในการแข่งขันทางการ [RuleBook p.1, p.5])`);
+      }
+    }
   }
 
   for (const [name, count] of nameCounts) {
@@ -90,6 +120,8 @@ export function validateDeck(mainDeck: Card[], lifeDeck: Card[]): DeckValidation
 
   return {
     isValid: errors.length === 0,
-    errors
+    errors,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(hasBiasCards ? { hasBiasCards: true } : {})
   };
 }

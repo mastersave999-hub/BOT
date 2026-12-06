@@ -19,8 +19,7 @@ import {
 } from '../src/engine/ai/effectAst';
 import {
   EffectCache,
-  InMemoryLruEffectCacheStore,
-  currentCacheVersionContext
+  InMemoryLruEffectCacheStore
 } from '../src/engine/ai/effectCache';
 import {
   analyzeAstClauseRequirements,
@@ -28,7 +27,6 @@ import {
   executeAstOneShot
 } from '../src/engine/ai/astEngineAdapter';
 import {
-  RUNTIME_CACHE_MODEL_ID,
   attemptActivatedClauseExecution,
   attemptInteractivePlacementResolution,
   resetRuntimeFallbackForTests
@@ -39,6 +37,7 @@ import {
   listAutoVerifiedPrintIds,
   resolveCertifiedExecutionMode
 } from '../src/engine/ai/executionMode';
+import { getVerifiedStaticAst, toRawAiEffectAst } from '../src/engine/ai/verifiedStaticAsts';
 
 const REAL_CARD_DB = JSON.parse(
   readFileSync(new URL('../cards_clean.json', import.meta.url), 'utf8')
@@ -174,46 +173,27 @@ function cl(partial: Partial<AiEffectClause> & Pick<AiEffectClause, 'sourceText'
   };
 }
 
-function buildValidatedAst(card: Card, clauses: AiEffectClause[]): AiEffectAst {
-  const normalized = normalizeCardText(card.mainEffect);
-  const candidate: AiEffectAst = {
-    printId: card.printId,
-    status: 'COMPILE_CANDIDATE',
-    clauses,
-    unsupportedReasons: []
-  };
-  const checked = validateCompiledAst(candidate, normalized, card.printId);
-  if (!checked.ok || !checked.ast) {
-    throw new Error(`validateCompiledAst failed for ${card.printId}: ${checked.reason}`);
-  }
-  expect(checked.ast.status).toBe('COMPILE_CANDIDATE');
-  expect(checked.ast.fullySupported).toBe(true);
-  return candidate;
-}
-
-function seedCache(card: Card, ast: AiEffectAst): EffectCache {
-  const cache = new EffectCache(new InMemoryLruEffectCacheStore(64));
-  cache.putCompile({
-    printId: card.printId,
-    mainEffect: card.mainEffect ?? '',
-    context: currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID),
-    ast,
-    fullySupported: true
-  });
-  return cache;
-}
-
 function prepareCertifiedCard(
-  printId: string,
-  buildClauses: (normalizedText: string, card: Card) => AiEffectClause[]
+  printId: string
 ): { card: Card; ast: AiEffectAst; cache: EffectCache } {
   const card = realCard(printId);
   expect(classifyCard(card).status).not.toBe('VERIFIED_WORKING');
+
+  const compiled = getVerifiedStaticAst(card);
+  expect(compiled, `Expected verified static AST for ${printId}`).not.toBeNull();
+  const staticAst = compiled!;
+
   const normalizedText = normalizeCardText(card.mainEffect);
-  const ast = buildValidatedAst(card, buildClauses(normalizedText, card));
-  const cache = seedCache(card, ast);
-  expect(isCardAutoVerified(card, ast)).toBe(true);
-  return { card, ast, cache };
+  const rawAst = toRawAiEffectAst(staticAst);
+  const checked = validateCompiledAst(rawAst, normalizedText, card.printId);
+  expect(checked.ok, `validateCompiledAst failed for ${card.printId}: ${checked.reason ?? ''}`).toBe(true);
+  expect(checked.ast?.fullySupported).toBe(true);
+
+  expect(resolveCertifiedExecutionMode(card, staticAst).mode).toBe('AUTO_VERIFIED');
+  expect(isCardAutoVerified(card, staticAst)).toBe(true);
+
+  const cache = new EffectCache(new InMemoryLruEffectCacheStore(64));
+  return { card, ast: rawAst, cache };
 }
 
 function makeEvent(event: Omit<GameEvent, 'eventId'> & { eventId?: string }): GameEvent {
@@ -240,16 +220,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
   describe('Group A — Trigger-Header DECK_MILLED (5 real cards)', () => {
     it('[BT01-015] นายนิรยบาล "เต๋า" — non-placement safety + DECK_MILLED trigger mills both players 2', async () => {
       const id = trackCertified('BT01-015');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', eventSubject: 'SOURCE' },
-          effects: [
-            { kind: 'mill_cards', player: 'self', count: 2 },
-            { kind: 'mill_cards', player: 'opponent', count: 2 }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       // Negative: summoning BT01-015 onto Avatar Zone must NOT fire its DECK_MILLED clause
       const onField = makeInstance(card, 'p1-tao-field', 'p1');
@@ -281,13 +252,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT01-018] นีโม่ — non-placement safety + DECK_MILLED returns itself to Deck and shuffles', async () => {
       const id = trackCertified('BT01-018');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', eventSubject: 'SOURCE' },
-          effects: [{ kind: 'return_to_deck', target: 'source_card', count: 1, position: 'shuffle' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       // Negative: summoning onto Avatar Zone must NOT return itself to Deck
       const onField = makeInstance(card, 'p1-nemo-field', 'p1');
@@ -317,13 +282,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[CC02-014] แร้งทึ้งศพ — ONCE_PER_TURN DECK_MILLED (any) draws 1 card once per turn on field', async () => {
       const id = trackCertified('CC02-014');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', frequency: 'ONCE_PER_TURN', event: 'DECK_MILLED' },
-          effects: [{ kind: 'draw_self', count: 1 }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const vulture = makeInstance(card, 'p1-vulture', 'p1');
       const state = makeState({ avatarZone: [vulture] });
@@ -361,16 +320,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[ODY1-030] นายนิรยบาล "เต๋า" (ODY1 reprint) — DECK_MILLED trigger mills both players 2', () => {
       const id = trackCertified('ODY1-030');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', eventSubject: 'SOURCE' },
-          effects: [
-            { kind: 'mill_cards', player: 'self', count: 2 },
-            { kind: 'mill_cards', player: 'opponent', count: 2 }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const milled = makeInstance(card, 'p1-ody-tao', 'p1');
       const afterMill = resolveTriggeredEvent(
@@ -387,13 +337,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[ODY1-031] นีโม่ (ODY1 reprint) — DECK_MILLED trigger returns itself to Deck and shuffles', () => {
       const id = trackCertified('ODY1-031');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', eventSubject: 'SOURCE' },
-          effects: [{ kind: 'return_to_deck', target: 'source_card', count: 1, position: 'shuffle' }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const milled = makeInstance(card, 'p1-ody-nemo', 'p1');
       const afterMill = resolveTriggeredEvent(
@@ -415,22 +359,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
   describe('Group B — Hell Recovery (Hell -> Hand) (6 real cards)', () => {
     it('[BT01-013] พ่อบุญใหญ่ — Last Words recovers {symbol สัตว์} Cost <= 4 from Hell with interactive NEEDS_INPUT selection', () => {
       const id = trackCertified('BT01-013');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' },
-          effects: [
-            {
-              kind: 'recover_from_hell',
-              cardType: 'Avatar',
-              symbol: 'สัตว์',
-              costAtMost: 4,
-              count: 1,
-              destination: 'hand'
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const father = makeInstance(card, 'p1-bt01-013', 'p1');
       const validAnimal1 = makeInstance({ ...realCard('BT01-007'), name: 'สัตว์ Cost 2', symbol: 'สัตว์', cost: 2, mainEffect: '' }, 'p1-animal-1', 'p1');
@@ -470,22 +399,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT06-063] ประตูวัลฮัลลา — Land Magic ONCE_PER_TURN ACTIVATED with genuine Mill Cost (2) recovers Avatar "เทพธิดาแห่งวัลฮัลลา"', async () => {
       const id = trackCertified('BT06-063');
-      const { card, ast } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'ACTIVATED', frequency: 'ONCE_PER_TURN' },
-          cost: { kind: 'mill', count: 2 },
-          effects: [
-            {
-              kind: 'recover_from_hell',
-              cardType: 'Avatar',
-              name: { kind: 'quoted-word', value: 'เทพธิดาแห่งวัลฮัลลา', matching: 'DELIMITED_WORD_SEQUENCE' },
-              count: 1,
-              destination: 'hand'
-            }
-          ]
-        })
-      ]);
+      const { card, ast } = prepareCertifiedCard(id);
 
       const gate = makeInstance(card, 'p1-valhalla-gate', 'p1');
       const valkyrie = makeInstance({ ...realCard('BT01-007'), name: 'บรุนฮิลด์ เทพธิดาแห่งวัลฮัลลา', mainEffect: '' }, 'p1-valkyrie', 'p1');
@@ -524,24 +438,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT07-038] วาฬทมิฬ ก้า — Juti dual condition (Avatar "ตั๊กแตน" + face-up LIFE >= 2) recovers "ตั๊กแตน" from Hell', async () => {
       const id = trackCertified('BT07-038');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          conditions: [
-            { kind: 'avatar_name', controller: 'self', name: { kind: 'quoted-word', value: 'ตั๊กแตน', matching: 'DELIMITED_WORD_SEQUENCE' } },
-            { kind: 'face_up_life', controller: 'self', comparison: 'at_least', value: 2 }
-          ],
-          effects: [
-            {
-              kind: 'recover_from_hell',
-              name: { kind: 'quoted-word', value: 'ตั๊กแตน', matching: 'DELIMITED_WORD_SEQUENCE' },
-              count: 1,
-              destination: 'hand'
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const whale = makeInstance(card, 'p1-whale', 'p1');
       const allyLocust = makeInstance({ ...realCard('BT01-007'), name: 'ตั๊กแตนหยิน', mainEffect: '' }, 'p1-ally-locust', 'p1');
@@ -575,22 +472,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT05-005] เทพารักษ์งมขวาน — ONCE_PER_TURN ACTIVATED recovers Modification Magic "ขวาน" from Hell', async () => {
       const id = trackCertified('BT05-005');
-      const { card, ast } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'ACTIVATED', frequency: 'ONCE_PER_TURN' },
-          effects: [
-            {
-              kind: 'recover_from_hell',
-              cardType: 'Magic',
-              magicSubtype: 'Modification',
-              name: { kind: 'quoted-word', value: 'ขวาน', matching: 'DELIMITED_WORD_SEQUENCE' },
-              count: 1,
-              destination: 'hand'
-            }
-          ]
-        })
-      ]);
+      const { card, ast } = prepareCertifiedCard(id);
 
       const spirit = makeInstance(card, 'p1-axe-spirit', 'p1');
       const normalAxe: Card = { ...realCard('BT01-036'), type: 'Magic', subtype: 'Normal', name: 'ขวาน ปลอม', mainEffect: '' };
@@ -614,20 +496,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT04-026] ลูกเขยบิ๊ก — Juti recovers Magic "แผนการ" from Deck or Hell to Hand', async () => {
       const id = trackCertified('BT04-026');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          effects: [
-            {
-              kind: 'search_deck_or_hell_to_hand',
-              cardType: 'Magic',
-              name: { kind: 'quoted-word', value: 'แผนการ', matching: 'DELIMITED_WORD_SEQUENCE' },
-              count: 1
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const sonInLaw = makeInstance(card, 'p1-big', 'p1');
       const planMagic = makeInstance({ ...realCard('BT01-036'), type: 'Magic', subtype: 'Normal', name: 'แผนการลับ', mainEffect: '' }, 'p1-plan-hell', 'p1');
@@ -658,34 +527,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT11-015] ฮินะ หน่วยรบ XVI — Juti recovers Magic {symbol ทหาร} from Hell + Continuous Aura gives "หน่วยรบ XVI" POWER +1', async () => {
       const id = trackCertified('BT11-015');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'จุติ : นำการ์ด Magic {symbol ทหาร} จากในนรกเรา 1 ใบ กลับขึ้นมือ',
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          effects: [
-            {
-              kind: 'recover_from_hell',
-              cardType: 'Magic',
-              symbol: 'ทหาร',
-              count: 1,
-              destination: 'hand'
-            }
-          ]
-        }),
-        cl({
-          sourceText: 'ต่อเนื่อง Avatar "หน่วยรบ XVI" บน Avatar Zone ฝ่ายเรา POWER+1',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [
-            {
-              layer: 2,
-              powerMod: 1,
-              targetCardType: 'Avatar',
-              targetController: 'SOURCE_CONTROLLER',
-              targetNameIncludes: 'หน่วยรบ XVI'
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const hina = makeInstance(card, 'p1-hina', 'p1');
       const allyUnit = makeInstance({ ...realCard('BT01-007'), name: 'นักรบ หน่วยรบ XVI', power: 4, mainEffect: '' }, 'p1-unit16', 'p1');
@@ -713,21 +555,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
   describe('Group C — Hell Summon (Hell -> Avatar Zone) (5 real cards)', () => {
     it('[SD03-001] พญายม — Juti summons Avatar "นายนิรยบาล" from Hell, enforces board-full All-or-Nothing, and supports interactive selection', async () => {
       const id = trackCertified('SD03-001');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          effects: [
-            {
-              kind: 'summon_from_hell',
-              cardType: 'Avatar',
-              name: { kind: 'quoted-word', value: 'นายนิรยบาล', matching: 'DELIMITED_WORD_SEQUENCE' },
-              count: 1,
-              rested: false
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const yama = makeInstance(card, 'p1-yama', 'p1');
       const guard1 = makeInstance({ ...realCard('BT01-015'), name: 'นายนิรยบาล 1', mainEffect: '' }, 'p1-guard-1', 'p1');
@@ -787,24 +615,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT04-024] นายนิรยบาล หมอ — Juti discards 1 from hand as Cost, mills 3, then summons {Symbol นรก} Cost <= 4 from Hell', async () => {
       const id = trackCertified('BT04-024');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' },
-          cost: { kind: 'discard_from_hand', count: 1 },
-          effects: [
-            { kind: 'mill_self', count: 3 },
-            {
-              kind: 'summon_from_hell',
-              cardType: 'Avatar',
-              symbol: 'นรก',
-              costAtMost: 4,
-              count: 1,
-              rested: false
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const doctor = makeInstance(card, 'p1-doctor', 'p1');
       const handCost = makeFillerCards(1, 'p1-hand', 'p1')[0];
@@ -843,24 +654,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT04-034] อนงค์ พนักงานอาบน้ำสัตว์ — Last Words summons "หมา" or "แมว" {Symbol สัตว์} Cost <= 3 from Hell', () => {
       const id = trackCertified('BT04-034');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'AUTOMATIC', event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' },
-          effects: [
-            {
-              kind: 'summon_from_hell',
-              cardType: 'Avatar',
-              name: { kind: 'quoted-word', value: 'หมา', matching: 'DELIMITED_WORD_SEQUENCE' },
-              alternateNames: [{ kind: 'quoted-word', value: 'แมว', matching: 'DELIMITED_WORD_SEQUENCE' }],
-              symbol: 'สัตว์',
-              costAtMost: 3,
-              count: 1,
-              rested: false
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const groomer = makeInstance(card, 'p1-anong', 'p1');
       const cat = makeInstance({ ...realCard('BT01-007'), name: 'แมว ส้ม', symbol: 'สัตว์', cost: 2, mainEffect: '' }, 'p1-cat', 'p1');
@@ -880,22 +674,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT07-053] ชะตาไม่มีวันจบลง — Normal Magic requires Critical (สาหัส) and summons "ตั๊กแตนหยิน" or "ตั๊กแตนหยาง" from Hell', async () => {
       const id = trackCertified('BT07-053');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          conditions: [{ kind: 'critical', controller: 'self' }],
-          effects: [
-            {
-              kind: 'summon_from_hell',
-              cardType: 'Avatar',
-              name: { kind: 'quoted-word', value: 'ตั๊กแตนหยิน', matching: 'DELIMITED_WORD_SEQUENCE' },
-              alternateNames: [{ kind: 'quoted-word', value: 'ตั๊กแตนหยาง', matching: 'DELIMITED_WORD_SEQUENCE' }],
-              count: 1,
-              rested: false
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const magic = makeInstance(card, 'p1-fate-magic', 'p1');
       const yangLocust = makeInstance({ ...realCard('BT01-007'), name: 'ตั๊กแตนหยาง', mainEffect: '' }, 'p1-yang', 'p1');
@@ -924,26 +703,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[SD09-009] ดารา นางชั่ว — ONCE_PER_TURN ACTIVATED sacrifices 2 {Symbol สัตว์} Avatars to summon "พาลี" from Hell (even from full board)', async () => {
       const id = trackCertified('SD09-009');
-      const { card, ast } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'ACTIVATED', frequency: 'ONCE_PER_TURN' },
-          cost: {
-            kind: 'sacrifice_avatar',
-            count: 2,
-            selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['Avatar Zone'], symbol: 'สัตว์' }
-          },
-          effects: [
-            {
-              kind: 'summon_from_hell',
-              cardType: 'Avatar',
-              name: { kind: 'quoted-word', value: 'พาลี', matching: 'DELIMITED_WORD_SEQUENCE' },
-              count: 1,
-              rested: false
-            }
-          ]
-        })
-      ]);
+      const { card, ast } = prepareCertifiedCard(id);
 
       const dara = makeInstance(card, 'p1-dara', 'p1');
       const pet1 = makeInstance({ ...realCard('BT01-007'), name: 'สัตว์ 1', symbol: 'สัตว์', mainEffect: '' }, 'p1-pet-1', 'p1');
@@ -982,15 +742,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
   describe('Group D — Hell Banish / Exile (3 real cards + banish_from_hell / opponent Hell deck_shuffle)', () => {
     it('[BT09-003] นางฟ้าลูกซอง — ACTIVATED from Hell banishes itself to Dark Dimension as Cost and buffs own Avatar POWER +2 EOT', async () => {
       const id = trackCertified('BT09-003');
-      const { card, ast } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'ACTIVATED' },
-          cost: { kind: 'banish', count: 1 },
-          selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['Avatar Zone'] },
-          effects: [{ kind: 'modify_power', amount: 2, target: 'selected_avatar', duration: 'END_OF_TURN' }]
-        })
-      ]);
+      const { card, ast } = prepareCertifiedCard(id);
 
       const shotgunAngel = makeInstance(card, 'p1-angel', 'p1');
       const ally = makeInstance({ ...realCard('BT01-007'), power: 4, mainEffect: '' }, 'p1-ally', 'p1');
@@ -1031,15 +783,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[BT12-021] รัททาทุยต่างโลก — ACTIVATED from Hell banishes itself to Dark Dimension and buffs own {Symbol รัททาทุย} Avatar POWER +1 EOT', async () => {
       const id = trackCertified('BT12-021');
-      const { card, ast } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'ACTIVATED' },
-          cost: { kind: 'banish', count: 1 },
-          selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['Avatar Zone'], symbol: 'รัททาทุย' },
-          effects: [{ kind: 'modify_power', amount: 1, target: 'selected_avatar', duration: 'END_OF_TURN' }]
-        })
-      ]);
+      const { card, ast } = prepareCertifiedCard(id);
 
       const isekaiRat = makeInstance(card, 'p1-rat-hell', 'p1');
       const ratAlly = makeInstance({ ...realCard('BT01-007'), symbol: 'รัททาทุย', power: 3, mainEffect: '' }, 'p1-rat-ally', 'p1');
@@ -1072,15 +816,7 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
 
     it('[PRMO-122] นางฟ้าลูกซอง (Promo) — ACTIVATED from Hell banishes itself to Dark Dimension and buffs own Avatar POWER +2 EOT', async () => {
       const id = trackCertified('PRMO-122');
-      const { card, ast } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'ACTIVATED' },
-          cost: { kind: 'banish', count: 1 },
-          selector: { controller: 'self', cardTypes: ['Avatar'], zones: ['Avatar Zone'] },
-          effects: [{ kind: 'modify_power', amount: 2, target: 'selected_avatar', duration: 'END_OF_TURN' }]
-        })
-      ]);
+      const { card, ast } = prepareCertifiedCard(id);
 
       const promoAngel = makeInstance(card, 'p1-promo-angel', 'p1');
       const ally = makeInstance({ ...realCard('BT01-007'), power: 5, mainEffect: '' }, 'p1-ally-promo', 'p1');

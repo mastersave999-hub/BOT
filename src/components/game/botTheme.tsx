@@ -3,25 +3,43 @@
 import React from 'react';
 import type { Card, CardInstance } from '../../engine/types';
 import { classifyCard, type CardClassification } from '../../engine/hybridMode';
+import {
+  resolveCardUiExecutionStatus,
+  type CardUiExecutionStatus
+} from '../../engine/ai/verifiedStaticAsts';
+
+export type { CardUiExecutionStatus };
 
 /**
  * Shared Battle of Talingchan tabletop theme primitives.
  *
- * Visual identity rules (Phase 6):
+ * Visual identity rules (Phase 6 + Phase 13.1):
  * - Flat 2D tabletop with restrained depth; gold (amber) trim and crimson accents only.
- * - The AUTO/MANUAL badge is driven exclusively by classifyCard() from hybridMode.ts.
+ * - Badges reflect Tier 1 `classifyCard()` AND Tier 2 `AUTO_VERIFIED` static AST certification.
  * - Badges stay compact so original card artwork and Thai text are never obscured.
  */
 
 const classificationCache = new Map<string, CardClassification>();
+const executionStatusCache = new Map<string, CardUiExecutionStatus>();
 
-/** Memoized classifyCard(): the parser is pure per card, so cache by print id. */
+/** Memoized classifyCard(): keyed by printId and effect text to never serve stale status. */
 export function getCardClassification(card: Card): CardClassification {
-  const cached = classificationCache.get(card.printId);
+  const key = `${card.printId}::${card.mainEffect ?? ''}`;
+  const cached = classificationCache.get(key);
   if (cached) return cached;
   const classification = classifyCard(card);
-  classificationCache.set(card.printId, classification);
+  classificationCache.set(key, classification);
   return classification;
+}
+
+/** Unified UI execution status across Tier 1 Engine and Tier 2 Static AUTO_VERIFIED ASTs. */
+export function getCardExecutionStatus(card: Card): CardUiExecutionStatus {
+  const key = `${card.printId}::${card.mainEffect ?? ''}`;
+  const cached = executionStatusCache.get(key);
+  if (cached) return cached;
+  const status = resolveCardUiExecutionStatus(card);
+  executionStatusCache.set(key, status);
+  return status;
 }
 
 export function instanceClassification(instance: CardInstance): CardClassification {
@@ -37,25 +55,27 @@ interface ClassificationBadgeProps {
 
 /**
  * Compact AUTO / MANUAL resolution badge.
- * AUTO  = VERIFIED_WORKING  (resolves 100% automatically)
+ * AUTO  = VERIFIED_WORKING (Tier 1) or AUTO_VERIFIED (Tier 2 Static AST 0ms)
  * MANUAL = UNSUPPORTED / AMBIGUOUS (opens the Anti-Cheat Manual Fallback when played)
  */
 export const ClassificationBadge: React.FC<ClassificationBadgeProps> = ({ card, size = 'sm', className = '' }) => {
-  const { status, reason } = getCardClassification(card);
-  const isAuto = status === 'VERIFIED_WORKING';
-  const label = isAuto ? 'AUTO' : 'MANUAL';
-  const title = isAuto
+  const { tier, label, reason } = getCardExecutionStatus(card);
+  const title = tier === 'ENGINE_VERIFIED'
     ? 'AUTO — เอนจินแก้ผลการ์ดนี้ได้ครบถ้วนโดยอัตโนมัติ'
-    : `MANUAL — ${reason ?? 'ต้องใช้ช่องทางจัดการด้วยมือ (Manual Fallback)'}`;
+    : tier === 'AUTO_VERIFIED'
+      ? 'AUTO (Verified) — ผ่านการรับรอง Static AST 0ms แก้ผลอัตโนมัติครบถ้วนตาม Rule Book 3.2'
+      : `MANUAL — ${reason ?? 'ต้องใช้ช่องทางจัดการด้วยมือ (Manual Fallback)'}`;
   return (
     <span
       title={title}
       className={`inline-flex shrink-0 items-center justify-center rounded-sm border font-black tracking-widest ${
         size === 'sm' ? 'px-1 py-px text-[7px] leading-none' : 'px-1.5 py-0.5 text-[9px] leading-none'
       } ${
-        isAuto
+        tier === 'ENGINE_VERIFIED'
           ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-300 shadow-[0_0_0_1px_rgba(251,191,36,0.25)]'
-          : 'border-amber-400/80 bg-red-950/90 text-amber-300'
+          : tier === 'AUTO_VERIFIED'
+            ? 'border-emerald-400/75 bg-emerald-950/90 text-emerald-200 shadow-[0_0_0_1px_rgba(56,189,248,0.28)]'
+            : 'border-amber-400/80 bg-red-950/90 text-amber-300'
       } ${className}`}
     >
       {label}
@@ -69,22 +89,23 @@ export const ClassificationBadge: React.FC<ClassificationBadgeProps> = ({ card, 
  * unobstructed; the full AUTO/MANUAL explanation lives in the Card Inspector.
  */
 export const ClassificationDot: React.FC<{ card: Card; className?: string }> = ({ card, className = '' }) => {
-  const { status, reason } = getCardClassification(card);
-  const isAuto = status === 'VERIFIED_WORKING';
-  const title = isAuto
+  const { tier, isAuto, label, shortLabel, reason } = getCardExecutionStatus(card);
+  const title = tier === 'ENGINE_VERIFIED'
     ? 'AUTO — เอนจินแก้ผลการ์ดนี้ได้ครบถ้วนโดยอัตโนมัติ'
-    : `MANUAL — ${reason ?? 'ต้องใช้ช่องทางจัดการด้วยมือ (Manual Fallback)'}`;
+    : tier === 'AUTO_VERIFIED'
+      ? 'AUTO (Verified) — ผ่านการรับรอง Static AST 0ms แก้ผลอัตโนมัติครบถ้วนตาม Rule Book 3.2'
+      : `MANUAL — ${reason ?? 'ต้องใช้ช่องทางจัดการด้วยมือ (Manual Fallback)'}`;
   return (
     <span
       title={title}
-      aria-label={isAuto ? 'AUTO' : 'MANUAL'}
+      aria-label={label}
       className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border text-[8px] font-black leading-none ${
         isAuto
           ? 'border-emerald-400/80 bg-emerald-950/90 text-emerald-300'
           : 'border-amber-400/90 bg-red-950/90 text-amber-300'
       } ${className}`}
     >
-      {isAuto ? 'A' : 'M'}
+      {shortLabel}
     </span>
   );
 };

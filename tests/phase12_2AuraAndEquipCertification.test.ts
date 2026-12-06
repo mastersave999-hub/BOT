@@ -20,11 +20,9 @@ import {
 } from '../src/engine/ai/effectAst';
 import {
   EffectCache,
-  InMemoryLruEffectCacheStore,
-  currentCacheVersionContext
+  InMemoryLruEffectCacheStore
 } from '../src/engine/ai/effectCache';
 import {
-  RUNTIME_CACHE_MODEL_ID,
   attemptInteractivePlacementResolution,
   resetRuntimeFallbackForTests
 } from '../src/engine/ai/runtimeFallback';
@@ -34,6 +32,7 @@ import {
   listAutoVerifiedPrintIds,
   resolveCertifiedExecutionMode
 } from '../src/engine/ai/executionMode';
+import { getVerifiedStaticAst, toRawAiEffectAst } from '../src/engine/ai/verifiedStaticAsts';
 
 const REAL_CARD_DB = JSON.parse(
   readFileSync(new URL('../cards_clean.json', import.meta.url), 'utf8')
@@ -151,48 +150,28 @@ function makeState(
   };
 }
 
-function cl(
-  partial: Partial<AiEffectClause> & Pick<AiEffectClause, 'sourceText'>
-): AiEffectClause {
-  return {
-    conditions: [],
-    effects: [],
-    continuousEffects: [],
-    unresolved: [],
-    ...partial
-  };
-}
-
 function prepareCertifiedCard(
-  printId: string,
-  buildClauses: (normalizedText: string) => AiEffectClause[]
+  printId: string
 ): { card: Card; ast: AiEffectAst; cache: EffectCache } {
   const card = realCard(printId);
   expect(classifyCard(card).status).toBe('UNSUPPORTED');
+
+  const compiled = getVerifiedStaticAst(card);
+  expect(compiled, `Expected verified static AST for ${printId}`).not.toBeNull();
+  const staticAst = compiled!;
+
   const normalized = normalizeCardText(card.mainEffect ?? '');
-  const candidate: AiEffectAst = {
-    status: 'COMPILE_CANDIDATE',
-    printId,
-    clauses: buildClauses(normalized),
-    unsupportedReasons: []
-  };
-  const validation = validateCompiledAst(candidate, normalized, printId);
+  const rawAst = toRawAiEffectAst(staticAst);
+  const validation = validateCompiledAst(rawAst, normalized, printId);
   expect(validation.ok, `Phase 11.1 rejected ${printId}: ${validation.reason ?? ''}`).toBe(true);
   expect(validation.ast?.fullySupported).toBe(true);
 
-  const cache = new EffectCache(new InMemoryLruEffectCacheStore(32));
-  cache.putCompile({
-    printId,
-    mainEffect: card.mainEffect ?? '',
-    context: currentCacheVersionContext(RUNTIME_CACHE_MODEL_ID),
-    ast: candidate,
-    fullySupported: true
-  });
-
-  const cert = resolveCertifiedExecutionMode(card, candidate);
+  const cert = resolveCertifiedExecutionMode(card, staticAst);
   expect(cert.mode, `Expected ${printId} to resolve as AUTO_VERIFIED`).toBe('AUTO_VERIFIED');
-  expect(isCardAutoVerified(card, candidate)).toBe(true);
-  return { card, ast: candidate, cache };
+  expect(isCardAutoVerified(card, staticAst)).toBe(true);
+
+  const cache = new EffectCache(new InMemoryLruEffectCacheStore(32));
+  return { card, ast: rawAst, cache };
 }
 
 const CERTIFIED_IN_PHASE_12_2 = new Set<string>();
@@ -212,18 +191,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
   describe('Group A: Conditional Avatar Continuous Auras (6 real cards)', () => {
     it('[BT05-015] กาเวน อัศวินโต๊ะกลมแห่งแสงอาทิตย์ — POWER +2 ONLY during opponent turn + printed โล่มนุษย์', async () => {
       const id = trackCertified('BT05-015');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 2,
-            targetSelf: true,
-            onlyDuringTurn: 'opponent'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const gawain = makeInstance(card, 'p1-gawain', 'p1');
       const ownTurnState = makeState({ avatarZone: [gawain] }, {}, { currentTurnPlayerIndex: 0 });
@@ -257,18 +225,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[RM01-014] กาเวน อัศวินโต๊ะกลมแห่งแสงอาทิตย์ (reprint) — turn-conditional POWER +2 on opponent turn', async () => {
       const id = trackCertified('RM01-014');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 2,
-            targetSelf: true,
-            onlyDuringTurn: 'opponent'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const gawain = makeInstance(card, 'p1-rm-gawain', 'p1');
       const placed = await attemptInteractivePlacementResolution(
@@ -286,23 +243,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[SD03-005] สุวาน — POWER +1 per UNIQUE-named Avatar "นายนิรยบาล" in own Hell (deduplicates copies)', async () => {
       const id = trackCertified('SD03-005');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 0,
-            targetSelf: true,
-            perHellNamedUniquePower: {
-              nameIncludes: 'นายนิรยบาล',
-              cardType: 'Avatar',
-              amount: 1,
-              uniqueNames: true
-            }
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const suwan = makeInstance(card, 'p1-suwan', 'p1');
       const hell1a = makeFillerAvatar('h-1a', 'p1', { name: 'นายนิรยบาล สุนัขแดง' });
@@ -338,19 +279,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[BT09-036] ภูติผลไม้ มะม่วง — grants โล่มนุษย์ ONLY while Land "ป่าพงไพร เผ่าพงศ์พันธุ์" is on Land Magic Zone', async () => {
       const id = trackCertified('BT09-036');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 0,
-            targetSelf: true,
-            grantKeyword: 'โล่มนุษย์',
-            requiresLandNamed: 'ป่าพงไพร เผ่าพงศ์พันธุ์'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const mango = makeInstance(card, 'p1-mango', 'p1');
       const forestLand = makeInstance(
@@ -382,20 +311,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[BT09-038] ภูติผลไม้ มะเฟือง — grants เตะไข่ ONLY when Land "ป่าพงไพร เผ่าพงศ์พันธุ์" AND opponent has face-down Life', async () => {
       const id = trackCertified('BT09-038');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 0,
-            targetSelf: true,
-            grantKeyword: 'เตะไข่',
-            requiresLandNamed: 'ป่าพงไพร เผ่าพงศ์พันธุ์',
-            requiresOpponentFaceDownLife: true
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const starfruit = makeInstance(card, 'p1-starfruit', 'p1');
       const forestLand = makeInstance(
@@ -431,27 +347,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[BT12-038] กุ่ย พาลาดิน — dual partner-presence auras ("ฮอล" -> โล่มนุษย์, "นาย" -> POWER +2)', async () => {
       const id = trackCertified('BT12-038');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [
-            {
-              layer: 1,
-              powerMod: 0,
-              targetSelf: true,
-              grantKeyword: 'โล่มนุษย์',
-              requiresAllyNamed: 'ฮอล'
-            },
-            {
-              layer: 1,
-              powerMod: 2,
-              targetSelf: true,
-              requiresAllyNamed: 'นาย'
-            }
-          ]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const kui = makeInstance(card, 'p1-kui', 'p1');
       const hall = makeFillerAvatar('p1-hall', 'p1', { name: 'ฮอล' });
@@ -489,18 +385,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
   describe('Group B: Construct & Land Magic Continuous Auras (5 real cards)', () => {
     it('[BT09-075] ห้างโรงเกลือ — Construct Layer 2 continuous Cost -1 to all opponent Avatars (revoked when Construct leaves)', async () => {
       const id = trackCertified('BT09-075');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 2,
-            powerMod: 0,
-            costMod: -1,
-            targetController: 'OPPONENT'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const mall = makeInstance(card, 'p1-mall', 'p1');
       const ownAv = makeFillerAvatar('p1-av', 'p1', { cost: 3 });
@@ -529,18 +414,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[SD03-019] สิมพลีนรก — Land Magic Layer 2 POWER +1 for ALL {symbol นรก} Avatars on field (both sides)', async () => {
       const id = trackCertified('SD03-019');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 2,
-            powerMod: 1,
-            targetSymbol: 'นรก',
-            targetController: 'ANY'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const land = makeInstance(card, 'p1-simpli', 'p1');
       const p1Hell = makeFillerAvatar('p1-hell-av', 'p1', { symbol: 'นรก', power: 2 });
@@ -559,18 +433,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[KD01-019] เขาไกรลาส — Land Magic Layer 2 POWER +1 for ALL {symbol เทพ} Avatars on field (both sides)', async () => {
       const id = trackCertified('KD01-019');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 2,
-            powerMod: 1,
-            targetSymbol: 'เทพ',
-            targetController: 'ANY'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const land = makeInstance(card, 'p1-kailas', 'p1');
       const p1God = makeFillerAvatar('p1-god', 'p1', { symbol: 'เทพ', power: 3 });
@@ -589,18 +452,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[SD07-019] เมืองลกเอี๋ยง — Land Magic Layer 2 POWER +2 to own Avatars ONLY when >= 4 distinct colors on own Avatar Zone', async () => {
       const id = trackCertified('SD07-019');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 2,
-            powerMod: 2,
-            targetController: 'SOURCE_CONTROLLER',
-            requiresDistinctColorsOnField: 4
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const land = makeInstance(card, 'p1-luoyang', 'p1');
       const red = makeFillerAvatar('p1-red', 'p1', { color: 'แดง', power: 2 });
@@ -630,18 +482,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[CC02-049] ดินแดนแห่งความหลากหลาย — Land Magic Layer 2 POWER +1 to all field Avatars ONLY when >= 2 own Avatars with NO duplicate Symbols', async () => {
       const id = trackCertified('CC02-049');
-      const { card, cache } = prepareCertifiedCard(id, text => [
-        cl({
-          sourceText: text,
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 2,
-            powerMod: 1,
-            targetController: 'ANY',
-            requiresUniqueSymbolsMinAvatars: 2
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const land = makeInstance(card, 'p1-diversity', 'p1');
       const god = makeFillerAvatar('p1-god', 'p1', { symbol: 'เทพ', power: 2 });
@@ -677,24 +518,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
   describe('Group C: Modification Magic Equip Restrictions & Layer 1 Buffs (4 real cards)', () => {
     it('[SD09-019] ดาบพระขรรค์ — equips ONLY Avatar "วานร", grants Layer 1 POWER +2, detaches cleanly to Hell when host leaves', async () => {
       const id = trackCertified('SD09-019');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'สวมใส่ได้เฉพาะ Avatar "วานร"',
-          effects: [{
-            kind: 'equip_modification',
-            name: { kind: 'quoted-word', value: 'วานร', matching: 'DELIMITED_WORD_SEQUENCE' }
-          }]
-        }),
-        cl({
-          sourceText: 'Avatar ที่สวมใส่การ์ดใบนี้ POWER +2',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 2,
-            onlyAttachedHost: true
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const sword = makeInstance(card, 'p1-sword', 'p1');
       const nonMonkey = makeFillerAvatar('p1-human', 'p1', { name: 'ทหารธรรมดา', power: 2 });
@@ -738,25 +562,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[SD06-016] ยันต์ผ้าประเจียด — equips ONLY Avatar with "ค่ายบางระจัน" in Text Box and grants keyword ลูกฮึด', async () => {
       const id = trackCertified('SD06-016');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'สวมใส่ได้เฉพาะ Avatar ที่มี "ค่ายบางระจัน" อยู่ใน Text Box เท่านั้น',
-          effects: [{
-            kind: 'equip_modification',
-            textBoxIncludes: 'ค่ายบางระจัน'
-          }]
-        }),
-        cl({
-          sourceText: 'Avatar ที่สวมใส่การ์ดใบนี้ได้รับความสามารถ ลูกฮึด',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 0,
-            onlyAttachedHost: true,
-            grantKeyword: 'ลูกฮึด'
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const talisman = makeInstance(card, 'p1-talisman', 'p1');
       const regularAv = makeFillerAvatar('p1-reg', 'p1', { mainEffect: 'จั่วการ์ด 1 ใบ' });
@@ -782,25 +588,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[BT03-051] อาวุธหุ่นนักรบผู้กล้า "อีโบล่า ซอร์ด" — {Symbol หุ่นยนต์} restriction + POWER +1 (or +3 if host named หุ่นนักรบผู้กล้า)', async () => {
       const id = trackCertified('BT03-051');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'สวมใส่ได้เฉพาะ Avatar {Symbol หุ่นยนต์} เท่านั้น',
-          effects: [{
-            kind: 'equip_modification',
-            symbol: 'หุ่นยนต์'
-          }]
-        }),
-        cl({
-          sourceText: 'Avatar ที่สวมใส่การ์ดใบนี้ POWER + 1 แต่ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อ "หุ่นนักรบผู้กล้า" POWER + 3 แทน',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 1,
-            onlyAttachedHost: true,
-            overridePowerIfHostNamed: { name: 'หุ่นนักรบผู้กล้า', powerMod: 3 }
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const ebolaSword = makeInstance(card, 'p1-ebola', 'p1');
       const genericBot = makeFillerAvatar('p1-bot-1', 'p1', { name: 'หุ่นยนต์ลาดตระเวน', symbol: 'หุ่นยนต์', power: 2 });
@@ -839,25 +627,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[SD08-016] นวมรัททาทุย — {symbol รัททาทุย} restriction + Layer 1 dynamic POWER +1 per own {symbol รัททาทุย} Avatar', async () => {
       const id = trackCertified('SD08-016');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'สวมใส่ได้แค่ Avatar {symbol รัททาทุย}',
-          effects: [{
-            kind: 'equip_modification',
-            symbol: 'รัททาทุย'
-          }]
-        }),
-        cl({
-          sourceText: 'Avatar ที่สวมใส่ POWER+1 ตาม Avatar {symbol รัททาทุย} บนสนามฝ่ายเรา',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 0,
-            onlyAttachedHost: true,
-            perSymbolCountPower: { symbol: 'รัททาทุย', amount: 1, controller: 'self' }
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const glove = makeInstance(card, 'p1-glove', 'p1');
       const rat1 = makeFillerAvatar('p1-rat-1', 'p1', { name: 'รัททาทุย นักชก', symbol: 'รัททาทุย', power: 2 });
@@ -885,34 +655,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
   describe('Group D: Hell-Equip / Triggered Equip Modification Magic (3 real cards)', () => {
     it('[BT09-066] หอกศักดิ์สิทธิ์ เอ็ดดา — DECK_MILLED Hell-equip to "เทพธิดาแห่งวัลฮัลลา" via triggerEngine + immediate Layer 1 POWER +1', () => {
       const id = trackCertified('BT09-066');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'สวมใส่ได้เฉพาะ "เทพธิดาแห่งวัลฮัลลา " เท่านั้น',
-          effects: [{
-            kind: 'equip_modification',
-            name: { kind: 'quoted-word', value: 'เทพธิดาแห่งวัลฮัลลา', matching: 'DELIMITED_WORD_SEQUENCE' }
-          }]
-        }),
-        cl({
-          sourceText: 'Avatar ที่สวมใส่การ์ดใบนี้ POWER+1',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 1,
-            onlyAttachedHost: true
-          }]
-        }),
-        cl({
-          sourceText: 'ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ ธรณีสูบ : สามารถนำการ์ดใบนี้ไปสวมใส่ให้ "เทพธิดาแห่งวัลฮัลลา" บน Avatar Zone ฝ่ายเราได้',
-          timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', subject: 'SOURCE' },
-          effects: [{
-            kind: 'equip_modification',
-            controller: 'self',
-            name: { kind: 'quoted-word', value: 'เทพธิดาแห่งวัลฮัลลา', matching: 'DELIMITED_WORD_SEQUENCE' },
-            fromZones: ['hell']
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const edda = makeInstance(card, 'p1-edda', 'p1');
       const valkyrie1 = makeFillerAvatar('p1-valk-1', 'p1', { name: 'เทพธิดาแห่งวัลฮัลลา บรุนฮิลด์', power: 3 });
@@ -957,29 +700,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[SD03-018] หอกแหลมแทงทุกวัน — DECK_MILLED Hell-equip gated by usedMagicTypesThisTurn Modification budget + Layer 1 {symbol นรก} POWER +1', () => {
       const id = trackCertified('SD03-018');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'POWER +1 ให้ Avatar {symbol นรก} ที่สวมใส่',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 1,
-            onlyAttachedHost: true,
-            targetSymbol: 'นรก'
-          }]
-        }),
-        cl({
-          sourceText: 'ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ ธรณีสูบ (ส่งการ์ดใบบนสุดจาก Deck ตกนรก) และในเทิร์นนี้ยังไม่ได้ใช้ Modification Magic : สามารถใช้งานการ์ดใบนี้จากนรกได้',
-          timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', subject: 'SOURCE' },
-          effects: [{
-            kind: 'equip_modification',
-            controller: 'self',
-            symbol: 'นรก',
-            fromZones: ['hell'],
-            countsAsModificationMagic: true
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const spear = makeInstance(card, 'p1-spear', 'p1');
       const hellAv1 = makeFillerAvatar('p1-hell-1', 'p1', { symbol: 'นรก', power: 2 });
@@ -1018,28 +739,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
 
     it('[ODY1-077] หอกแหลมแทงทุกวัน ทุกวัน (reprint) — DECK_MILLED Hell-equip to {symbol นรก} Avatar + immediate Layer 1 POWER +1', () => {
       const id = trackCertified('ODY1-077');
-      const { card, cache } = prepareCertifiedCard(id, () => [
-        cl({
-          sourceText: 'POWER +1 ให้ Avatar {symbol นรก} ที่สวมใส่',
-          timing: { mode: 'CONTINUOUS' },
-          continuousEffects: [{
-            layer: 1,
-            powerMod: 1,
-            onlyAttachedHost: true,
-            targetSymbol: 'นรก'
-          }]
-        }),
-        cl({
-          sourceText: 'ถ้าการ์ดใบนี้ถูกส่งลงนรกด้วยผลของ ธรณีสูบ : สามารถใช้งานการ์ดใบนี้จากนรกได้',
-          timing: { mode: 'AUTOMATIC', event: 'DECK_MILLED', subject: 'SOURCE' },
-          effects: [{
-            kind: 'equip_modification',
-            controller: 'self',
-            symbol: 'นรก',
-            fromZones: ['hell']
-          }]
-        })
-      ]);
+      const { card, cache } = prepareCertifiedCard(id);
 
       const spear = makeInstance(card, 'p1-ody-spear', 'p1');
       const hellAv1 = makeFillerAvatar('p1-hell-ody-1', 'p1', { symbol: 'นรก', power: 1 });
