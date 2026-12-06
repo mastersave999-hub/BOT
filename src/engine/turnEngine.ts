@@ -1,9 +1,11 @@
-import { GameState, PlayerState, CardInstance, MagicSubtype } from './types';
+import { GameState, PlayerState, CardInstance, MagicSubtype, PendingInteractiveTrigger } from './types';
 import { executeCardAbility, expireModifiersAt, clearEndOfTurnModifiers } from './abilityEngine';
 import { changeAvatarControl, moveCardBetweenZones } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { appendGameEvents } from './gameEvents';
 import { recomputeContinuousEffects } from './continuousEffects';
+import { getVerifiedStaticAst } from './ai/verifiedStaticAsts';
+import { analyzeAstClauseRequirements, executeAstClause } from './ai/astEngineAdapter';
 
 export function isFirstPlayerFirstTurn(state: GameState, playerId: string): boolean {
   return state.turnNumber === 1 && state.playerOrder[0] === playerId && state.playerOrder[state.currentTurnPlayerIndex] === playerId;
@@ -212,14 +214,71 @@ export function executeDrawPhase(inputState: GameState): GameState {
     for (const lifeCardId of player.pendingLifeEffects ?? []) {
       const lifeCard = nextState.players[currentTurnPlayerId]?.lifeDeck.find(card => card.instanceId === lifeCardId);
       if (!lifeCard?.isFaceUp) continue;
+      const beforeState = nextState;
       const result = executeCardAbility(nextState, currentTurnPlayerId, lifeCard, 'LIFE_FLIP');
-      nextState = result.state;
-      if (result.logs.length > 0) nextState = {
-        ...nextState,
-        eventLog: [...nextState.eventLog, ...result.logs.map(description => ({
-          timestamp: Date.now(), type: 'LIFE_FLIP', description, actorId: currentTurnPlayerId
-        }))]
-      };
+      const staticAst = getVerifiedStaticAst(lifeCard.card);
+      if (result.state !== beforeState || (!staticAst && result.logs.length > 0)) {
+        nextState = result.state;
+        if (result.logs.length > 0) nextState = {
+          ...nextState,
+          eventLog: [...nextState.eventLog, ...result.logs.map(description => ({
+            timestamp: Date.now(), type: 'LIFE_FLIP', description, actorId: currentTurnPlayerId
+          }))]
+        };
+        continue;
+      }
+
+      if (!staticAst) continue;
+      for (let clauseIndex = 0; clauseIndex < staticAst.clauses.length; clauseIndex++) {
+        const clause = staticAst.clauses[clauseIndex];
+        if (!clause || clause.effects.length === 0) continue;
+        const adapterCtx = {
+          actorId: currentTurnPlayerId,
+          sourceInstanceId: lifeCard.instanceId,
+          sourceCardType: 'Life' as const
+        };
+        const req = analyzeAstClauseRequirements(nextState, staticAst, clauseIndex, adapterCtx);
+        if (req.status === 'READY') {
+          const astRes = executeAstClause(nextState, staticAst, clauseIndex, adapterCtx);
+          if (astRes.ok) {
+            nextState = astRes.state;
+            const logs = astRes.logs.length > 0 ? astRes.logs : [`${lifeCard.card.name}: ผลของการ์ดทำงานแล้ว`];
+            nextState = {
+              ...nextState,
+              eventLog: [...nextState.eventLog, ...logs.map(description => ({
+                timestamp: Date.now(), type: 'LIFE_FLIP', description, actorId: currentTurnPlayerId
+              }))]
+            };
+          }
+        } else if (req.status === 'NEEDS_INPUT') {
+          const triggerId = `${inputState.id}:life-flip:${inputState.turnNumber}:${currentTurnPlayerId}:${lifeCard.instanceId}:clause${clauseIndex}`;
+          const existing = nextState.pendingInteractiveTriggers ?? [];
+          if (!existing.some(item => item.id === triggerId)) {
+            const pendingTrigger: PendingInteractiveTrigger = {
+              id: triggerId,
+              eventId: `${inputState.id}:life-flip:${inputState.turnNumber}:${currentTurnPlayerId}:${lifeCard.instanceId}`,
+              sourceInstanceId: lifeCard.instanceId,
+              card: lifeCard.card,
+              controllerId: currentTurnPlayerId,
+              eventType: 'PHASE_STARTED',
+              clauseIndex,
+              ast: staticAst,
+              promptKind: req.modalPrompt ? 'MODAL' : req.dicePrompt ? 'DICE' : req.costPrompt ? 'COST' : 'TARGET',
+              turnNumber: inputState.turnNumber
+            };
+            nextState = {
+              ...nextState,
+              pendingInteractiveTriggers: [...existing, pendingTrigger],
+              eventLog: [...nextState.eventLog, {
+                timestamp: Date.now(),
+                type: 'LIFE_FLIP',
+                description: `${lifeCard.card.name}: รอผู้เล่นเลือกเป้าหมายความสามารถ LIFE Card`,
+                actorId: currentTurnPlayerId
+              }]
+            };
+          }
+        }
+      }
     }
 
     nextState = appendGameEvents(nextState, [

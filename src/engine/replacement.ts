@@ -75,16 +75,36 @@ export function findDestructionReplacementCandidates(
     }
   }
 
-  // 2. Field Avatar substitutes (e.g. โอตะ for ไอดอล)
+  // 2. Field Avatar substitutes (e.g. โอตะ for ไอดอล, BT05-038 ผู้โดยสาร Super Air for เครื่องบิน Super Air)
   for (const ally of controller.avatarZone) {
     if (ally.instanceId === targetCard.instanceId) continue;
     if (isCardAbilitiesBlanked(ally, state.turnNumber)) continue;
+
+    const aiReplacementTargets = (ally.aiCompiledContinuousEffects ?? [])
+      .map(ce => ce.replaceDestructionForAllyNamed)
+      .filter((name): name is string => Boolean(name && name.trim()));
+    if (aiReplacementTargets.length > 0) {
+      if (aiReplacementTargets.some(name => cardMatchesName(targetCard, name, false))) {
+        candidates.push({
+          substituteInstanceId: ally.instanceId,
+          sourceZone: 'avatarZone',
+          label: `${ally.card.name} (Avatar Zone — ลงนรกแทน)`,
+          action: 'SEND_SUBSTITUTE_TO_HELL'
+        });
+      }
+      continue;
+    }
+
     const text = ally.card.mainEffect ?? '';
-    if (!/(?:ลงนรกแทน|ถูกทำลายแทน|ตายแทน)/.test(text)) continue;
+    if (!/(?:ลงนรกแทน|ถูกทำลายแทน|ตายแทน|ทำลาย(?:การ์ด|Avatar)ใบนี้[^.\n]*แทน)/.test(text)) continue;
 
     // Check if the substitute restricts which Avatar name/symbol it protects
-    const quotedTarget = text.match(/เมื่อ\s+Avatar\s+["“]([^"”]+)["”]\s+(?:ฝ่ายเรา\s+)?(?:จะ)?ถูกทำลาย/u)?.[1];
-    if (quotedTarget && !cardMatchesName(targetCard, quotedTarget, false)) continue;
+    const quotedTarget = text.match(/เมื่อ\s+(?:Avatar\s+)?["“]([^"”]+)["”]\s+(?:ฝ่ายเรา\s+)?(?:จะ)?ถูกทำลาย/u)?.[1];
+    const unquotedTarget = !quotedTarget
+      ? text.match(/เมื่อ\s+(?:Avatar\s+)?([^\n:,"“”]+?)\s+(?:ฝ่ายเรา\s+)?จะถูกทำลาย/u)?.[1]?.trim()
+      : undefined;
+    const requiredTargetName = quotedTarget ?? unquotedTarget;
+    if (requiredTargetName && !cardMatchesName(targetCard, requiredTargetName, false)) continue;
 
     candidates.push({
       substituteInstanceId: ally.instanceId,

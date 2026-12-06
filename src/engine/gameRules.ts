@@ -3,7 +3,7 @@ import { appendGameEvents, type GameEvent } from './gameEvents';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
-import { calculateEffectiveSymbol } from './layers';
+import { calculateEffectiveSymbol, cardMatchesName } from './layers';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { findDestructionReplacementCandidates, findMandatoryDestructionRedirect } from './replacement';
 
@@ -560,7 +560,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -1190,6 +1190,33 @@ export function applySummonCostHooks(
         }
       };
       logs.push(`${bioHeroCard.card.name}: "${summonedAvatar.card.name}" ไม่รับผลความสามารถ Magic Card ของฝ่ายตรงข้ามจนจบเทิร์นถัดไปของฝ่ายตรงข้าม`);
+    }
+  }
+
+  // "นักข่าวสาว เดย์วัน" (BT10-045): เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ Avatar "ตำรวจ" :
+  // สอดแนม Deck ฝ่ายตรงข้าม 1 ใบ และนำกลับไปไว้ที่เดิม
+  for (const paidCard of paidCards) {
+    const scoutMatch = (paidCard.card.mainEffect ?? '').match(
+      /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*"([^"]+)"\s*:\s*สอดแนม\s*Deck\s*ฝ่ายตรงข้าม\s*1\s*ใบ\s*และนำกลับไปไว้ที่เดิม/
+    );
+    const targetName = scoutMatch?.[1]?.trim() ?? (paidCard.card.printId === 'BT10-045' ? 'ตำรวจ' : undefined);
+    if (!targetName || !cardMatchesName(summonedAvatar, targetName, false)) continue;
+    const oppId =
+      nextState.playerOrder.find(id => id !== actorId && !(nextState.eliminatedPlayerIds ?? []).includes(id) && (nextState.players[id]?.deck.length ?? 0) > 0) ??
+      nextState.playerOrder.find(id => id !== actorId && !(nextState.eliminatedPlayerIds ?? []).includes(id));
+    const opp = oppId ? nextState.players[oppId] : undefined;
+    const top = opp?.deck[0];
+    if (opp && top) {
+      nextState = appendGameEvents(nextState, [{
+        type: 'DECK_SCOUTED',
+        deckOwnerId: opp.id,
+        viewerId: actorId,
+        cardInstanceIds: [top.instanceId],
+        eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:dayone-scout:${paidCard.instanceId}:${top.instanceId}`
+      }]);
+      logs.push(`${paidCard.card.name}: สอดแนมใบบนสุดของ Deck ${opp.name} (${top.card.name} — ${top.card.type}) แล้วนำกลับไปไว้ที่เดิม`);
+    } else {
+      logs.push(`${paidCard.card.name}: Deck ฝ่ายตรงข้ามว่าง — ไม่มีการ์ดให้สอดแนม`);
     }
   }
 

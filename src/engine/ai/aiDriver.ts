@@ -12,6 +12,7 @@ import {
 } from '../gameRules';
 import { resolveDestructionReplacement } from '../replacement';
 import {
+  getEffectiveGemValue,
   getGemPaymentCardUnavailableReason,
   validateGemPayment
 } from '../gemPayment';
@@ -157,9 +158,9 @@ export function selectGemPayment(
   const candidates = hand
     .filter(card =>
       card.instanceId !== targetCard.instanceId &&
-      (card.card.gem ?? 0) > 0 &&
+      getEffectiveGemValue(card, targetCard) > 0 &&
       getGemPaymentCardUnavailableReason(card, targetCard, { colorlessGemInstanceIds }) === null)
-    .sort((left, right) => (right.card.gem ?? 0) - (left.card.gem ?? 0))
+    .sort((left, right) => getEffectiveGemValue(right, targetCard) - getEffectiveGemValue(left, targetCard))
     .slice(0, 16);
   if (candidates.length === 0) return null;
 
@@ -191,7 +192,7 @@ export function selectGemPayment(
     for (let index = 0; index < count; index += 1) {
       if ((mask & (1 << index)) === 0) continue;
       const candidate = candidates[index];
-      const gem = candidate.card.gem ?? 0;
+      const gem = getEffectiveGemValue(candidate, targetCard);
       total += gem;
       if (gem < smallestGem) smallestGem = gem;
       ids.push(candidate.instanceId);

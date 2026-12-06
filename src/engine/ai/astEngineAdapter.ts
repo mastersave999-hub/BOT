@@ -706,10 +706,16 @@ function compileEffectStep(
   switch (effect.kind) {
     case 'draw_self': {
       const deckCount = (state.players[actorId]?.deck ?? []).filter(card => card.card.type !== 'Life').length;
-      if (deckCount < effect.count) {
-        return fail('NO_LEGAL_TARGET', `Clause "${label}" draws ${effect.count} but the Deck holds only ${deckCount} drawable card(s)`);
+      const drawCount = effect.fillHandTo !== undefined
+        ? effect.fillHandTo - (state.players[actorId]?.hand ?? []).filter(c => c.instanceId !== context.sourceInstanceId).length
+        : effect.count;
+      if (drawCount <= 0 && effect.fillHandTo !== undefined) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" draws up to ${effect.fillHandTo} cards in hand but hand already has at least ${effect.fillHandTo}`);
       }
-      return { ok: true, effect: { kind: 'draw', playerId: actorId, count: effect.count } };
+      if (deckCount < drawCount) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" draws ${drawCount} but the Deck holds only ${deckCount} drawable card(s)`);
+      }
+      return { ok: true, effect: { kind: 'draw', playerId: actorId, count: drawCount } };
     }
     case 'draw_cards': {
       const targetPlayerId = conditionPlayerId(state, effect.player, actorId);
@@ -717,10 +723,16 @@ function compileEffectStep(
         return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" draws for "${effect.player}" but surviving opponents are ambiguous`);
       }
       const deckCount = (state.players[targetPlayerId]?.deck ?? []).filter(card => card.card.type !== 'Life').length;
-      if (deckCount < effect.count) {
-        return fail('NO_LEGAL_TARGET', `Clause "${label}" draws ${effect.count} but Deck holds only ${deckCount} drawable card(s)`);
+      const drawCount = effect.fillHandTo !== undefined
+        ? effect.fillHandTo - (state.players[targetPlayerId]?.hand ?? []).filter(c => c.instanceId !== context.sourceInstanceId).length
+        : effect.count;
+      if (drawCount <= 0 && effect.fillHandTo !== undefined) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" draws up to ${effect.fillHandTo} cards in hand but hand already has at least ${effect.fillHandTo}`);
       }
-      return { ok: true, effect: { kind: 'draw', playerId: targetPlayerId, count: effect.count } };
+      if (deckCount < drawCount) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" draws ${drawCount} but Deck holds only ${deckCount} drawable card(s)`);
+      }
+      return { ok: true, effect: { kind: 'draw', playerId: targetPlayerId, count: drawCount } };
     }
     case 'mill_self':
       return { ok: true, effect: { kind: 'mill', playerId: actorId, count: effect.count } };
@@ -813,6 +825,28 @@ function compileEffectStep(
         }
         return { ok: true, effects: aoeTargets.map(targetId => ({ kind: effect.kind, targetId })) };
       }
+      if (effect.target === 'selected_avatar' && effect.count !== undefined && effect.count > 1) {
+        if (candidates && candidates.length === 0) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal candidate for its selector`);
+        }
+        const minCount = effect.upTo ? 1 : effect.count;
+        if (!effect.upTo && candidates && candidates.length < minCount) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" requires ${minCount} targets but only ${candidates.length} legal candidate(s) exist`);
+        }
+        const desiredCount = effect.upTo
+          ? Math.max(1, Math.min(effect.count, targetQueue.length))
+          : effect.count;
+        const picked = takeTargets(targetQueue, desiredCount, clause);
+        if (picked.ok === false) return picked;
+        if (new Set(picked.ids).size !== picked.ids.length) {
+          return fail('ILLEGAL_TARGET', `Clause "${label}" requires distinct Avatar targets`);
+        }
+        for (const id of picked.ids) {
+          const invalid = validateAvatarTarget(state, id, clause, candidates);
+          if (invalid) return invalid;
+        }
+        return { ok: true, effects: picked.ids.map(targetId => ({ kind: effect.kind, targetId })) };
+      }
       let targetId: string;
       if (effect.target === 'event_subject') {
         if (!context.eventSubjectInstanceId) {
@@ -850,6 +884,42 @@ function compileEffectStep(
       return { ok: true, effect: { kind: effect.kind, targetId } };
     }
     case 'return_to_deck': {
+      if (effect.target === 'opponent_hand_reveal') {
+        const oppId = conditionPlayerId(state, 'opponent', actorId);
+        if (!oppId) {
+          return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" reveals opponent hand card but surviving opponents are ambiguous`);
+        }
+        const oppHand = state.players[oppId]?.hand ?? [];
+        const clauseDrawsForOpp = clause.effects.some(
+          other => other.kind === 'draw_cards' && other.player === 'opponent' && other.count > 0
+        );
+        if (oppHand.length === 0 && !clauseDrawsForOpp) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" requires opponent to have at least 1 card in hand`);
+        }
+        const sourceCardName = (context.sourceInstanceId ? findCardAnywhere(state, context.sourceInstanceId)?.card.name : undefined) ?? clause.sourceText;
+        if (targetQueue.length > 0) {
+          const picked = targetQueue.shift()!;
+          return {
+            ok: true,
+            effect: {
+              kind: 'return_to_deck',
+              instanceIds: [picked],
+              position: effect.position,
+              opponentHandReveal: { playerId: oppId, sourceCardName }
+            }
+          };
+        }
+        return {
+          ok: true,
+          pendingChoice: oppHand.length > 1 || (oppHand.length + (clauseDrawsForOpp ? 1 : 0)) > 1,
+          effect: {
+            kind: 'return_to_deck',
+            instanceIds: [],
+            position: effect.position,
+            opponentHandReveal: { playerId: oppId, sourceCardName }
+          }
+        };
+      }
       if (effect.target === 'random_opponent_hand') {
         const oppId = conditionPlayerId(state, 'opponent', actorId);
         if (!oppId) {
@@ -982,6 +1052,7 @@ function compileEffectStep(
         ...(effect.symbol ? { symbol: effect.symbol } : {}),
         ...(effect.costAtLeast !== undefined ? { costAtLeast: effect.costAtLeast } : {}),
         ...(effect.costAtMost !== undefined ? { costAtMost: effect.costAtMost } : {}),
+        ...(effect.hospitalRestrict ? { hospitalRestrict: true } : {}),
         ...names
       };
       const matchIds = new Set(matches.map(card => card.instanceId));
@@ -2067,6 +2138,7 @@ export interface AstCostPrompt {
 
 export interface AstTargetPrompt {
   requiredCount: number;
+  minCount?: number;
   targetKind: 'AVATAR' | 'CONSTRUCT' | 'CARD';
   candidateIds: string[];
   label: string;
@@ -2142,6 +2214,9 @@ export interface ActiveFieldSource {
 }
 
 export function isActivatedAstClause(clause: AiEffectClause): boolean {
+  if (clause.effects.length === 0 && clause.continuousEffects.length > 0) {
+    return false;
+  }
   if (clause.timing?.mode === 'ACTIVATED') return true;
   return clause.timing?.frequency === 'ONCE_PER_TURN' &&
     clause.timing?.mode !== 'AUTOMATIC' &&
@@ -2848,6 +2923,7 @@ function inspectSingleClauseBody(
   const selectorSet = selectorCandidates ? new Set(selectorCandidates) : null;
 
   let requiredTargetCount = 0;
+  let minTargetCount = 0;
   let selectedAvatarCounted = false;
   let targetKind: 'AVATAR' | 'CONSTRUCT' | 'CARD' = 'AVATAR';
   let targetCandidatePool: string[] | null = null;
@@ -2931,6 +3007,7 @@ function inspectSingleClauseBody(
               if (!costPrompt && optReq.costPrompt) costPrompt = optReq.costPrompt;
               if (optReq.targetPrompt) {
                 requiredTargetCount += optReq.targetPrompt.requiredCount;
+                minTargetCount += optReq.targetPrompt.minCount ?? optReq.targetPrompt.requiredCount;
                 targetKind = optReq.targetPrompt.targetKind;
                 targetCandidatePool = targetCandidatePool
                   ? targetCandidatePool.filter(id => optReq.targetPrompt!.candidateIds.includes(id))
@@ -2965,8 +3042,12 @@ function inspectSingleClauseBody(
       return null;
     }
     if (effect.kind === 'draw_self') {
-      const deckCount = (state.players[actorId]?.deck ?? []).filter(card => card.card.type !== 'Life').length;
-      if (deckCount < effect.count) {
+      const currentHandCount = (state.players[actorId]?.hand ?? [])
+        .filter(card => card.instanceId !== context.sourceInstanceId).length;
+      const neededCount = effect.fillHandTo !== undefined
+        ? Math.max(0, effect.fillHandTo - currentHandCount)
+        : effect.count;
+      if (effect.fillHandTo !== undefined && neededCount <= 0) {
         return {
           clauseIndex,
           sourceText: clause.sourceText,
@@ -2975,7 +3056,20 @@ function inspectSingleClauseBody(
           usedThisTurn,
           status: 'UNAVAILABLE',
           code: 'NO_LEGAL_TARGET',
-          reason: `การ์ดใน Deck เหลือ ${deckCount} ใบ ไม่พอจั่ว ${effect.count} ใบ`
+          reason: `การ์ดบนมือมีครบ ${effect.fillHandTo} ใบแล้ว`
+        };
+      }
+      const deckCount = (state.players[actorId]?.deck ?? []).filter(card => card.card.type !== 'Life').length;
+      if (deckCount < neededCount) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: `การ์ดใน Deck เหลือ ${deckCount} ใบ ไม่พอจั่ว ${neededCount} ใบ`
         };
       }
       return null;
@@ -3114,6 +3208,7 @@ function inspectSingleClauseBody(
       if (matches.length > effect.count && !clauseHasOtherFieldTarget && !targetCandidatePool &&
         !(targetPlayerId === actorId && clauseHasMillBeforeSelfHell)) {
         requiredTargetCount += effect.count;
+        minTargetCount += effect.count;
         targetKind = 'CARD';
         targetCandidatePool = matches.map(card => card.instanceId);
       }
@@ -3158,6 +3253,7 @@ function inspectSingleClauseBody(
       if (matches.length > effect.count && !clauseHasOtherFieldTarget && !targetCandidatePool &&
         !(targetPlayerId === actorId && clauseHasMillBeforeSelfHell)) {
         requiredTargetCount += effect.count;
+        minTargetCount += effect.count;
         targetKind = 'CARD';
         targetCandidatePool = matches.map(card => card.instanceId);
       }
@@ -3223,6 +3319,7 @@ function inspectSingleClauseBody(
       }
       if (matches.length > effect.count && !clauseHasOtherFieldTarget && !targetCandidatePool && !clauseHasMillBeforeSelfHell) {
         requiredTargetCount += effect.count;
+        minTargetCount += effect.count;
         targetKind = 'CARD';
         targetCandidatePool = matches.map(card => card.instanceId);
       }
@@ -3254,12 +3351,24 @@ function inspectSingleClauseBody(
           reason: 'ไม่สามารถระบุฝ่ายตรงข้ามสำหรับจั่วการ์ดได้ชัดเจน'
         };
       }
-      const deckCount = (state.players[targetPlayerId]?.deck ?? []).filter(card => card.card.type !== 'Life').length;
-      if (deckCount < effect.count) {
+      const currentHandCount = (state.players[targetPlayerId]?.hand ?? [])
+        .filter(card => card.instanceId !== context.sourceInstanceId).length;
+      const neededCount = effect.fillHandTo !== undefined
+        ? Math.max(0, effect.fillHandTo - currentHandCount)
+        : effect.count;
+      if (effect.fillHandTo !== undefined && neededCount <= 0) {
         return {
           clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
           status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
-          reason: `การ์ดใน Deck เหลือ ${deckCount} ใบ ไม่พอจั่ว ${effect.count} ใบ`
+          reason: `การ์ดบนมือมีครบ ${effect.fillHandTo} ใบแล้ว`
+        };
+      }
+      const deckCount = (state.players[targetPlayerId]?.deck ?? []).filter(card => card.card.type !== 'Life').length;
+      if (deckCount < neededCount) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: `การ์ดใน Deck เหลือ ${deckCount} ใบ ไม่พอจั่ว ${neededCount} ใบ`
         };
       }
       return null;
@@ -3312,6 +3421,7 @@ function inspectSingleClauseBody(
       if (effect.player === 'self' && !effect.random && eligibleHand.length > effect.count) {
         const handIds = eligibleHand.map(c => c.instanceId);
         requiredTargetCount += effect.count;
+        minTargetCount += effect.count;
         targetKind = 'CARD';
         targetCandidatePool = targetCandidatePool
           ? targetCandidatePool.filter(id => handIds.includes(id))
@@ -3377,6 +3487,7 @@ function inspectSingleClauseBody(
       if (matches.length > 1) {
         const matchIds = matches.map(c => c.instanceId);
         requiredTargetCount += 1;
+        minTargetCount += 1;
         targetKind = 'CARD';
         targetCandidatePool = targetCandidatePool
           ? targetCandidatePool.filter(id => matchIds.includes(id))
@@ -3412,6 +3523,7 @@ function inspectSingleClauseBody(
       if (matches.length > 1) {
         const matchIds = matches.map(c => c.instanceId);
         requiredTargetCount += 1;
+        minTargetCount += 1;
         targetKind = 'CARD';
         targetCandidatePool = targetCandidatePool
           ? targetCandidatePool.filter(id => matchIds.includes(id))
@@ -3540,6 +3652,7 @@ function inspectSingleClauseBody(
         };
       }
       requiredTargetCount += 1;
+      minTargetCount += 1;
       targetKind = 'AVATAR';
       targetCandidatePool = targetCandidatePool
         ? targetCandidatePool.filter(id => filtered.includes(id))
@@ -3603,8 +3716,27 @@ function inspectSingleClauseBody(
           reason: 'ไม่มี Avatar เป้าหมายที่ถูกต้องบนสนาม (All-or-Nothing)'
         };
       }
+      const isMultiRemoval =
+        effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar';
+      const requestedCount = isMultiRemoval ? (effect.count ?? 1) : 1;
+      const isUpTo = isMultiRemoval && Boolean(effect.upTo);
+      if (!isUpTo && filtered.length < requestedCount) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: `มี Avatar เป้าหมายที่ถูกต้องไม่ครบ ${requestedCount} ใบ (All-or-Nothing)`
+        };
+      }
+      const effectiveMaxCount = isUpTo ? Math.min(requestedCount, filtered.length) : requestedCount;
+      const effectiveMinCount = isUpTo ? Math.min(1, effectiveMaxCount) : effectiveMaxCount;
       if (!selectedAvatarCounted) {
-        requiredTargetCount += 1;
+        requiredTargetCount += effectiveMaxCount;
+        minTargetCount += effectiveMinCount;
         selectedAvatarCounted = true;
       }
       targetKind = 'AVATAR';
@@ -3632,6 +3764,7 @@ function inspectSingleClauseBody(
         };
       }
       requiredTargetCount += 1;
+      minTargetCount += 1;
       targetKind = 'CONSTRUCT';
       targetCandidatePool = targetCandidatePool
         ? targetCandidatePool.filter(id => filtered.includes(id))
@@ -3682,6 +3815,7 @@ function inspectSingleClauseBody(
       }
       if (legalHosts.length > 1) {
         requiredTargetCount += 1;
+        minTargetCount += 1;
         targetKind = 'AVATAR';
         targetCandidatePool = targetCandidatePool
           ? targetCandidatePool.filter(id => legalHosts.includes(id))
@@ -3702,6 +3836,38 @@ function inspectSingleClauseBody(
           status: 'UNAVAILABLE',
           code: 'NO_LEGAL_TARGET',
           reason: 'ไม่พบการ์ดใบนี้สำหรับนำกลับเข้า Deck'
+        };
+      }
+      return null;
+    }
+    if (effect.kind === 'return_to_deck' && effect.target === 'opponent_hand_reveal') {
+      const oppId = conditionPlayerId(state, 'opponent', actorId);
+      if (!oppId) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'AMBIGUOUS_OPPONENT_CONDITION',
+          reason: 'ไม่สามารถระบุมือของฝ่ายตรงข้ามได้ชัดเจน'
+        };
+      }
+      const oppHandCount = state.players[oppId]?.hand.length ?? 0;
+      const clauseDrawsForOpp = clause.effects.some(
+        other => other.kind === 'draw_cards' && other.player === 'opponent' && other.count > 0
+      );
+      if (oppHandCount < effect.count && !clauseDrawsForOpp) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: 'การ์ดบนมือฝ่ายตรงข้ามไม่เพียงพอ'
         };
       }
       return null;
@@ -3728,6 +3894,7 @@ function inspectSingleClauseBody(
         };
       }
       requiredTargetCount += neededCount;
+      minTargetCount += neededCount;
       targetKind = 'CARD';
       targetCandidatePool = targetCandidatePool
         ? targetCandidatePool.filter(id => filtered.includes(id))
@@ -3743,20 +3910,35 @@ function inspectSingleClauseBody(
 
   let targetPrompt: AstTargetPrompt | undefined;
   if (requiredTargetCount > 0 && targetCandidatePool) {
+    const effectiveMinTargetCount = minTargetCount > 0
+      ? Math.min(minTargetCount, requiredTargetCount)
+      : requiredTargetCount;
     const providedTargets = context.selectedTargetIds ?? [];
     const candidateSet = new Set(targetCandidatePool);
-    const allProvidedLegal = providedTargets.length >= requiredTargetCount &&
-      providedTargets.slice(0, requiredTargetCount).every(id => candidateSet.has(id));
+    const uniqueProvided = new Set(providedTargets);
+    const allProvidedLegal =
+      providedTargets.length >= effectiveMinTargetCount &&
+      providedTargets.length <= requiredTargetCount &&
+      uniqueProvided.size === providedTargets.length &&
+      providedTargets.every(id => candidateSet.has(id));
     if (!allProvidedLegal) {
+      const isUpToRange = effectiveMinTargetCount < requiredTargetCount;
       targetPrompt = {
         requiredCount: requiredTargetCount,
+        ...(isUpToRange ? { minCount: effectiveMinTargetCount } : {}),
         targetKind,
         candidateIds: targetCandidatePool,
-        label: targetKind === 'AVATAR'
-          ? `เลือก Avatar เป้าหมาย ${requiredTargetCount} ใบ`
-          : targetKind === 'CONSTRUCT'
-            ? `เลือก Construct เป้าหมาย ${requiredTargetCount} ใบ`
-            : `เลือกการ์ดเป้าหมาย ${requiredTargetCount} ใบ`
+        label: isUpToRange
+          ? targetKind === 'AVATAR'
+            ? `เลือก Avatar เป้าหมายไม่เกิน ${requiredTargetCount} ใบ`
+            : targetKind === 'CONSTRUCT'
+              ? `เลือก Construct เป้าหมายไม่เกิน ${requiredTargetCount} ใบ`
+              : `เลือกการ์ดเป้าหมายไม่เกิน ${requiredTargetCount} ใบ`
+          : targetKind === 'AVATAR'
+            ? `เลือก Avatar เป้าหมาย ${requiredTargetCount} ใบ`
+            : targetKind === 'CONSTRUCT'
+              ? `เลือก Construct เป้าหมาย ${requiredTargetCount} ใบ`
+              : `เลือกการ์ดเป้าหมาย ${requiredTargetCount} ใบ`
       };
     }
   }

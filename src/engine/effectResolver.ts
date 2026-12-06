@@ -101,7 +101,7 @@ export type EffectDefinition =
   | { kind: 'bounce_avatar'; targetId: string }
   | { kind: 'banish_avatar'; targetId: string }
   | { kind: 'destroy_construct' | 'bounce_construct' | 'banish_construct'; targetId: string }
-  | { kind: 'return_to_deck'; instanceIds: string[]; position: 'shuffle' | 'top' | 'bottom' }
+  | { kind: 'return_to_deck'; instanceIds: string[]; position: 'shuffle' | 'top' | 'bottom'; opponentHandReveal?: { playerId: string; sourceCardName: string } }
   | { kind: 'sacrifice_avatar'; targetId: string }
   | {
       kind: 'scout_cards';
@@ -132,6 +132,7 @@ export type EffectDefinition =
       costAtLeast?: number;
       costAtMost?: number;
       excludeOnlyOne?: boolean;
+      hospitalRestrict?: boolean;
       destinationPlayerId?: string;
       renameTo?: string;
       setSymbolTo?: string;
@@ -800,7 +801,96 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   bounce_construct: ({ state, plan, effect }) => defaultHandlers.destroy_construct({ state, plan, effect }),
   banish_construct: ({ state, plan, effect }) => defaultHandlers.destroy_construct({ state, plan, effect }),
   return_to_deck: ({ state, plan, effect }) => {
-    if (effect.kind !== 'return_to_deck' || effect.instanceIds.length === 0 || new Set(effect.instanceIds).size !== effect.instanceIds.length) return null;
+    if (effect.kind !== 'return_to_deck') return null;
+    if (effect.opponentHandReveal) {
+      const opp = state.players[effect.opponentHandReveal.playerId];
+      if (!opp || opp.hand.length === 0) return null;
+      const moveRevealedHandCard = (chosen: CardInstance): GameState | null => {
+        if (chosen.card.type === 'Life') return null;
+        const ownerId = getOriginalOwnerId(chosen);
+        const moved = moveCardBetweenZones(state, {
+          instanceId: chosen.instanceId,
+          actorId: plan.actorId,
+          destination: 'deck',
+          destinationPlayerId: ownerId,
+          deckPosition: effect.position === 'bottom' ? 'bottom' : 'top',
+          effectMove: true,
+          cause: 'EFFECT'
+        });
+        if (!moved.ok) return null;
+        const deckOwner = moved.state.players[ownerId];
+        let next = deckOwner
+          ? {
+              ...moved.state,
+              players: {
+                ...moved.state.players,
+                [ownerId]: {
+                  ...deckOwner,
+                  deck: deckOwner.deck.map(item =>
+                    item.instanceId === chosen.instanceId ? { ...item, isFaceUp: false } : item
+                  )
+                }
+              }
+            }
+          : moved.state;
+        next = recomputeContinuousEffects(next);
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT',
+              description: `${effect.opponentHandReveal!.sourceCardName}: ${opp.name} แสดงการ์ด "${chosen.card.name}" (${chosen.card.type}) จากบนมือและนำไปไว้บนสุดของ Deck`,
+              actorId: plan.actorId
+            }
+          ]
+        };
+      };
+      if (effect.instanceIds.length === 1) {
+        const chosen = opp.hand.find(c => c.instanceId === effect.instanceIds[0]);
+        return chosen ? moveRevealedHandCard(chosen) : null;
+      }
+      if (effect.instanceIds.length !== 0) return null;
+      if (opp.hand.length === 1) {
+        return moveRevealedHandCard(opp.hand[0]);
+      }
+      if (
+        state.pendingDeckChoice ||
+        state.pendingHellChoice ||
+        state.pendingModalChoice ||
+        state.pendingTopDeckGuess ||
+        state.pendingDeckSearchVerification ||
+        state.pendingEndPhaseDiscardPlayerId ||
+        state.pendingExitPrevention ||
+        state.pendingDestructionReplacement ||
+        state.reactionWindow
+      ) {
+        return null;
+      }
+      const expectedRevision = (state.stateRevision ?? 0) + 1;
+      return {
+        ...state,
+        stateRevision: expectedRevision,
+        pendingModalChoice: {
+          kind: 'OPPONENT_HAND_REVEAL_TO_DECK_TOP',
+          playerId: opp.id,
+          actorId: plan.actorId,
+          authorizedViewerId: opp.id,
+          ...(plan.sourceInstanceId ? { sourceCardInstanceId: plan.sourceInstanceId } : {}),
+          sourceCardName: effect.opponentHandReveal.sourceCardName,
+          promptLabel: 'เลือกการ์ด 1 ใบจากบนมือเพื่อแสดงและนำไปไว้บนสุดของ Deck',
+          options: opp.hand.map((card, idx) => ({
+            index: idx + 1,
+            label: `${card.card.name} (${card.card.type})`,
+            legal: true
+          })),
+          optionCardIds: Object.fromEntries(opp.hand.map((card, idx) => [idx + 1, card.instanceId])),
+          expectedRevision
+        }
+      };
+    }
+    if (effect.instanceIds.length === 0 || new Set(effect.instanceIds).size !== effect.instanceIds.length) return null;
     const fieldAndPrivateCards = state.playerOrder.flatMap(playerId => state.players[playerId].avatarZone.concat(state.players[playerId].constructZone, state.players[playerId].magicZone, state.players[playerId].hell, state.players[playerId].hand));
     const selected = effect.instanceIds.map(id => fieldAndPrivateCards.find(card => card.instanceId === id));
     if (selected.some(card => !card || card.card.type === 'Life')) return null;
@@ -936,7 +1026,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         destination: effect.destination,
         destinationPlayerId: effect.destinationPlayerId,
         renameTo: effect.renameTo,
-        setSymbolTo: effect.setSymbolTo
+        setSymbolTo: effect.setSymbolTo,
+        ...(effect.hospitalRestrict ? { hospitalRestrict: true } : {})
       });
       return choice.ok ? choice.state : null;
     }
@@ -954,6 +1045,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (effect.names?.length && cards.some(card => !effect.names!.some(ref => matchesExpectedName(card!.card.name, ref.value, ref.matching)))) return null;
     let next = state;
     const shuffledOwners = new Set<string>();
+    const hospitalRestrictedNames: string[] = [];
     for (const card of cards as CardInstance[]) {
       const toDeck = effect.destination === 'deck_top' || effect.destination === 'deck_bottom' || effect.destination === 'deck_shuffle';
       const magicDestPlayerId = effect.destinationPlayerId ?? plan.actorId;
@@ -969,6 +1061,9 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       });
       if (!moved.ok) return null;
       next = moved.state;
+      if (effect.hospitalRestrict && effect.destination === 'hand') {
+        hospitalRestrictedNames.push(normalizeCardNameText(card.card.name));
+      }
       if (toDeck) {
         const owner = next.players[getOriginalOwnerId(card)];
         next = { ...next, players: { ...next.players, [owner.id]: {
@@ -990,6 +1085,24 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
             : item)
         } } };
       }
+    }
+    if (hospitalRestrictedNames.length > 0) {
+      const actor = next.players[plan.actorId];
+      if (!actor) return null;
+      const updatedMap = { ...(actor.hospitalRestrictedCardNamesThisTurn ?? {}) };
+      for (const normalizedName of hospitalRestrictedNames) {
+        updatedMap[normalizedName] = next.turnNumber;
+      }
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [plan.actorId]: {
+            ...actor,
+            hospitalRestrictedCardNamesThisTurn: updatedMap
+          }
+        }
+      };
     }
     for (const ownerId of shuffledOwners) {
       const owner = next.players[ownerId];
@@ -5474,7 +5587,8 @@ export function resolveEffectPlan(
     (effect.kind === 'kd01_015_choice' && !effect.mode) ||
     (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length) ||
     (effect.kind === 'cc03_019_mammoth_last_words' && effect.returnToBottom === undefined) ||
-    (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId)
+    (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId) ||
+    (effect.kind === 'return_to_deck' && Boolean(effect.opponentHandReveal) && effect.instanceIds.length === 0)
   );
   const events = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -5486,6 +5600,7 @@ export function resolveEffectPlan(
       (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length) ||
       (effect.kind === 'cc03_019_mammoth_last_words' && effect.returnToBottom === undefined) ||
       (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId) ||
+      (effect.kind === 'return_to_deck' && Boolean(effect.opponentHandReveal) && effect.instanceIds.length === 0) ||
       (effect.kind === 'guess_top_deck' && !effect.declaredGuess);
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
@@ -5506,7 +5621,8 @@ export function resolveEffectPlan(
         if ((effect.kind === 'kd01_015_choice' && !effect.mode) ||
           (effect.kind === 'cc02_011_tutankhamun_juti' && !effect.mode && !effect.targetIds?.length) ||
           (effect.kind === 'cc03_019_mammoth_last_words' && effect.returnToBottom === undefined) ||
-          (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId)) {
+          (effect.kind === 'cc03_044_bkk_moon' && !effect.handSummonId) ||
+          (effect.kind === 'return_to_deck' && Boolean(effect.opponentHandReveal) && effect.instanceIds.length === 0)) {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,

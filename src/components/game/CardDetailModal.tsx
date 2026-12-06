@@ -34,6 +34,10 @@ interface CardDetailModalProps {
   duoPartners?: CardInstance[];
   /** Triggered when the player declares Duo Status with a compatible partner Avatar. */
   onDeclareDuo?: (partnerInstanceId: string) => void;
+  /** Navigate to another CardInstance (e.g. an equipped Modification Magic or its host Avatar). */
+  onSelectCard?: (card: CardInstance) => void;
+  /** Host Avatar when currently inspecting an equipped/attached card. */
+  equippedHostAvatar?: CardInstance | null;
 }
 
 /**
@@ -54,7 +58,9 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   onActivateAiClause,
   onRetryAiCompile,
   duoPartners,
-  onDeclareDuo
+  onDeclareDuo,
+  onSelectCard,
+  equippedHostAvatar
 }) => {
   const dialogRef = useDialogA11y({ isOpen: Boolean(cardInstance), onClose });
   if (!cardInstance) return null;
@@ -103,6 +109,17 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
 
         {/* Card Details */}
         <div className="w-full md:w-1/2 p-4 sm:p-5 flex flex-col gap-3 overflow-y-auto">
+          {equippedHostAvatar && (
+            <button
+              type="button"
+              onClick={() => onSelectCard?.(equippedHostAvatar)}
+              className="flex w-fit max-w-full items-center gap-1.5 rounded-lg border border-indigo-400/60 bg-indigo-950/75 px-2.5 py-1 text-[11px] font-bold text-indigo-100 hover:bg-indigo-900/90 transition"
+            >
+              <span className="truncate">
+                ← กลับไปดู Avatar ที่สวมใส่ ({equippedHostAvatar.nameOverride ?? equippedHostAvatar.card.name})
+              </span>
+            </button>
+          )}
           <div>
             <div className="flex flex-wrap items-center gap-1.5 pr-10">
               <span className="text-xs px-2 py-0.5 rounded bg-slate-950 text-amber-300 border border-amber-500/40 font-mono">
@@ -186,6 +203,58 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
           {card.favorText && (
             <div className="text-[11px] italic text-slate-400 border-l-2 border-amber-500/40 pl-2">
               &ldquo;{card.favorText}&rdquo;
+            </div>
+          )}
+
+          {/* Equipped / Attached Cards on this Avatar (Own or Opponent) */}
+          {(cardInstance.attachedInstances?.length ?? 0) > 0 && (
+            <div className="rounded-lg border border-indigo-500/45 bg-indigo-950/35 p-2.5 space-y-2 text-[11px]">
+              <p className="font-bold text-indigo-200 flex items-center justify-between gap-1.5">
+                <span>การ์ดที่สวมใส่อยู่ (Equipped Cards)</span>
+                <span className="rounded border border-indigo-400/50 bg-indigo-900/60 px-1.5 py-0.5 text-[10px] font-mono text-indigo-100">
+                  {cardInstance.attachedInstances.length} ใบ
+                </span>
+              </p>
+              <div className="space-y-1.5">
+                {cardInstance.attachedInstances.map(mod => {
+                  const modName = mod.nameOverride ?? mod.card.name;
+                  const modSymbol = mod.symbolOverride ?? mod.card.symbol;
+                  const snippet = (mod.card.mainEffect || 'ไม่มีข้อความความสามารถ').replace(/\s+/g, ' ').trim();
+                  return (
+                    <button
+                      key={mod.instanceId}
+                      type="button"
+                      onClick={() => onSelectCard?.(mod)}
+                      className="flex w-full items-start gap-2 rounded-lg border border-indigo-400/40 bg-slate-950/75 p-2 text-left hover:border-indigo-300 hover:bg-indigo-950/80 transition cursor-pointer"
+                    >
+                      <img
+                        src={mod.card.imageUrl}
+                        alt={modName}
+                        crossOrigin="anonymous"
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="h-12 w-9 shrink-0 rounded object-cover border border-indigo-500/40"
+                        onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-bold text-indigo-100 truncate">{modName}</span>
+                          <span className="rounded bg-indigo-900/70 px-1 py-px text-[9px] text-indigo-200 border border-indigo-500/40">
+                            {mod.card.subtype || mod.card.type}
+                          </span>
+                          {modSymbol && (
+                            <span className="rounded bg-slate-800 px-1 py-px text-[9px] text-slate-300">
+                              {modSymbol}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-slate-300 line-clamp-2 leading-snug">{snippet}</p>
+                        <p className="text-[9px] font-semibold text-indigo-300">แตะเพื่อดูรายละเอียดการ์ดเต็ม</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 

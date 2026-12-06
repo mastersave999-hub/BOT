@@ -1,5 +1,6 @@
 import type { GameEvent } from './gameEvents';
 import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, validateAvatarSummonRules } from './gameRules';
+import { recomputeContinuousEffects } from './continuousEffects';
 import { runGameTransaction } from './gameTransaction';
 import { cardMatchesName } from './layers';
 import {
@@ -320,6 +321,60 @@ export function resolveModalChoice(
           actorId: pending.actorId,
           effectKind: 'cc03_044_bkk_moon',
           eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-044-modal:${chosenOption.index}`
+        });
+        return next;
+      }
+
+      if (pending.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenCardId) return null;
+        const opp = next.players[pending.playerId];
+        const chosenCard = opp?.hand.find(card => card.instanceId === chosenCardId);
+        if (!opp || !chosenCard || chosenCard.card.type === 'Life') return null;
+        const ownerId = getOriginalOwnerId(chosenCard);
+        const moved = moveCardBetweenZones(next, {
+          instanceId: chosenCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'deck',
+          destinationPlayerId: ownerId,
+          deckPosition: 'top',
+          effectMove: true,
+          cause: 'EFFECT'
+        });
+        if (!moved.ok) return null;
+        next = moved.state;
+        const deckOwner = next.players[ownerId];
+        if (deckOwner) {
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [ownerId]: {
+                ...deckOwner,
+                deck: deckOwner.deck.map(card =>
+                  card.instanceId === chosenCard.instanceId ? { ...card, isFaceUp: false } : card
+                )
+              }
+            }
+          };
+        }
+        next = {
+          ...recomputeContinuousEffects(next),
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT',
+              description: `${pending.sourceCardName}: ${opp.name} แสดงการ์ด "${chosenCard.card.name}" (${chosenCard.card.type}) จากบนมือและนำไปไว้บนสุดของ Deck`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'return_to_deck',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:opp-hand-reveal-top:${chosenCard.instanceId}`
         });
         return next;
       }

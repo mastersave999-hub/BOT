@@ -650,8 +650,34 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText));
     const mustTargetThisFirst = onAvatarZone && !blanked &&
       /ต้องเลือก\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*เป็นเป้าหมายการโจมตี/.test(rawText);
-    const cannotBeTargeted = onAvatarZone && !blanked &&
-      /(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:ไม่สามารถ|จะไม่สามารถ)\s*(?:ถูกเลือกเป็นเป้าหมายการโจมตี|ตกเป็นเป้า(?:หมาย)?การโจมตี)/.test(rawText);
+    const hasAiCannotBeTargeted = onAvatarZone && !blanked && (
+      (card.aiCompiledContinuousEffects ?? []).some(
+        ce => ce.cannotBeAttackTarget === true && (ce.targetSelf === true || !ce.onlyAttachedHost) &&
+          isEffectTarget(legallyEquippedState, card, ce, card)
+      ) ||
+      card.attachedInstances.some(att =>
+        !isCardAbilitiesBlanked(att, legallyEquippedState.turnNumber) &&
+        (att.aiCompiledContinuousEffects ?? []).some(
+          ce => ce.cannotBeAttackTarget === true && ce.onlyAttachedHost === true &&
+            isEffectTarget(legallyEquippedState, att, ce, card)
+        )
+      )
+    );
+    const hasBt10045CannotBeTargeted = onAvatarZone && !blanked &&
+      /ต่อเนื่อง\s+ตราบเท่าที่\s*Avatar Zone\s*ฝ่ายเรามี\s*"([^"]+)"[\s\S]{0,120}?Avatar\s*ใบนี้จะไม่สามารถถูกโจมตี/.test(rawText) &&
+      (() => {
+        const match = rawText.match(/ต่อเนื่อง\s+ตราบเท่าที่\s*Avatar Zone\s*ฝ่ายเรามี\s*"([^"]+)"/);
+        const requiredName = match?.[1]?.trim();
+        return requiredName
+          ? (legallyEquippedState.players[card.controllerId]?.avatarZone ?? []).some(ally => cardMatchesName(ally, requiredName, false))
+          : false;
+      })();
+    const hasUnconditionalPrintedCannotBeTargeted = onAvatarZone && !blanked &&
+      rawText.split(/\r?\n/).some(line =>
+        !/ตราบเท่าที่|ถ้า|หาก/.test(line) &&
+        /(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:ไม่สามารถ|จะไม่สามารถ)\s*(?:ถูก\s*เลือกเป็นเป้าหมายการโจมตี|ตกเป็นเป้า(?:หมาย)?การโจมตี)/.test(line)
+      );
+    const cannotBeTargeted = hasAiCannotBeTargeted || hasBt10045CannotBeTargeted || hasUnconditionalPrintedCannotBeTargeted;
     const attackTargetPolicy = mustTargetThisFirst || cannotBeTargeted
       ? { ...(mustTargetThisFirst ? { mustTargetThisFirst: true } : {}), ...(cannotBeTargeted ? { cannotBeTargeted: true } : {}) }
       : undefined;
@@ -728,7 +754,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   const onceSources = activeFieldCards(onceState).filter(isActiveAuraSource);
   const playersWithAuras = Object.fromEntries(Object.entries(onceState.players).map(([id, player]) => [id, recalculatePlayer(onceState, player, onceSources)]));
 
-  // P1.1: Derive player-level magicRuleOverrides (ฤาษี ภฤคุ / จอมเวทย์) and activeActionLocks (Overdose).
+  // P1.1: Derive player-level magicRuleOverrides (ฤาษี ภฤคุ / จอมเวทย์), activeActionLocks (Overdose), and topDeckFaceUp (BT10-045).
   const players = Object.fromEntries(
     Object.entries(playersWithAuras).map(([pid, player]) => {
       const ownActive = [...player.avatarZone, ...player.constructZone].filter(
@@ -758,12 +784,19 @@ export function recomputeContinuousEffects(state: GameState): GameState {
 
       let blockAvatarMill = false;
       let blockAvatarScout = false;
+      let revealTopDeckByOpponent = false;
       for (const otherId of onceState.playerOrder) {
         if (otherId === pid) continue;
         const opp = playersWithAuras[otherId];
         if (!opp) continue;
         const oppFaceUpLife = opp.lifeDeck.filter(l => l.isFaceUp).length;
-        const oppActive = [...opp.avatarZone, ...opp.constructZone].filter(
+        const oppLand =
+          onceState.landMagicZone &&
+          onceState.landMagicZone.controllerId === otherId &&
+          !isCardAbilitiesBlanked(onceState.landMagicZone, onceState.turnNumber)
+            ? [onceState.landMagicZone]
+            : [];
+        const oppActive = [...opp.avatarZone, ...opp.constructZone, ...oppLand].filter(
           c => !isCardAbilitiesBlanked(c, onceState.turnNumber)
         );
         for (const oppCard of oppActive) {
@@ -778,8 +811,30 @@ export function recomputeContinuousEffects(state: GameState): GameState {
               blockAvatarScout = true;
             }
           }
+          const aiReveals = (oppCard.aiCompiledContinuousEffects ?? []).some(ce =>
+            ce.revealOpponentTopDeck === true &&
+            (ce.targetSelf
+              ? isEffectTarget(onceState, oppCard, ce, oppCard)
+              : (!ce.requiresAllyNamed || opp.avatarZone.some(ally => cardMatchesName(ally, ce.requiresAllyNamed!, false))))
+          );
+          const printedTopMatch = text.match(
+            /ต่อเนื่อง\s+ตราบเท่าที่\s*Avatar Zone\s*ฝ่ายเรามี\s*"([^"]+)"\s*การ์ดใบบนสุดของ\s*Deck\s*ฝ่ายตรงข้าม\s*จะถูกหงายหน้า/
+          );
+          const printedReveals = Boolean(
+            printedTopMatch &&
+            opp.avatarZone.some(ally => cardMatchesName(ally, printedTopMatch[1].trim(), false))
+          );
+          if (aiReveals || printedReveals) {
+            revealTopDeckByOpponent = true;
+          }
         }
       }
+
+      const nextDeck = player.deck.map((deckCard, idx) =>
+        idx === 0
+          ? (deckCard.isFaceUp === revealTopDeckByOpponent ? deckCard : { ...deckCard, isFaceUp: revealTopDeckByOpponent })
+          : (deckCard.isFaceUp ? { ...deckCard, isFaceUp: false } : deckCard)
+      );
 
       const hasExtraCardQuota = Object.keys(extraNormalMagicCardQuota).length > 0;
       const magicRuleOverrides =
@@ -802,8 +857,10 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         pid,
         {
           ...player,
+          deck: nextDeck,
           magicRuleOverrides,
-          activeActionLocks
+          activeActionLocks,
+          ...(revealTopDeckByOpponent ? { topDeckFaceUp: true } : { topDeckFaceUp: undefined })
         }
       ];
     })

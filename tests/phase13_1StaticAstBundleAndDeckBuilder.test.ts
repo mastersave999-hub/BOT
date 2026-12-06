@@ -171,12 +171,12 @@ describe('Phase 13.1 — Static Verified AST Bundle (76 cards, 0ms / Zero-API) &
   // 1. 1-to-1 Registry <-> Static Bundle Integrity
   // =========================================================================
   describe('1. Registry <-> Static Bundle 1-to-1 Integrity', () => {
-    it('ensures VERIFIED_AI_CARD_REGISTRY and VERIFIED_STATIC_AST_REGISTRY match 1-to-1 with 76 cards', () => {
+    it('ensures VERIFIED_AI_CARD_REGISTRY and VERIFIED_STATIC_AST_REGISTRY match 1-to-1 with >= 76 cards', () => {
       const registryIds = listAutoVerifiedPrintIds().sort();
       const staticIds = listVerifiedStaticAstPrintIds().sort();
 
-      expect(registryIds).toHaveLength(76);
-      expect(staticIds).toHaveLength(76);
+      expect(registryIds.length).toBeGreaterThanOrEqual(76);
+      expect(staticIds.length).toBeGreaterThanOrEqual(76);
       expect(staticIds).toEqual(registryIds);
 
       for (const id of registryIds) {
@@ -193,12 +193,12 @@ describe('Phase 13.1 — Static Verified AST Bundle (76 cards, 0ms / Zero-API) &
   });
 
   // =========================================================================
-  // 2. Real-DB Fail-Closed Validation across All 76 Certified Cards
+  // 2. Real-DB Fail-Closed Validation across All Certified Cards
   // =========================================================================
-  describe('2. Real-DB Fail-Closed Validation (all 76 certified cards)', () => {
+  describe('2. Real-DB Fail-Closed Validation (all certified cards)', () => {
     it('loads every certified card cleanly from cards_clean.json and validates Phase 11.1 + AUTO_VERIFIED', () => {
       const registryIds = listAutoVerifiedPrintIds();
-      expect(registryIds).toHaveLength(76);
+      expect(registryIds.length).toBeGreaterThanOrEqual(76);
 
       for (const printId of registryIds) {
         const card = realCard(printId);

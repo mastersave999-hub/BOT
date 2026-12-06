@@ -180,7 +180,8 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
   const diceReady = !dicePrompt || (
     !diceRolling && !!rolledResults && rolledResults.length >= dicePrompt.count
   );
-  const targetsReady = !targetPrompt || selectedTargets.length === targetPrompt.requiredCount;
+  const minTargets = targetPrompt?.minCount ?? targetPrompt?.requiredCount ?? 0;
+  const targetsReady = !targetPrompt || (selectedTargets.length >= minTargets && selectedTargets.length <= targetPrompt.requiredCount);
   const canConfirm = costValidation.ready && modalReady && diceReady && targetsReady;
 
   const toggleCost = (id: string) => {
@@ -390,7 +391,10 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
                   ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-200'
                   : 'border-sky-500/40 bg-sky-950/50 text-sky-200'
               }`}>
-                เลือกแล้ว {selectedTargets.length}/{targetPrompt.requiredCount}
+                เลือกแล้ว {selectedTargets.length}/
+                {minTargets < targetPrompt.requiredCount
+                  ? `${minTargets}–${targetPrompt.requiredCount}`
+                  : targetPrompt.requiredCount}
               </span>
             </div>
 

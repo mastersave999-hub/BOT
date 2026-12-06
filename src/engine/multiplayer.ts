@@ -90,9 +90,10 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
           : {
               ...player,
               hand: player.hand.map(card => ({ ...card, card: HIDDEN_PRIVATE_CARD, isFaceUp: false })),
-              deck: player.deck.map(card => inspectedCardIds.has(card.instanceId)
-                ? card
-                : { ...card, card: HIDDEN_PRIVATE_CARD, isFaceUp: false }),
+              deck: player.deck.map((card, index) =>
+                inspectedCardIds.has(card.instanceId) || (index === 0 && Boolean(player.topDeckFaceUp) && card.isFaceUp)
+                  ? card
+                  : { ...card, card: HIDDEN_PRIVATE_CARD, isFaceUp: false }),
               lifeDeck: player.lifeDeck.map(card =>
                 card.isFaceUp ? card : { ...card, card: FACE_DOWN_LIFE_CARD }
               )
@@ -126,7 +127,14 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
                   label: opt.index === state.pendingModalChoice!.options.length ? 'ไม่อัญเชิญ' : 'ตัวเลือกจากบนมือ (ซ่อน)'
                 }))
               }
-            : {})
+            : state.pendingModalChoice.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'
+              ? {
+                  options: state.pendingModalChoice.options.map(opt => ({
+                    ...opt,
+                    label: 'การ์ดบนมือฝ่ายตรงข้าม (รอเลือกแสดง)'
+                  }))
+                }
+              : {})
         }
       : state.pendingModalChoice,
     pendingTopDeckGuess: state.pendingTopDeckGuess && state.pendingTopDeckGuess.casterPlayerId !== viewerId
@@ -192,7 +200,7 @@ export function isGameStateValidForSync(state: GameState): boolean {
 const MAX_AI_CONTINUOUS_EFFECTS = 4;
 
 const AI_CONTINUOUS_STRING_FIELDS: readonly string[] = [
-  'symbolMod', 'targetSymbol', 'grantKeyword', 'symbolAdd', 'targetNameIncludes', 'requiresAllyNamed'
+  'symbolMod', 'targetSymbol', 'grantKeyword', 'symbolAdd', 'targetNameIncludes', 'requiresAllyNamed', 'replaceDestructionForAllyNamed'
 ];
 
 /**
@@ -213,6 +221,8 @@ export function areAiContinuousEffectsWellFormed(effects: unknown): boolean {
     if (directLayer1 && candidate.layer !== 1) return false;
     if (!directLayer1 && candidate.layer !== 2) return false;
     if (candidate.targetSelf !== undefined && typeof candidate.targetSelf !== 'boolean') return false;
+    if (candidate.cannotBeAttackTarget !== undefined && typeof candidate.cannotBeAttackTarget !== 'boolean') return false;
+    if (candidate.revealOpponentTopDeck !== undefined && typeof candidate.revealOpponentTopDeck !== 'boolean') return false;
     for (const field of AI_CONTINUOUS_STRING_FIELDS) {
       if (candidate[field] !== undefined && (typeof candidate[field] !== 'string' || (candidate[field] as string).length > 120)) return false;
     }

@@ -199,8 +199,8 @@ const timingSchema = z.object({
 const durationSchema = z.enum(['END_OF_BATTLE', 'END_OF_TURN', 'NEXT_DRAW_PHASE', 'PERMANENT']);
 
 const leafEffectVariants = [
-  z.object({ kind: z.literal('draw_self'), count: z.number().int().min(0).max(20) }),
-  z.object({ kind: z.literal('draw_cards'), player: z.enum(['self', 'opponent']), count: z.number().int().min(0).max(20) }),
+  z.object({ kind: z.literal('draw_self'), count: z.number().int().min(0).max(20), fillHandTo: z.number().int().min(1).max(20).optional() }),
+  z.object({ kind: z.literal('draw_cards'), player: z.enum(['self', 'opponent']), count: z.number().int().min(0).max(20), fillHandTo: z.number().int().min(1).max(20).optional() }),
   z.object({
     kind: z.literal('modify_power'),
     amount: z.number().int().min(-999).max(999),
@@ -262,6 +262,7 @@ const leafEffectVariants = [
     symbol: z.string().min(1).max(60).optional(),
     costAtMost: z.number().int().min(0).max(99).optional(),
     costAtLeast: z.number().int().min(0).max(99).optional(),
+    hospitalRestrict: z.boolean().optional(),
     count: z.number().int().min(1).max(10),
     destination: z.enum(['hand', 'deck_top', 'deck_bottom', 'deck_shuffle', 'banish'])
   }),
@@ -315,7 +316,12 @@ const leafEffectVariants = [
     count: z.literal(1).default(1),
     rested: z.boolean().default(false)
   }),
-  z.object({ kind: z.enum(['destroy_avatar', 'bounce_avatar', 'banish_avatar']), target: z.enum(['selected_avatar', 'event_subject', 'attached_host', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']) }),
+  z.object({
+    kind: z.enum(['destroy_avatar', 'bounce_avatar', 'banish_avatar']),
+    target: z.enum(['selected_avatar', 'event_subject', 'attached_host', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']),
+    count: z.number().int().min(1).max(6).optional(),
+    upTo: z.boolean().optional()
+  }),
   z.object({ kind: z.enum(['destroy_construct', 'bounce_construct', 'banish_construct']), target: z.literal('selected_construct') }),
   z.object({ kind: z.literal('return_to_hand'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar']) }),
   z.object({ kind: z.literal('send_to_dark_dimension'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar', 'event_subject']) }),
@@ -330,7 +336,7 @@ const leafEffectVariants = [
   }),
   z.object({
     kind: z.literal('return_to_deck'),
-    target: z.enum(['selected_card', 'source_card', 'random_opponent_hand']),
+    target: z.enum(['selected_card', 'source_card', 'random_opponent_hand', 'opponent_hand_reveal']),
     count: z.number().int().min(1).max(20),
     position: z.enum(['shuffle', 'top', 'bottom'])
   }),
@@ -509,7 +515,10 @@ const continuousPowerEffectSchema = z.object({
     uniqueNames: z.boolean().optional(),
     controller: z.enum(['self', 'opponent']).optional()
   }).optional(),
-  cannotAttack: z.boolean().optional()
+  cannotAttack: z.boolean().optional(),
+  cannotBeAttackTarget: z.boolean().optional(),
+  replaceDestructionForAllyNamed: z.string().min(1).max(120).optional(),
+  revealOpponentTopDeck: z.boolean().optional()
 });
 
 export const modalOptionClauseSchema = z.strictObject({
@@ -804,6 +813,8 @@ function sanitizeBodyForPositiveActions(body: string): string {
     .replace(/ป้องกันการถูกทำลาย/g, match => ' '.repeat(match.length))
     // Strip control-change immunity ("ไม่สามารถเปลี่ยนการควบคุม", "จะไม่ถูกเปลี่ยนการควบคุม")
     .replace(/(?:จะ)?ไม่(?:สามารถ)?(?:ถูก)?เปลี่ยนการควบคุม(?:ได้)?/g, match => ' '.repeat(match.length))
+    // Strip self-destruction replacement phrasing ("สามารถทำลายการ์ดใบนี้ที่อยู่บนสนามแทนได้") after detectRequiredActions captures it as destruction_shield
+    .replace(/(?:สามารถ)?ทำลาย(?:การ์ด|Avatar)ใบนี้[^:,\n]*แทน(?:ได้)?/g, match => ' '.repeat(match.length))
     // Strip other negated prohibitions ("ไม่สามารถอัญเชิญ / เนรเทศ / โจมตี / จั่ว / ทิ้ง / ออกจากสนาม")
     .replace(/(?:จะ)?ไม่สามารถ(?:ถูก)?(?:เนรเทศ|อัญเชิญ|โจมตี|จั่ว|ทิ้ง|ทำลาย|เลือกเป้าหมาย|สั่งใช้|ออกจากสนาม)[^,\n]{0,25}?/g, match => ' '.repeat(match.length))
     .replace(/จะไม่ออกจากสนาม/g, match => ' '.repeat(match.length))
@@ -825,8 +836,8 @@ function detectRequiredActions(effectBody: string): DetectedAction[] {
     }
   };
 
-  // Detect positive immunity/shield actions BEFORE stripping negation phrases
-  const shieldRe = /(?:จะ)?ไม่(?:สามารถ)?ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ป้องกันการถูกทำลาย/g;
+  // Detect positive immunity/shield/replacement actions BEFORE stripping negation/replacement phrases
+  const shieldRe = /(?:จะ)?ไม่(?:สามารถ)?ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?|ป้องกันการถูกทำลาย|ทำลาย(?:การ์ด|Avatar)ใบนี้[^:,\n]*แทน/g;
   const bodyWithoutTriggers = effectBody.replace(
     /เมื่อ[^:,]{0,80}?(?:จะ)?ถูกทำลาย(?:จากการต่อสู้|จากความสามารถ)?/g,
     match => ' '.repeat(match.length)
@@ -880,7 +891,7 @@ function detectRequiredActions(effectBody: string): DetectedAction[] {
   }
 
   // Return to deck (excluding scout remainder already stripped and Hell recoveries already tracked)
-  const returnDeckRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับ(?:เข้า)?(?:ใต้|บน)?\s*Deck|เข้า(?:ใต้|บน)?\s*Deck)|วาง(?:ไว้)?(?:ใบ)?(?:บนสุด|ใต้สุด)ของ\s*Deck/gi;
+  const returnDeckRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับ(?:เข้า)?(?:ใต้|บน)?\s*Deck|เข้า(?:ใต้|บน)?\s*Deck)|(?:วาง|ไป)(?:ไว้)?(?:ใบ)?(?:บนสุด|ใต้สุด)ของ\s*Deck/gi;
   while ((m = returnDeckRe.exec(clean)) !== null) {
     const contextSlice = clean.slice(Math.max(0, m.index - 65), m.index + m[0].length);
     if (!/นรก/.test(contextSlice)) {
@@ -1200,7 +1211,7 @@ function checkTimingSemantics(clause: AstClauseLike, clauseText: string, beforeC
       issues.push('TIMING_MISSING_ATTACK_TRIGGER');
     }
   }
-  if (/เมื่อ[^:]{0,60}?ทำลาย[^:]{0,40}?จากการต่อสู้/.test(header)) {
+  if (/เมื่อ[^:]{0,60}?(?<!ถูก)ทำลาย[^:]{0,40}?จากการต่อสู้/.test(header)) {
     if (
       timing?.event !== 'ON_KILL_AVATAR' &&
       timing?.event !== 'AVATAR_DESTROYED_IN_BATTLE' &&
@@ -1322,6 +1333,18 @@ function collectSelectors(clause: AstClauseLike, allEffects: AnyAstEffect[]): Ar
       selectors.push(effect.selectionSelector);
     }
   }
+  for (const effect of clause.effects) {
+    if (effect.kind === 'modal_choice') {
+      for (const branch of effect.options) {
+        for (const optClause of branch) {
+          if (optClause.selector) selectors.push(optClause.selector);
+          if (optClause.cost && 'selector' in optClause.cost && optClause.cost.selector) {
+            selectors.push(optClause.cost.selector);
+          }
+        }
+      }
+    }
+  }
   return selectors;
 }
 
@@ -1366,7 +1389,7 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
         e =>
           ('target' in e && e.target === 'all_opponent_avatars') ||
           ('player' in e && e.player === 'opponent') ||
-          (e.kind === 'return_to_deck' && e.target === 'random_opponent_hand')
+          (e.kind === 'return_to_deck' && (e.target === 'random_opponent_hand' || e.target === 'opponent_hand_reveal'))
       ) ||
       continuousEffects.some(ce => ce.targetController === 'OPPONENT');
     if (!hasOpponentRef) {
@@ -1457,10 +1480,16 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
     }
   }
 
-  // 6. Quoted card-name target filter (exclude change_name / create_token)
-  const nameTargetText = targetText
+  // 6. Quoted card-name target filter (exclude change_name / create_token / Hospital self-restriction quote)
+  const hasHospitalRestrictEffect = allEffects.some(
+    e => e.kind === 'recover_from_hell' && e.hospitalRestrict === true
+  );
+  let nameTargetText = targetText
     .replace(/(?:เปลี่ยนชื่อ(?:เป็น)?|ถือว่ามีชื่อ)\s*"[^"]+"/g, '')
     .replace(/(?:Token|โทเคน)\s*"[^"]+"/gi, '');
+  if (hasHospitalRestrictEffect) {
+    nameTargetText = nameTargetText.replace(/จากความสามารถ\s*"[^"]+"/g, '');
+  }
   if (/"[^"]+"/.test(nameTargetText) && !isSelfOnlyContinuous) {
     const matched =
       selectors.some(s => Boolean(s.name) || Boolean(s.alternateNames && s.alternateNames.length > 0)) ||

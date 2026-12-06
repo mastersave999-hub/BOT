@@ -1,4 +1,5 @@
 import type { CardInstance } from './types';
+import { cardMatchesName } from './layers';
 
 export interface GemPaymentOptions {
   /** InstanceIds whose Gem is treated as ไร้สี (colorless) by an active continuous aura (e.g. "สภาแบงค์" BT06-061). */
@@ -26,12 +27,53 @@ export function isColorlessGemColor(color: string | null | undefined): boolean {
   return COLORLESS_GEM_COLORS.has(color.trim().toLowerCase());
 }
 
+/**
+ * Resolves printed `#` conditional GEM overrides when paying for a specific target card
+ * (e.g. BT10-045 นักข่าวสาว เดย์วัน: `#เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ Avatar "ตำรวจ" การ์ดใบนี้จะถือว่ามี GEM 5 ไร้สี`).
+ */
+function resolveConditionalCostGemOverride(
+  paymentCard: CardInstance,
+  targetCard?: CardInstance
+): { gem: number; color: string } | null {
+  if (!targetCard || targetCard.card.type !== 'Avatar') return null;
+  const text = paymentCard.card.mainEffect ?? '';
+  if (!text) return null;
+  const regex = /#เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*"([^"]+)"\s*การ์ดใบนี้จะถือว่ามี\s*GEM\s*(\d+)\s*(ไร้สี|สี[^\s]+)/g;
+  for (const match of text.matchAll(regex)) {
+    const requiredName = match[1].trim();
+    const gemValue = Number(match[2]);
+    const rawColor = match[3].trim();
+    if (!requiredName || !Number.isFinite(gemValue)) continue;
+    if (cardMatchesName(targetCard, requiredName, false)) {
+      const normalizedColor = isColorlessGemColor(rawColor)
+        ? 'ไร้สี'
+        : rawColor.replace(/^สี/, '');
+      return { gem: Math.max(0, gemValue), color: normalizedColor };
+    }
+  }
+  return null;
+}
+
+export function getEffectiveGemValue(
+  paymentCard: CardInstance,
+  targetCard?: CardInstance
+): number {
+  const override = resolveConditionalCostGemOverride(paymentCard, targetCard);
+  if (override !== null) return override.gem;
+  return Math.max(0, paymentCard.card.gem ?? 0);
+}
+
 export function resolveEffectiveGemColor(
   paymentCard: CardInstance,
-  options: GemPaymentOptions = {}
+  options: GemPaymentOptions = {},
+  targetCard?: CardInstance
 ): string {
   if (options.colorlessGemInstanceIds?.has(paymentCard.instanceId)) {
     return 'ไร้สี';
+  }
+  const override = resolveConditionalCostGemOverride(paymentCard, targetCard);
+  if (override !== null) {
+    return override.color;
   }
   const rawGemColor = paymentCard.card.gemColor?.trim();
   if (rawGemColor) {
@@ -44,10 +86,15 @@ export function resolveEffectiveGemColor(
 
 export function resolveEffectiveGemColors(
   paymentCard: CardInstance,
-  options: GemPaymentOptions = {}
+  options: GemPaymentOptions = {},
+  targetCard?: CardInstance
 ): string[] {
   if (options.colorlessGemInstanceIds?.has(paymentCard.instanceId)) {
     return ['ไร้สี'];
+  }
+  const override = resolveConditionalCostGemOverride(paymentCard, targetCard);
+  if (override !== null) {
+    return [override.color];
   }
   const printedMulti = paymentCard.card.gemColors
     ?.map(c => c.trim())
@@ -56,7 +103,7 @@ export function resolveEffectiveGemColors(
   if (printedMulti && printedMulti.length > 0) {
     return printedMulti;
   }
-  return [resolveEffectiveGemColor(paymentCard, options)];
+  return [resolveEffectiveGemColor(paymentCard, options, targetCard)];
 }
 
 export function getGemPaymentCardUnavailableReason(
@@ -75,10 +122,10 @@ export function getGemPaymentCardUnavailableReason(
     return 'การ์ดประเภทนี้ไม่สามารถใช้จ่าย GEM Cost ได้';
   }
 
-  const gem = paymentCard.card.gem ?? 0;
+  const gem = getEffectiveGemValue(paymentCard, targetCard);
   if (!Number.isFinite(gem) || gem < 1) return 'GEM 0 ไม่สามารถใช้จ่าย Cost ได้';
 
-  const gemColors = resolveEffectiveGemColors(paymentCard, options);
+  const gemColors = resolveEffectiveGemColors(paymentCard, options, targetCard);
   const targetColor = targetCard.card.color?.trim() ?? '';
   if (!gemColors.includes('ไร้สี') && !gemColors.includes(targetColor)) {
     return gemColors.length > 1
@@ -101,11 +148,15 @@ export function isCardEligibleForGemPayment(
   return getGemPaymentCardUnavailableReason(paymentCard, targetCard, options) === null;
 }
 
-export function getSelectedGemTotal(hand: CardInstance[], selectedIds: string[]): number {
+export function getSelectedGemTotal(
+  hand: CardInstance[],
+  selectedIds: string[],
+  targetCard?: CardInstance
+): number {
   const selectedIdSet = new Set(selectedIds);
   return hand.reduce(
     (total, card) =>
-      selectedIdSet.has(card.instanceId) ? total + Math.max(0, card.card.gem ?? 0) : total,
+      selectedIdSet.has(card.instanceId) ? total + getEffectiveGemValue(card, targetCard) : total,
     0
   );
 }
@@ -128,11 +179,12 @@ export function trimGemPaymentToMinimal(
     .map(id => byId.get(id))
     .filter((card): card is CardInstance => !!card && isCardEligibleForGemPayment(card, targetCard, options));
   const removed = new Set<string>();
-  let total = selected.reduce((sum, card) => sum + (card.card.gem ?? 0), 0);
-  const ascending = [...selected].sort((left, right) => (left.card.gem ?? 0) - (right.card.gem ?? 0));
+  let total = selected.reduce((sum, card) => sum + getEffectiveGemValue(card, targetCard), 0);
+  const ascending = [...selected].sort((left, right) => getEffectiveGemValue(left, targetCard) - getEffectiveGemValue(right, targetCard));
   for (const card of ascending) {
-    if (total - (card.card.gem ?? 0) < requiredCost) break;
-    total -= card.card.gem ?? 0;
+    const gem = getEffectiveGemValue(card, targetCard);
+    if (total - gem < requiredCost) break;
+    total -= gem;
     removed.add(card.instanceId);
   }
   return selectedIds.filter(id => !removed.has(id));
@@ -151,16 +203,16 @@ export function validateGemPayment(
     !hand.some(card => card.instanceId === targetCard.instanceId) ||
     (targetCard.card.type !== 'Avatar' && targetCard.card.type !== 'Construct') ||
     new Set(selectedIds).size !== selectedIds.length
-  ) return { ...invalid, total: getSelectedGemTotal(hand, selectedIds) };
+  ) return { ...invalid, total: getSelectedGemTotal(hand, selectedIds, targetCard) };
 
   if (requiredCost === 0) return { valid: selectedIds.length === 0, total: 0, exactGemPaid: false };
 
   const paymentCards = selectedIds.map(instanceId => hand.find(card => card.instanceId === instanceId));
   if (paymentCards.some(card => !card || !isCardEligibleForGemPayment(card, targetCard, options))) {
-    return { ...invalid, total: getSelectedGemTotal(hand, selectedIds) };
+    return { ...invalid, total: getSelectedGemTotal(hand, selectedIds, targetCard) };
   }
 
-  const selectedTotal = paymentCards.reduce((sum, card) => sum + (card?.card.gem ?? 0), 0);
+  const selectedTotal = paymentCards.reduce((sum, card) => sum + (card ? getEffectiveGemValue(card, targetCard) : 0), 0);
   if (selectedTotal < requiredCost) {
     return { ...invalid, total: selectedTotal };
   }
@@ -168,7 +220,7 @@ export function validateGemPayment(
   // Rule Book 3.2 pp.6–7, 17 (minimal-payment constraint): once Cost is covered,
   // no unnecessary extra card may be discarded (e.g. Cost 4 allows GEM 3 + GEM 2,
   // but rejects GEM 4 + GEM 1).
-  const smallestGem = Math.min(...paymentCards.map(card => card?.card.gem ?? 0));
+  const smallestGem = Math.min(...paymentCards.map(card => (card ? getEffectiveGemValue(card, targetCard) : 0)));
   if (selectedTotal - smallestGem >= requiredCost) {
     return { ...invalid, total: selectedTotal };
   }
@@ -198,7 +250,7 @@ export function canPayCost(
 
   const candidates = hand
     .filter(card => isCardEligibleForGemPayment(card, targetCard, options))
-    .sort((left, right) => (right.card.gem ?? 0) - (left.card.gem ?? 0))
+    .sort((left, right) => getEffectiveGemValue(right, targetCard) - getEffectiveGemValue(left, targetCard))
     .slice(0, 16);
 
   const count = candidates.length;
@@ -207,7 +259,7 @@ export function canPayCost(
     let smallestGem = Number.POSITIVE_INFINITY;
     for (let index = 0; index < count; index += 1) {
       if ((mask & (1 << index)) === 0) continue;
-      const gem = candidates[index].card.gem ?? 0;
+      const gem = getEffectiveGemValue(candidates[index], targetCard);
       total += gem;
       if (gem < smallestGem) smallestGem = gem;
     }

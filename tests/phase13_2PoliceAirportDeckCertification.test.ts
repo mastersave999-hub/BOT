@@ -1,0 +1,734 @@
+import { readFileSync } from 'node:fs';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Card, CardInstance, GameState, PlayerState } from '../src/engine/types';
+import { classifyCard } from '../src/engine/hybridMode';
+import { activateRegisteredCardTextAbility } from '../src/engine/cardTextAdapter';
+import { recomputeContinuousEffects } from '../src/engine/continuousEffects';
+import { declareAttack } from '../src/engine/combatKeywords';
+import { resolveTopDeckGuess } from '../src/engine/effectResolver';
+import { getEffectiveGemValue, validateGemPayment } from '../src/engine/gemPayment';
+import { isHospitalRestrictedThisTurn, payGemAndPlayFromHand } from '../src/engine/gameRules';
+import { deriveLegalActivatedAbilities } from '../src/engine/legalActions';
+import { resolveModalChoice } from '../src/engine/modalChoice';
+import { redactLifeCardsForViewer } from '../src/engine/multiplayer';
+import { findDestructionReplacementCandidates, resolveDestructionReplacement } from '../src/engine/replacement';
+import { resolvePendingInteractiveTrigger } from '../src/engine/triggerEngine';
+import { executeDrawPhase } from '../src/engine/turnEngine';
+import { normalizeCardText, validateCompiledAst } from '../src/engine/ai/effectAst';
+import { EffectCache, InMemoryLruEffectCacheStore } from '../src/engine/ai/effectCache';
+import { analyzeAstClauseRequirements, isActivatedAstClause } from '../src/engine/ai/astEngineAdapter';
+import {
+  VERIFIED_AI_CARD_REGISTRY,
+  listAutoVerifiedPrintIds,
+  resolveCertifiedExecutionMode
+} from '../src/engine/ai/executionMode';
+import {
+  attemptActivatedClauseExecution,
+  attemptInteractivePlacementResolution,
+  resetRuntimeFallbackForTests
+} from '../src/engine/ai/runtimeFallback';
+import {
+  VERIFIED_STATIC_AST_REGISTRY,
+  getVerifiedStaticAst,
+  listVerifiedStaticAstPrintIds,
+  resolveCardUiExecutionStatus,
+  toRawAiEffectAst
+} from '../src/engine/ai/verifiedStaticAsts';
+import { CardDetailModal } from '../src/components/game/CardDetailModal';
+
+const REAL_CARD_DB = JSON.parse(
+  readFileSync(new URL('../cards_clean.json', import.meta.url), 'utf8')
+) as Card[];
+
+const CARD_BY_PRINT_ID = new Map<string, Card>();
+for (const card of REAL_CARD_DB) {
+  if (!CARD_BY_PRINT_ID.has(card.printId)) {
+    CARD_BY_PRINT_ID.set(card.printId, card);
+  }
+}
+
+function realCard(printId: string): Card {
+  const found = CARD_BY_PRINT_ID.get(printId);
+  if (!found) throw new Error(`Real card not found in cards_clean.json: ${printId}`);
+  return found;
+}
+
+function makeInstance(
+  card: Card,
+  instanceId: string,
+  ownerId: string,
+  overrides: Partial<CardInstance> = {}
+): CardInstance {
+  return {
+    instanceId,
+    card,
+    ownerId,
+    originalOwnerId: ownerId,
+    controllerId: ownerId,
+    isRested: false,
+    isFaceUp: true,
+    layerModifiers: [],
+    attachedInstances: [],
+    ...overrides
+  };
+}
+
+function makeFillerAvatar(
+  instanceId: string,
+  ownerId: string,
+  overrides: Partial<Card> = {},
+  instanceOverrides: Partial<CardInstance> = {}
+): CardInstance {
+  const baseCard: Card = {
+    ...realCard('BT01-007'),
+    name: 'นักรบทดสอบ',
+    mainEffect: '',
+    symbol: 'คน',
+    color: 'แดง',
+    cost: 2,
+    power: 2,
+    type: 'Avatar',
+    subtype: null,
+    ...overrides
+  };
+  return makeInstance(baseCard, instanceId, ownerId, instanceOverrides);
+}
+
+function makeLifeCards(ownerId: string, faceUpCount: number): CardInstance[] {
+  const lifeBase = realCard('KD02-023');
+  return Array.from({ length: 5 }, (_, idx) =>
+    makeInstance(lifeBase, `${ownerId}-life-${idx}`, ownerId, {
+      isFaceUp: idx < faceUpCount
+    })
+  );
+}
+
+function makePlayer(id: string, overrides: Partial<PlayerState> = {}): PlayerState {
+  return {
+    id,
+    name: id.toUpperCase(),
+    seat: id === 'p1' ? 0 : 1,
+    deck: Array.from({ length: 12 }, (_, idx) => makeFillerAvatar(`${id}-deck-${idx}`, id)),
+    hand: [],
+    lifeDeck: makeLifeCards(id, 0),
+    avatarZone: [],
+    constructZone: [],
+    magicZone: [],
+    hell: [],
+    darkDimension: [],
+    isCritical: false,
+    reactMagicBudget: { ownTurnRemaining: 1, opponentTurnRemaining: 1 },
+    usedMagicTypesThisTurn: new Set(),
+    hasPerformedNormalSummon: false,
+    isDefeated: false,
+    ...overrides
+  };
+}
+
+function makeState(
+  p1Overrides: Partial<PlayerState> = {},
+  p2Overrides: Partial<PlayerState> = {},
+  stateOverrides: Partial<GameState> = {}
+): GameState {
+  return {
+    id: 'phase13-2-airport-police',
+    mode: 'DUEL',
+    turnNumber: 3,
+    roundNumber: 2,
+    currentTurnPlayerIndex: 0,
+    playerOrder: ['p1', 'p2'],
+    currentPhase: 'MAIN',
+    players: {
+      p1: makePlayer('p1', p1Overrides),
+      p2: makePlayer('p2', p2Overrides)
+    },
+    landMagicZone: null,
+    limbo: [],
+    eventLog: [],
+    gameEvents: [],
+    activeContinuousEffects: [],
+    delayedTriggers: [],
+    stateRevision: 1,
+    ...stateOverrides
+  };
+}
+
+const POLICE_AIRPORT_V2_ENGINE_VERIFIED_IDS = [
+  'B2SA-008', 'BT01-041', 'BT02-054', 'BT05-054', 'BT07-035', 'CC01-048', 'CC01-052', 'CC02-040',
+  'CC03-019', 'CC03-020', 'CC03-044', 'CC03-051', 'CC03-058', 'PRMO-049', 'KD02-023', 'KD02-024',
+  'SD02-021', 'SD02-022',
+  // Upgraded to Tier 1 in Phase 13.2:
+  'BT07-034', 'BT10-045'
+] as const;
+
+const CERTIFIED_IN_PHASE_13_2 = [
+  'CC01-042',
+  'PRMO-050',
+  'BT07-074',
+  'BT07-008',
+  'BT05-038'
+] as const;
+
+const MANUAL_DECK_IDS = ['BT01-042'] as const;
+
+const throwingFetchCompile = async (printId: string) => {
+  throw new Error(`Zero-API violation: unexpected network fetch for ${printId}`);
+};
+
+describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาดตระเวนสนามบิน V.2") & Equipped Inspection UX', () => {
+  let emptyCache: EffectCache;
+
+  beforeEach(() => {
+    resetRuntimeFallbackForTests();
+    emptyCache = new EffectCache(new InMemoryLruEffectCacheStore(32));
+  });
+
+  // =========================================================================
+  // 1. Full 26-Card Deck Readiness & 81-Card 1-to-1 Registry Consistency
+  // =========================================================================
+  describe('1. Full 26-Card Deck Readiness & Registry Integrity', () => {
+    it('confirms 25/26 unique cards (96.2%) execute synchronously at 0ms / Zero-API and 1 stays MANUAL', () => {
+      let autoCount = 0;
+      let manualCount = 0;
+
+      for (const id of POLICE_AIRPORT_V2_ENGINE_VERIFIED_IDS) {
+        const card = realCard(id);
+        expect(classifyCard(card).status, `${id} should be VERIFIED_WORKING`).toBe('VERIFIED_WORKING');
+        const uiStatus = resolveCardUiExecutionStatus(card);
+        expect(uiStatus.tier).toBe('ENGINE_VERIFIED');
+        expect(uiStatus.isAuto).toBe(true);
+        autoCount += 1;
+      }
+
+      for (const id of CERTIFIED_IN_PHASE_13_2) {
+        const card = realCard(id);
+        const staticAst = getVerifiedStaticAst(card);
+        expect(staticAst, `${id} must have a valid static AST`).not.toBeNull();
+        expect(resolveCertifiedExecutionMode(card, toRawAiEffectAst(staticAst!)).mode).toBe('AUTO_VERIFIED');
+        const uiStatus = resolveCardUiExecutionStatus(card);
+        expect(uiStatus.tier).toBe('AUTO_VERIFIED');
+        expect(uiStatus.isAuto).toBe(true);
+        autoCount += 1;
+      }
+
+      for (const id of MANUAL_DECK_IDS) {
+        const card = realCard(id);
+        expect(classifyCard(card).status).toBe('UNSUPPORTED');
+        expect(getVerifiedStaticAst(card)).toBeNull();
+        const uiStatus = resolveCardUiExecutionStatus(card);
+        expect(uiStatus.tier).toBe('MANUAL');
+        expect(uiStatus.isAuto).toBe(false);
+        manualCount += 1;
+      }
+
+      expect(autoCount).toBe(25);
+      expect(manualCount).toBe(1);
+      expect(autoCount + manualCount).toBe(26);
+    });
+
+    it('ensures VERIFIED_AI_CARD_REGISTRY and VERIFIED_STATIC_AST_REGISTRY match 1-to-1 with 81 entries', () => {
+      const registryIds = listAutoVerifiedPrintIds().sort();
+      const staticIds = listVerifiedStaticAstPrintIds().sort();
+      expect(registryIds).toHaveLength(81);
+      expect(staticIds).toHaveLength(81);
+      expect(staticIds).toEqual(registryIds);
+
+      const phase13_2Registered = registryIds
+        .filter(id => VERIFIED_AI_CARD_REGISTRY[id]?.verifiedBy === 'phase13_2')
+        .sort();
+      expect(phase13_2Registered).toEqual([...CERTIFIED_IN_PHASE_13_2].sort());
+    });
+  });
+
+  // =========================================================================
+  // 2. Five Newly AUTO_VERIFIED Cards — E2E Real GameState (0ms / Zero-API)
+  // =========================================================================
+  describe('2. Five Newly AUTO_VERIFIED Cards (Real GameState, Empty Cache)', () => {
+    it('CC01-042 (พรของอิศวร): executes Option 0 (fillHandTo 5), Option 1 (destroy upTo 2 — picks 1 or 2), and Option 2 (recover 2 ANY from Hell)', async () => {
+      const spell0 = makeInstance(realCard('CC01-042'), 'cc01-042-0', 'p1');
+      const fillerHandA = makeFillerAvatar('h-a', 'p1');
+      const fillerHandB = makeFillerAvatar('h-b', 'p1');
+      const state0 = makeState({ hand: [spell0, fillerHandA, fillerHandB] });
+
+      // Option 0: 2 other cards in hand -> draw 3 to reach 5
+      const res0 = await attemptInteractivePlacementResolution(state0, spell0, {
+        actorId: 'p1',
+        selectedModalOptionIndex: 0,
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(res0.outcome).toBe('EXECUTED');
+      expect(res0.state.players.p1.hand.some(c => c.instanceId === 'cc01-042-0')).toBe(true);
+      // 3 cards originally in hand (spell0 counted excluded only in preflight; hand had 3 before spell cleanup -> draws up to 5)
+      expect(res0.state.players.p1.hand.length).toBeGreaterThanOrEqual(5);
+
+      // Option 0 preflight marks legal: false when hand already has >= 5 other cards (while Option 1 has a legal target)
+      const fullHand = Array.from({ length: 5 }, (_, idx) => makeFillerAvatar(`full-${idx}`, 'p1'));
+      const fullState = makeState(
+        { hand: [spell0, ...fullHand] },
+        { avatarZone: [makeFillerAvatar('opp-legal-1', 'p2')] }
+      );
+      const fullReq = analyzeAstClauseRequirements(fullState, getVerifiedStaticAst(spell0.card)!, 0, {
+        actorId: 'p1',
+        sourceInstanceId: spell0.instanceId,
+        sourceCardType: 'Magic'
+      });
+      expect(fullReq.status).toBe('NEEDS_INPUT');
+      expect(fullReq.modalPrompt?.options[0]?.legal).toBe(false);
+
+      // Option 1: upTo 2 enemy Avatars — inspect minCount = 1, requiredCount = 2; destroy ONLY 1 or 2 targets
+      const opp1 = makeFillerAvatar('opp-av-1', 'p2');
+      const opp2 = makeFillerAvatar('opp-av-2', 'p2');
+      const opp3 = makeFillerAvatar('opp-av-3', 'p2');
+      const spell1 = makeInstance(realCard('CC01-042'), 'cc01-042-1', 'p1');
+      const state1 = makeState(
+        { magicZone: [spell1] },
+        { avatarZone: [opp1, opp2, opp3] }
+      );
+      const req1Prompt = analyzeAstClauseRequirements(state1, getVerifiedStaticAst(spell1.card)!, 0, {
+        actorId: 'p1',
+        sourceInstanceId: spell1.instanceId,
+        sourceCardType: 'Magic',
+        selectedModalOptionIndex: 1
+      });
+      expect(req1Prompt.status).toBe('NEEDS_INPUT');
+      expect(req1Prompt.targetPrompt?.minCount).toBe(1);
+      expect(req1Prompt.targetPrompt?.requiredCount).toBe(2);
+
+      const res1Single = await attemptInteractivePlacementResolution(state1, spell1, {
+        actorId: 'p1',
+        selectedModalOptionIndex: 1,
+        selectedTargetIds: ['opp-av-2'],
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(res1Single.outcome).toBe('EXECUTED');
+      expect(res1Single.state.players.p2.avatarZone.map(a => a.instanceId)).toEqual(['opp-av-1', 'opp-av-3']);
+      expect(res1Single.state.players.p2.hell.map(a => a.instanceId)).toContain('opp-av-2');
+
+      const res1Double = await attemptInteractivePlacementResolution(state1, spell1, {
+        actorId: 'p1',
+        selectedModalOptionIndex: 1,
+        selectedTargetIds: ['opp-av-1', 'opp-av-3'],
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(res1Double.outcome).toBe('EXECUTED');
+      expect(res1Double.state.players.p2.avatarZone.map(a => a.instanceId)).toEqual(['opp-av-2']);
+
+      // Option 2: recover 2 ANY cards (Avatar + Magic/Construct) from Hell to hand
+      const hellMagic = makeInstance(realCard('CC01-048'), 'hell-mod-1', 'p1');
+      const hellAvatar = makeFillerAvatar('hell-av-1', 'p1');
+      const hellExtra = makeFillerAvatar('hell-av-2', 'p1');
+      const spell2 = makeInstance(realCard('CC01-042'), 'cc01-042-2', 'p1');
+      const state2 = makeState({
+        magicZone: [spell2],
+        hell: [hellMagic, hellAvatar, hellExtra]
+      });
+      const res2 = await attemptInteractivePlacementResolution(state2, spell2, {
+        actorId: 'p1',
+        selectedModalOptionIndex: 2,
+        selectedTargetIds: ['hell-mod-1', 'hell-av-1'],
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(res2.outcome).toBe('EXECUTED');
+      expect(res2.state.players.p1.hand.map(c => c.instanceId)).toEqual(
+        expect.arrayContaining(['hell-mod-1', 'hell-av-1'])
+      );
+      expect(res2.state.players.p1.hell.map(c => c.instanceId)).toEqual(['hell-av-2']);
+    });
+
+    it('PRMO-050 (โรงบาล): discards 1 card Cost, recovers Cost <= 3 Avatar from Hell, and blocks same-name summon & abilities this turn', async () => {
+      const hospital = makeInstance(realCard('PRMO-050'), 'hosp-1', 'p1');
+      const handCost = makeFillerAvatar('cost-card', 'p1');
+      const policeCopy = makeInstance(realCard('BT07-008'), 'police-in-hand', 'p1');
+      const hellCost3 = makeInstance(realCard('BT07-008'), 'hell-police-1', 'p1'); // Cost 2 <= 3
+      const hellTooCostly = makeInstance(realCard('BT07-008'), 'hell-high-cost', 'p1', {
+        card: { ...realCard('BT07-008'), cost: 5, name: 'หุ่นยักษ์แพง' }
+      });
+
+      const state = makeState(
+        {
+          hand: [handCost, policeCopy],
+          hell: [hellCost3, hellTooCostly]
+        },
+        {},
+        { landMagicZone: hospital }
+      );
+
+      const result = await attemptActivatedClauseExecution(state, hospital, 0, {
+        actorId: 'p1',
+        costInstanceIds: ['cost-card'],
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(result.outcome).toBe('EXECUTED');
+      expect(result.state.players.p1.hell.map(c => c.instanceId)).toContain('cost-card');
+      expect(result.state.players.p1.hand.map(c => c.instanceId)).toContain('hell-police-1');
+      expect(isHospitalRestrictedThisTurn(result.state, 'p1', realCard('BT07-008').name)).toBe(true);
+
+      // Same-name copy cannot be summoned or activate abilities this turn
+      const summonAttempt = payGemAndPlayFromHand(result.state, 'p1', 'police-in-hand', []);
+      expect(summonAttempt.ok).toBe(false);
+
+      const copyOnField = makeInstance(realCard('BT07-008'), 'police-on-field', 'p1');
+      const fieldState: GameState = {
+        ...result.state,
+        players: {
+          ...result.state.players,
+          p1: {
+            ...result.state.players.p1,
+            avatarZone: [copyOnField]
+          }
+        }
+      };
+      const reqRestricted = analyzeAstClauseRequirements(fieldState, getVerifiedStaticAst(copyOnField.card)!, 0, {
+        actorId: 'p1',
+        sourceInstanceId: copyOnField.instanceId,
+        sourceCardType: 'Avatar'
+      });
+      expect(reqRestricted.status).toBe('UNAVAILABLE');
+      expect(reqRestricted.code).toBe('HOSPITAL_RESTRICTED');
+    });
+
+    it('BT07-074 (ไม่นะ มณโท !): resolves automatically at 0ms in executeDrawPhase (1 match) and queues PendingInteractiveTrigger (2+ matches)', () => {
+      const lifeCard = makeInstance(realCard('BT07-074'), 'bt07-074-life', 'p1', { isFaceUp: true });
+      const lowCostA = makeFillerAvatar('hell-low-1', 'p1', { name: 'พลทหาร 1', cost: 2 });
+      const highCost = makeFillerAvatar('hell-high', 'p1', { name: 'บอสแพง', cost: 4 });
+
+      // Single legal Cost <= 2 Avatar -> immediate automatic summon during Draw Phase
+      const singleState = makeState(
+        {
+          lifeDeck: [lifeCard, ...makeLifeCards('p1', 0).slice(1)],
+          pendingLifeEffects: ['bt07-074-life'],
+          hell: [lowCostA, highCost]
+        },
+        {},
+        { currentPhase: 'DRAW' }
+      );
+      const afterSingleDraw = executeDrawPhase(singleState);
+      expect(afterSingleDraw.currentPhase).toBe('MAIN');
+      expect(afterSingleDraw.players.p1.avatarZone.map(a => a.instanceId)).toContain('hell-low-1');
+      expect(afterSingleDraw.players.p1.hell.map(a => a.instanceId)).toEqual(['hell-high']);
+
+      // Multiple legal Cost <= 2 Avatars -> PendingInteractiveTrigger queue + interactive choice resolution
+      const lowCostB = makeFillerAvatar('hell-low-2', 'p1', { name: 'พลทหาร 2', cost: 1 });
+      const multiState = makeState(
+        {
+          lifeDeck: [lifeCard, ...makeLifeCards('p1', 0).slice(1)],
+          pendingLifeEffects: ['bt07-074-life'],
+          hell: [lowCostA, lowCostB, highCost]
+        },
+        {},
+        { currentPhase: 'DRAW' }
+      );
+      const afterMultiDraw = executeDrawPhase(multiState);
+      expect(afterMultiDraw.pendingInteractiveTriggers).toHaveLength(1);
+      const pending = afterMultiDraw.pendingInteractiveTriggers![0];
+      expect(pending.card.printId).toBe('BT07-074');
+      expect(pending.promptKind).toBe('TARGET');
+
+      const resolved = resolvePendingInteractiveTrigger(afterMultiDraw, pending.id, {
+        actorId: 'p1',
+        selectedTargetIds: ['hell-low-2']
+      });
+      expect(resolved.ok).toBe(true);
+      expect(resolved.status).toBe('RESOLVED');
+      expect(resolved.state.players.p1.avatarZone.map(a => a.instanceId)).toContain('hell-low-2');
+      expect(resolved.state.players.p1.hell.map(a => a.instanceId)).toContain('hell-low-1');
+      expect(resolved.state.pendingInteractiveTriggers).toBeUndefined();
+    });
+
+    it('BT07-008 (ตำรวจไซบอร์ค จ่านิ่ง): opponent draws 1 (works from 0-card hand), opens zero-leak reveal modal, and places chosen card on Deck top', async () => {
+      const sgt = makeInstance(realCard('BT07-008'), 'bt07-008-1', 'p1');
+      const oppDeckTop = makeFillerAvatar('opp-deck-top', 'p2', { name: 'การ์ดใบบนสุดอีกฝ่าย' });
+      const oppDeckSecond = makeFillerAvatar('opp-deck-2', 'p2', { name: 'การ์ดใบที่สองอีกฝ่าย' });
+      const state = makeState(
+        { avatarZone: [sgt] },
+        { hand: [], deck: [oppDeckTop, oppDeckSecond] }
+      );
+
+      // Even with empty opponent hand at activation time, preflight passes because Clause draws 1 for opponent
+      const res = await attemptActivatedClauseExecution(state, sgt, 0, {
+        actorId: 'p1',
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(res.outcome).toBe('EXECUTED');
+      // Single-card hand is resolved deterministically onto Deck top without opening a modal
+      expect(res.state.players.p2.deck[0].instanceId).toBe('opp-deck-top');
+      expect(res.state.players.p2.hand).toHaveLength(0);
+
+      // Multi-card hand branch: opponent starts with 1 hidden card + draws 1 -> opens OPPONENT_HAND_REVEAL_TO_DECK_TOP
+      const sgt2 = makeInstance(realCard('BT07-008'), 'bt07-008-2', 'p1');
+      const oppSecret = makeFillerAvatar('opp-secret', 'p2', { name: 'ความลับในมืออีกฝ่าย' });
+      const state2 = makeState(
+        { avatarZone: [sgt2] },
+        { hand: [oppSecret], deck: [oppDeckTop, oppDeckSecond] }
+      );
+      const res2 = await attemptActivatedClauseExecution(state2, sgt2, 0, {
+        actorId: 'p1',
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(res2.outcome).toBe('EXECUTED');
+      expect(res2.state.pendingModalChoice?.kind).toBe('OPPONENT_HAND_REVEAL_TO_DECK_TOP');
+      expect(res2.state.pendingModalChoice?.authorizedViewerId).toBe('p2');
+      expect(res2.state.pendingModalChoice?.options).toHaveLength(2);
+
+      // Zero-leak multiplayer redaction: p1 cannot read option card names while p2 sees real names
+      const redactedForP1 = redactLifeCardsForViewer(res2.state, 'p1');
+      expect(redactedForP1.pendingModalChoice?.options.some(o => o.label.includes('ความลับในมืออีกฝ่าย'))).toBe(false);
+      const viewForP2 = redactLifeCardsForViewer(res2.state, 'p2');
+      expect(viewForP2.pendingModalChoice?.options.some(o => o.label.includes('ความลับในมืออีกฝ่าย'))).toBe(true);
+
+      // Opponent resolves modal picking the first legal option (index 1 -> 'opp-secret') -> placed face-down on Deck top
+      const modalDone = resolveModalChoice(
+        res2.state,
+        'p2',
+        res2.state.pendingModalChoice!.options[0].index,
+        res2.state.pendingModalChoice!.expectedRevision
+      );
+      expect(modalDone.ok).toBe(true);
+      expect(modalDone.state.players.p2.deck[0].instanceId).toBe('opp-secret');
+      expect(modalDone.state.players.p2.deck[0].isFaceUp).toBe(false);
+      expect(modalDone.state.players.p2.hand.map(c => c.instanceId)).toEqual(['opp-deck-top']);
+    });
+
+    it('BT05-038 (ผู้โดยสาร Super Air): registers continuous replacement + untargetable aura (no broken activate button) only while Super Air is on Avatar Zone', async () => {
+      const passenger = makeInstance(realCard('BT05-038'), 'bt05-038-1', 'p1');
+      const staticAst = getVerifiedStaticAst(passenger.card)!;
+      expect(staticAst.clauses.some(isActivatedAstClause)).toBe(false);
+      expect(validateCompiledAst(toRawAiEffectAst(staticAst), normalizeCardText(passenger.card.mainEffect), 'BT05-038').ok).toBe(true);
+
+      const superAir = makeFillerAvatar('super-air-1', 'p1', { name: 'เครื่องบิน Super Air', cost: 5, power: 5, symbol: 'หุ่นยนต์' });
+      const attacker = makeFillerAvatar('opp-atk', 'p2', { name: 'ผู้โจมตี', power: 6 });
+
+      const baseState = makeState(
+        { avatarZone: [passenger, superAir] },
+        { avatarZone: [attacker] },
+        { currentTurnPlayerIndex: 1, currentPhase: 'BATTLE' }
+      );
+      const placed = await attemptInteractivePlacementResolution(baseState, passenger, {
+        actorId: 'p1',
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(placed.outcome).toBe('EXECUTED');
+      const withAuras = recomputeContinuousEffects(placed.state);
+
+      // Untargetable while Super Air is on own Avatar Zone
+      const blockedAttack = declareAttack(withAuras, attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p1',
+        instanceId: passenger.instanceId
+      });
+      expect(blockedAttack).toBeNull();
+
+      // Destruction replacement candidate for "เครื่องบิน Super Air"
+      const candidates = findDestructionReplacementCandidates(withAuras, superAir, 'p1');
+      expect(candidates.some(c => c.substituteInstanceId === passenger.instanceId)).toBe(true);
+
+      const withPendingReplacement: GameState = {
+        ...withAuras,
+        pendingDestructionReplacement: {
+          targetCardId: superAir.instanceId,
+          targetOwnerId: 'p1',
+          decisionPlayerId: 'p1',
+          actorId: 'p2',
+          destination: 'hell',
+          effectMove: true,
+          cause: 'EFFECT',
+          candidates,
+          expectedRevision: withAuras.stateRevision
+        }
+      };
+      const replaced = resolveDestructionReplacement(withPendingReplacement, 'p1', {
+        choice: 'SUBSTITUTE',
+        substituteInstanceId: passenger.instanceId
+      });
+      expect(replaced.ok).toBe(true);
+      expect(replaced.state.players.p1.avatarZone.map(a => a.instanceId)).toEqual(['super-air-1']);
+      expect(replaced.state.players.p1.hell.map(a => a.instanceId)).toContain('bt05-038-1');
+
+      // Once Super Air is absent, a surviving BT05-038 IS attackable
+      const noSuperAirState = recomputeContinuousEffects({
+        ...withAuras,
+        players: {
+          ...withAuras.players,
+          p1: { ...withAuras.players.p1, avatarZone: withAuras.players.p1.avatarZone.filter(a => a.instanceId === passenger.instanceId) }
+        }
+      });
+      const allowedAttack = declareAttack(noSuperAirState, attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p1',
+        instanceId: passenger.instanceId
+      });
+      expect(allowedAttack).not.toBeNull();
+    });
+  });
+
+  // =========================================================================
+  // 3. Tier 1 VERIFIED_WORKING Upgrades (BT07-034, BT10-045)
+  // =========================================================================
+  describe('3. Tier 1 VERIFIED_WORKING Upgrades (BT07-034 & BT10-045)', () => {
+    it('BT07-034 (ตำรวจนอกเครื่องแบบ ไซเฮย์): opens top-deck guess, summons self on hit and discards self on miss', () => {
+      const saihey = makeInstance(realCard('BT07-034'), 'bt07-034-1', 'p1');
+      const oppTopMagic = makeInstance(realCard('CC01-048'), 'opp-top-magic', 'p2');
+      const oppSecond = makeFillerAvatar('opp-second', 'p2');
+
+      const stateHit = makeState(
+        { hand: [saihey] },
+        { deck: [oppTopMagic, oppSecond] }
+      );
+      const handAbilities = deriveLegalActivatedAbilities(stateHit, 'p1', saihey, 'hand');
+      expect(handAbilities.some(a => a.canActivate)).toBe(true);
+      const actHit = activateRegisteredCardTextAbility(stateHit, saihey.instanceId, handAbilities[0].abilityIndex, {
+        actorId: 'p1'
+      });
+      expect(actHit.ok).toBe(true);
+      expect(actHit.state.pendingTopDeckGuess?.targetPlayerId).toBe('p2');
+
+      const hitResolved = resolveTopDeckGuess(actHit.state, 'p1', 'Magic', actHit.state.pendingTopDeckGuess!.expectedRevision);
+      expect(hitResolved.ok).toBe(true);
+      expect(hitResolved.state.players.p1.avatarZone.map(a => a.instanceId)).toContain('bt07-034-1');
+      expect(hitResolved.state.players.p2.hell.map(c => c.instanceId)).toContain('opp-top-magic');
+
+      // Miss branch: wrong type -> keeps opp top deck card intact & discards Saihey to Hell
+      const saiheyMiss = makeInstance(realCard('BT07-034'), 'bt07-034-miss', 'p1');
+      const stateMiss = makeState(
+        { hand: [saiheyMiss] },
+        { deck: [oppTopMagic, oppSecond] }
+      );
+      const actMiss = activateRegisteredCardTextAbility(stateMiss, saiheyMiss.instanceId, handAbilities[0].abilityIndex, {
+        actorId: 'p1'
+      });
+      expect(actMiss.ok).toBe(true);
+      const missResolved = resolveTopDeckGuess(actMiss.state, 'p1', 'Avatar', actMiss.state.pendingTopDeckGuess!.expectedRevision);
+      expect(missResolved.ok).toBe(true);
+      expect(missResolved.state.players.p1.hell.map(c => c.instanceId)).toContain('bt07-034-miss');
+      expect(missResolved.state.players.p2.deck[0].instanceId).toBe('opp-top-magic');
+    });
+
+    it('BT10-045 (นักข่าวสาว เดย์วัน): conditional GEM 5 colorless override, used-as-cost scout, face-up opp top-deck aura + redaction, and untargetable aura', () => {
+      const dayOne = makeInstance(realCard('BT10-045'), 'dayone-1', 'p1');
+      const policeTarget = makeFillerAvatar('police-summon', 'p1', {
+        name: 'ตำรวจลับ',
+        cost: 5,
+        color: 'แดง',
+        power: 5
+      });
+      const nonPoliceTarget = makeFillerAvatar('other-summon', 'p1', {
+        name: 'นักรบทั่วไป',
+        cost: 5,
+        color: 'แดง'
+      });
+
+      // Conditional # GEM override: 5 colorless for "ตำรวจ" Avatar, normal 1 for non-"ตำรวจ"
+      expect(getEffectiveGemValue(dayOne, policeTarget)).toBe(5);
+      expect(getEffectiveGemValue(dayOne, nonPoliceTarget)).toBe(1);
+      const paymentCheck = validateGemPayment([policeTarget, dayOne], policeTarget, [dayOne.instanceId], policeTarget.card.cost ?? 0);
+      expect(paymentCheck.valid).toBe(true);
+      expect(paymentCheck.total).toBe(5);
+
+      // Paying Cost with BT10-045 to summon "ตำรวจ" emits DECK_SCOUTED event on opponent deck top
+      const oppTop = makeFillerAvatar('opp-deck-top', 'p2', { name: 'การ์ดบนสุดของคู่แข่ง' }, { isFaceUp: false });
+      const oppHidden2 = makeFillerAvatar('opp-deck-2', 'p2', { name: 'การ์ดลับใบที่สอง' }, { isFaceUp: false });
+      const summonState = makeState(
+        { hand: [policeTarget, dayOne] },
+        { deck: [oppTop, oppHidden2] }
+      );
+      const played = payGemAndPlayFromHand(summonState, 'p1', policeTarget.instanceId, [dayOne.instanceId]);
+      expect(played.ok).toBe(true);
+      expect((played.state.gameEvents ?? []).some(e => e.event.type === 'DECK_SCOUTED' && e.event.viewerId === 'p1')).toBe(true);
+
+      // Continuous effects when BT10-045 is on Avatar Zone alongside "ตำรวจ"
+      const dayOneField = makeInstance(realCard('BT10-045'), 'dayone-field', 'p1');
+      const policeField = makeFillerAvatar('police-field', 'p1', { name: 'ตำรวจลาดตระเวน', cost: 2 });
+      const attacker = makeFillerAvatar('opp-attacker', 'p2', { name: 'คู่แข่งจู่โจม', power: 4 });
+      const auraState = recomputeContinuousEffects(makeState(
+        { avatarZone: [dayOneField, policeField] },
+        { avatarZone: [attacker], deck: [oppTop, oppHidden2] },
+        { currentTurnPlayerIndex: 1, currentPhase: 'BATTLE' }
+      ));
+
+      expect(auraState.players.p2.topDeckFaceUp).toBe(true);
+      expect(auraState.players.p2.deck[0].isFaceUp).toBe(true);
+      expect(auraState.players.p2.deck[1].isFaceUp).toBe(false);
+      const p1View = redactLifeCardsForViewer(auraState, 'p1');
+      expect(p1View.players.p2.deck[0].card.printId).not.toBe('hidden-private-card');
+      expect(p1View.players.p2.deck[0].card.name).toBe('การ์ดบนสุดของคู่แข่ง');
+      expect(p1View.players.p2.deck[1].card.printId).toBe('hidden-private-card');
+
+      // Cannot be attacked while own "ตำรวจ" is on Avatar Zone; lifted when "ตำรวจ" leaves
+      expect(declareAttack(auraState, attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p1',
+        instanceId: dayOneField.instanceId
+      })).toBeNull();
+
+      const withoutPolice = recomputeContinuousEffects({
+        ...auraState,
+        players: {
+          ...auraState.players,
+          p1: { ...auraState.players.p1, avatarZone: [dayOneField] }
+        }
+      });
+      expect(withoutPolice.players.p2.topDeckFaceUp).toBeFalsy();
+      expect(declareAttack(withoutPolice, attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p1',
+        instanceId: dayOneField.instanceId
+      })).not.toBeNull();
+    });
+  });
+
+  // =========================================================================
+  // 4. Equipped / Attached Card Inspection UX Fix (CardDetailModal)
+  // =========================================================================
+  describe('4. Equipped Card Inspection UX (CardDetailModal)', () => {
+    it('renders clickable "การ์ดที่สวมใส่อยู่ (Equipped Cards)" list for both own and opponent Avatars plus host-return banner', () => {
+      const shabuMod = makeInstance(realCard('CC01-048'), 'mod-shabu', 'p1');
+      const ownHost = makeFillerAvatar('own-host', 'p1', { name: 'ตำรวจจ่านิ่ง (เรา)' }, {
+        attachedInstances: [shabuMod]
+      });
+      const oppHost = makeFillerAvatar('opp-host', 'p2', { name: 'มังกรอีกฝ่าย' }, {
+        attachedInstances: [shabuMod]
+      });
+
+      const ownAvatarHtml = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: ownHost,
+          onClose: () => {},
+          onSelectCard: () => {}
+        })
+      );
+      expect(ownAvatarHtml).toContain('การ์ดที่สวมใส่อยู่ (Equipped Cards)');
+      expect(ownAvatarHtml).toContain(shabuMod.card.name);
+
+      const oppAvatarHtml = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: oppHost,
+          onClose: () => {},
+          onSelectCard: () => {}
+        })
+      );
+      expect(oppAvatarHtml).toContain('การ์ดที่สวมใส่อยู่ (Equipped Cards)');
+      expect(oppAvatarHtml).toContain(shabuMod.card.name);
+
+      const inspectedModHtml = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: shabuMod,
+          onClose: () => {},
+          onSelectCard: () => {},
+          equippedHostAvatar: oppHost
+        })
+      );
+      expect(inspectedModHtml).toContain('← กลับไปดู Avatar ที่สวมใส่');
+      expect(inspectedModHtml).toContain('มังกรอีกฝ่าย');
+    });
+  });
+});

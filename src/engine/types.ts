@@ -123,6 +123,12 @@ export interface ContinuousPowerEffect {
   overridePowerIfHostNamed?: { name: string; powerMod: number };
   /** ต่อเนื่อง "โจมตีไม่ได้ / ไม่สามารถโจมตีได้": marks target Avatar as unable to declare attacks while active. */
   cannotAttack?: boolean;
+  /** ต่อเนื่อง "ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้": grants conditional/continuous attack target immunity. */
+  cannotBeAttackTarget?: boolean;
+  /** ต่อเนื่อง / replacement: "เมื่อ X จะถูกทำลาย ... สามารถทำลายการ์ดใบนี้แทนได้". */
+  replaceDestructionForAllyNamed?: string;
+  /** ต่อเนื่อง "การ์ดใบบนสุดของ Deck ฝ่ายตรงข้าม จะถูกหงายหน้า" (e.g. BT10-045 นักข่าวสาว เดย์วัน). */
+  revealOpponentTopDeck?: boolean;
   /** Excludes the aura source itself ("ใบอื่นทุกใบ", e.g. BT11-064 on เซอร์นัท). */
   excludeSelf?: boolean;
   /** Exact name whitelist (e.g. เลอติ๊ก / เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา for BT08-010). */
@@ -435,6 +441,8 @@ export interface PlayerState {
     blockAvatarMill?: boolean;
     blockAvatarScout?: boolean;
   };
+  /** Derived continuous flag when opponent's active aura (e.g. BT10-045) keeps this player's top Deck card face-up. */
+  topDeckFaceUp?: boolean;
 }
 
 export interface PendingExitPrevention {
@@ -617,7 +625,7 @@ export interface ModalChoiceOption {
 }
 
 export interface PendingModalChoice {
-  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON';
+  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON' | 'OPPONENT_HAND_REVEAL_TO_DECK_TOP';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;

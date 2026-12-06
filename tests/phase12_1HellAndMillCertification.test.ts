@@ -928,7 +928,8 @@ describe('Phase 12.1 — Mill Trigger Headers & Hell Recovery / Summon / Banish 
         'tests/phase11_4CardCertification.test.ts',
         'tests/phase12_1HellAndMillCertification.test.ts',
         'phase12_2',
-        'phase12_3'
+        'phase12_3',
+        'phase13_2'
       ]);
       for (const printId of allRegistered) {
         const cert = VERIFIED_AI_CARD_REGISTRY[printId];

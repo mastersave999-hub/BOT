@@ -43,6 +43,18 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาดตระเวนสนามบิน V.2") & Equipped Card Inspection UX Fix (`AUTO_VERIFIED`: 81 total)
+
+- **Deck Readiness ("ตำรวจลาดตระเวนสนามบิน (ตำรวจ V.2)" — 26 unique printIds: 21 Main + 5 LIFE):**
+  - **25 / 26 unique cards (96.2%)** execute synchronously at **0ms / Zero-API** (`20 ENGINE_VERIFIED` + `5 AUTO_VERIFIED`).
+  - **Tier 1 Upgrades (`+2` -> `20 ENGINE_VERIFIED` in deck):** `BT07-034` (`ตำรวจนอกเครื่องแบบ ไซเฮย์`: `guess_top_deck_police` on-hand top-deck guess summon/discard) and `BT10-045` (`นักข่าวสาว เดย์วัน`: `#` conditional GEM 5 colorless override for `"ตำรวจ"`, used-as-cost opponent top-deck 1-card scout hook, continuous opponent `topDeckFaceUp` + multiplayer unredaction of `deck[0]`, and conditional `cannotBeAttackTarget` while own `"ตำรวจ"` Avatar is on field).
+  - **Tier 2 Static AST Bundle (`+5` -> `81` total `AUTO_VERIFIED`, `verifiedBy: 'phase13_2'`):** `CC01-042` (`พรของอิศวร` — `modal_choice` 3 branches: `fillHandTo(5)`, `destroy_avatar upTo(2)`, `recover_from_hell(2, ANY)`), `PRMO-050` (`โรงบาล` — discard-1 cost, Cost <= 3 Hell recovery + same-turn `hospitalRestrict`), `BT07-074` (`ไม่นะ มณโท !` — `LIFE_FLIP` static AST resolution + `PendingInteractiveTrigger` queue in `executeDrawPhase`), `BT07-008` (`ตำรวจไซบอร์ค จ่านิ่ง` — opponent draws 1 -> zero-leak `OPPONENT_HAND_REVEAL_TO_DECK_TOP` modal -> top of Deck), and `BT05-038` (`ผู้โดยสาร Super Air` — Layer 1 `replaceDestructionForAllyNamed` for `"เครื่องบิน Super Air"` + conditional `cannotBeAttackTarget`).
+  - **Fail-Closed `MANUAL` (1 card):** `BT01-042` (`ริกกี้ นักปลอมแปลง`, React Magic) intentionally remains `MANUAL` due to missing `AVATAR_DESTROYED_IN_BATTLE` React window and coupled permanent control-steal + self-retyping into an attached Modification Magic (`if this card is destroyed, bounce host`).
+- **Equipped / Attached Card Inspection UX Fix (`Playmat.tsx`, `CardDetailModal.tsx`):**
+  - Made `AvatarStatusChips` attachment pills clickable `<button>` elements (`pointer-events-auto`, `stopPropagation()`) across own and opponent Avatars so inspecting an equipped Modification Magic opens full artwork & Thai text without triggering host Avatar selection/attack.
+  - Added clickable **"การ์ดที่สวมใส่อยู่ (Equipped Cards)"** list inside `CardDetailModal.tsx` (for both own and opponent Avatars) plus a **"← กลับไปดู Avatar ที่สวมใส่"** host-return banner and opponent face-up top-Deck (`topDeckFaceUp`) inspection button.
+- Verified in `tests/phase13_2PoliceAirportDeckCertification.test.ts` alongside `npx tsc --noEmit`, 12 targeted Vitest suites, and `npm run build`.
+
 ## Phase 13.1 — Static Verified AST Bundle (76 Cards, 0ms / Zero-API) & Unlock "การ์ดลำเอียง"
 
 - **Static Verified AST Bundle (`src/engine/ai/verifiedStaticAsts.ts`):** Persisted all **76** `AUTO_VERIFIED` `CompiledCardEffectAst` blueprints from Phases 11.4 (20), 12.1 (19), 12.2 (18), and 12.3 (19) into a synchronous bundle (`VERIFIED_STATIC_AST_REGISTRY`) with bounded memoization, strict `effectHash` + Rulebook `3.2` / Schema `'1'` / Prompt `'9'` / Phase 11.1 `validateCompiledAst` fail-closed guards inside `getVerifiedStaticAst()`, and a single-source-of-truth connection across all 4 certification suites (verified with empty `EffectCache` instances).

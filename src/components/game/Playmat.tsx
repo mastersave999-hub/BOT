@@ -74,6 +74,7 @@ import { checkModificationEquip } from '../../engine/equipLegality';
 import { appendGameEvents, subscribeGameEvents, type GameEvent } from '../../engine/gameEvents';
 import { applySummonCostHooks, beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, recordMagicTypeUsage, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
 import {
+  getEffectiveGemValue,
   getGemPaymentCardUnavailableReason,
   getSelectedGemTotal,
   resolveEffectiveGemColor,
@@ -498,7 +499,11 @@ const KEYWORD_LEGEND = [
 const AVATAR_KEYWORDS = KEYWORD_LEGEND.map(item => item.kw);
 
 /** Compact status row under an Avatar: live POWER delta, active keyword tags and tucked Modification cards. */
-const AvatarStatusChips: React.FC<{ avatar: CardInstance; turnNumber?: number }> = ({ avatar, turnNumber }) => {
+const AvatarStatusChips: React.FC<{
+  avatar: CardInstance;
+  turnNumber?: number;
+  onInspectAttachment?: (card: CardInstance) => void;
+}> = ({ avatar, turnNumber, onInspectAttachment }) => {
   const netPower = calculateNetPower(avatar);
   const delta = netPower - avatar.card.power;
   const blanked = turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber);
@@ -535,10 +540,17 @@ const AvatarStatusChips: React.FC<{ avatar: CardInstance; turnNumber?: number }>
       {attachments.length > 0 && (
         <div className="flex max-w-full flex-wrap justify-center gap-0.5">
           {attachments.map(mod => (
-            <span
+            <button
               key={mod.instanceId}
-              title={`Modification: ${mod.card.name}`}
-              className="flex max-w-full items-center gap-1 rounded-sm border border-indigo-500/40 bg-indigo-950/90 py-px pl-px pr-1"
+              type="button"
+              title={`Modification: ${mod.card.name} (แตะเพื่อดูการ์ดเต็ม)`}
+              aria-label={`ดูการ์ดที่สวมใส่: ${mod.card.name}`}
+              onPointerDown={event => event.stopPropagation()}
+              onClick={event => {
+                event.stopPropagation();
+                onInspectAttachment?.(mod);
+              }}
+              className="pointer-events-auto flex max-w-full cursor-pointer items-center gap-1 rounded-sm border border-indigo-500/40 bg-indigo-950/90 py-px pl-px pr-1 hover:border-indigo-300 hover:bg-indigo-900 focus:outline-none focus:ring-1 focus:ring-indigo-400 transition"
             >
               <img
                 src={mod.card.imageUrl}
@@ -550,7 +562,7 @@ const AvatarStatusChips: React.FC<{ avatar: CardInstance; turnNumber?: number }>
                 onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
               />
               <span className="truncate text-[7px] font-semibold text-indigo-200">{mod.card.name}</span>
-            </span>
+            </button>
           ))}
         </div>
       )}
@@ -907,6 +919,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     if (!inspectedCard) return null;
     const active = findActiveFieldSource(gameState, inspectedCard.instanceId);
     if (active) return active.instance;
+    for (const player of Object.values(gameState.players)) {
+      for (const avatar of player.avatarZone) {
+        const attached = (avatar.attachedInstances ?? []).find(att => att.instanceId === inspectedCard.instanceId);
+        if (attached) return attached;
+      }
+      const deckCard = player.deck.find(c => c.instanceId === inspectedCard.instanceId && c.isFaceUp);
+      if (deckCard) return deckCard;
+    }
     return (
       me?.hand.find(c => c.instanceId === inspectedCard.instanceId) ??
       me?.hell.find(c => c.instanceId === inspectedCard.instanceId) ??
@@ -914,6 +934,17 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       inspectedCard
     );
   }, [gameState, inspectedCard, me]);
+
+  const inspectedHostAvatar = useMemo(() => {
+    if (!liveInspectedCard) return null;
+    for (const player of Object.values(gameState.players)) {
+      const host = player.avatarZone.find(avatar =>
+        (avatar.attachedInstances ?? []).some(att => att.instanceId === liveInspectedCard.instanceId)
+      );
+      if (host) return host;
+    }
+    return null;
+  }, [gameState, liveInspectedCard]);
 
   const inspectedFieldSource = useMemo(() => {
     if (!liveInspectedCard) return undefined;
@@ -4750,7 +4781,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             {/* Deck + Hell mini column */}
             <div className="flex w-11 shrink-0 flex-col gap-0.5">
               <div className="bot-zone flex flex-1 flex-col items-center justify-center gap-px rounded-md py-0.5">
-                <DeckPile count={boardPlayer.deck.length} mini />
+                {boardPlayer.topDeckFaceUp && boardPlayer.deck[0]?.isFaceUp && boardPlayer.deck[0].card.printId !== 'hidden-private-card' ? (
+                  <button
+                    type="button"
+                    onClick={() => setInspectedCard(boardPlayer.deck[0])}
+                    title={`ใบบนสุด Deck เปิดเผย: ${boardPlayer.deck[0].card.name}`}
+                    className="flex flex-col items-center gap-px text-center hover:opacity-90"
+                  >
+                    <img
+                      src={boardPlayer.deck[0].card.imageUrl}
+                      alt={boardPlayer.deck[0].card.name}
+                      crossOrigin="anonymous"
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="h-6 w-4 rounded object-cover border border-sky-400/70 shadow"
+                    />
+                    <span className="max-w-[2.5rem] truncate text-[6px] font-bold text-sky-200">{boardPlayer.deck[0].card.name}</span>
+                  </button>
+                ) : (
+                  <DeckPile count={boardPlayer.deck.length} mini />
+                )}
                 <span className="text-[8px] font-black tracking-wider text-amber-300">DECK {boardPlayer.deck.length}</span>
               </div>
               <div
@@ -4786,7 +4836,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
                       onInspect={() => setInspectedCard(avatar)}
                     />
-                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} />
+                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
                     {(isAttackDeclared || pendingAbility) && (
                       <div className="pointer-events-none absolute -bottom-1 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] text-white shadow">
                         เป้าหมาย
@@ -4909,7 +4959,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           {/* Left Col: Deck & Hell (2 cols) */}
           <div className="col-span-2 flex flex-col gap-1.5">
             <div className="bot-zone flex flex-1 flex-col items-center justify-center gap-1 rounded-lg p-1 text-center">
-              <DeckPile count={boardPlayer.deck.length} />
+              {boardPlayer.topDeckFaceUp && boardPlayer.deck[0]?.isFaceUp && boardPlayer.deck[0].card.printId !== 'hidden-private-card' ? (
+                <button
+                  type="button"
+                  onClick={() => setInspectedCard(boardPlayer.deck[0])}
+                  title={`ใบบนสุด Deck เปิดเผย: ${boardPlayer.deck[0].card.name}`}
+                  className="flex flex-col items-center gap-0.5 text-center hover:opacity-90"
+                >
+                  <img
+                    src={boardPlayer.deck[0].card.imageUrl}
+                    alt={boardPlayer.deck[0].card.name}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-9 w-6 rounded object-cover border border-sky-400/70 shadow"
+                  />
+                  <span className="max-w-[4.5rem] truncate text-[8px] font-bold text-sky-200">{boardPlayer.deck[0].card.name}</span>
+                </button>
+              ) : (
+                <DeckPile count={boardPlayer.deck.length} />
+              )}
               <span className="text-[9px] font-black tracking-wider text-amber-300">DECK {boardPlayer.deck.length}</span>
             </div>
             <div
@@ -5043,7 +5112,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                       onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
                       onInspect={() => setInspectedCard(avatar)}
                     />
-                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} />
+                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
                     {(isAttackDeclared || pendingAbility) && (
                       <div className="pointer-events-none absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1.5 py-0.5 text-[8px] text-white shadow">
                         เป้าหมาย
@@ -5653,7 +5722,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                               onClick={pendingSummonSlot && legal ? placeHere : () => handleAvatarClick(occupant, true)}
                               onInspect={() => setInspectedCard(occupant)}
                             />
-                            <AvatarStatusChips avatar={occupant} turnNumber={gameState.turnNumber} />
+                            <AvatarStatusChips avatar={occupant} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
                             <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-slate-950/80 px-0.5 text-[7px] font-bold leading-tight text-amber-300/80">
                               {slot}
                             </span>
@@ -6291,7 +6360,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       {/* Gem Cost Payment Modal */}
       {pendingCost && (() => {
         const selectedCards = me.hand.filter(c => pendingCost.selectedDiscardIds.includes(c.instanceId));
-        const selectedTotal = getSelectedGemTotal(me.hand, pendingCost.selectedDiscardIds);
+        const selectedTotal = getSelectedGemTotal(me.hand, pendingCost.selectedDiscardIds, pendingCost.handCard);
         const colorlessGemIds = getColorlessGemInstanceIds(gameState, meId, me.hand);
         const paymentValidation = validateGemPayment(
           me.hand,
@@ -6353,7 +6422,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     const unavailableReason = getGemPaymentCardUnavailableReason(c, pendingCost.handCard, {
                       colorlessGemInstanceIds: colorlessGemIds
                     });
-                    const gemColorLabel = resolveEffectiveGemColor(c, { colorlessGemInstanceIds: colorlessGemIds });
+                    const gemColorLabel = resolveEffectiveGemColor(c, { colorlessGemInstanceIds: colorlessGemIds }, pendingCost.handCard);
+                    const effectiveGemValue = getEffectiveGemValue(c, pendingCost.handCard);
                     const canToggle = isSelected || (!unavailableReason && selectedTotal < pendingCost.requiredCost);
 
                     return (
@@ -6395,7 +6465,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                               />
                             ) : null}
                             <span className="absolute bottom-1 right-1 rounded bg-slate-950/90 px-1.5 py-0.5 text-[9px] font-black text-emerald-300 border border-emerald-500/40">
-                              GEM {c.card.gem ?? 0}
+                              GEM {effectiveGemValue}
                             </span>
                           </div>
                           <span className="block truncate text-[11px] font-bold text-slate-200">{c.card.name}</span>
@@ -7031,6 +7101,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       <CardDetailModal
         cardInstance={liveInspectedCard}
         onClose={() => setInspectedCard(null)}
+        onSelectCard={setInspectedCard}
+        equippedHostAvatar={inspectedHostAvatar}
         effectiveCost={liveInspectedCard && me.hand.some(card => card.instanceId === liveInspectedCard.instanceId)
           ? getEffectiveCost(gameState, meId, liveInspectedCard)
           : undefined}

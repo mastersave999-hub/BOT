@@ -1077,6 +1077,96 @@ export const VERIFIED_STATIC_AST_REGISTRY: Readonly<Record<string, CompiledCardE
         selector: { controller: 'either', cardTypes: ['Construct'], zones: ['บนสนาม'] },
         effects: [{ kind: 'grant_destruction_shield', target: 'selected_construct' }]
       })
+    ]),
+
+    // =========================================================================
+    // Phase 13.2 (5 cards): Real Deck Certification #1 — ตำรวจลาดตระเวนสนามบิน V.2
+    // =========================================================================
+    staticAst('CC01-042', [
+      cl({
+        sourceText: 'เลือกปฏิบัติ\n1) จั่วการ์ด ให้การ์ดบนมือมีครบ 5 ใบ\n2) ทำลาย Avatar อีกฝ่ายไม่เกิน 2 ตัว\n3) นำการ์ดประเภทใดก็ได้จากนรกฝ่ายเราขึ้นมือ 2 ใบ',
+        effects: [{
+          kind: 'modal_choice',
+          promptLabel: 'เลือกปฏิบัติ (พรของอิศวร)',
+          options: [
+            [
+              modalCl({
+                sourceText: 'จั่วการ์ด ให้การ์ดบนมือมีครบ 5 ใบ',
+                effects: [{ kind: 'draw_self', count: 0, fillHandTo: 5 }]
+              })
+            ],
+            [
+              modalCl({
+                sourceText: 'ทำลาย Avatar อีกฝ่ายไม่เกิน 2 ตัว',
+                selector: { controller: 'opponent', cardTypes: ['Avatar'], zones: ['Avatar Zone'] },
+                effects: [{ kind: 'destroy_avatar', target: 'selected_avatar', count: 2, upTo: true }]
+              })
+            ],
+            [
+              modalCl({
+                sourceText: 'นำการ์ดประเภทใดก็ได้จากนรกฝ่ายเราขึ้นมือ 2 ใบ',
+                effects: [{ kind: 'recover_from_hell', player: 'self', count: 2, cardType: 'ANY', destination: 'hand' }]
+              })
+            ]
+          ]
+        }]
+      })
+    ]),
+    staticAst('PRMO-050', [
+      cl({
+        sourceText: 'เทิร์นละครั้ง สั่งใช้ ทิ้งการ์ดจากมือ 1 ใบ : เลือกการ์ด Avatar จากในนรก 1 ใบที่ Cost ไม่เกิน 3 ขึ้นมือได้ ในเทิร์นนี้การ์ดที่ขึ้นมือจากความสามารถ"โรงบาล"จะไม่สามารถอัญเชิญและไม่สามารถใช้ความสามารถได้ รวมถึงการ์ดชื่อเดียวกันกับที่ขึ้นมือทั้งหมด',
+        timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', phase: 'MAIN' },
+        cost: { kind: 'discard_from_hand', count: 1 },
+        effects: [{
+          kind: 'recover_from_hell',
+          player: 'self',
+          count: 1,
+          cardType: 'Avatar',
+          costAtMost: 3,
+          destination: 'hand',
+          hospitalRestrict: true
+        }]
+      })
+    ]),
+    staticAst('BT07-074', [
+      cl({
+        sourceText: 'ใน Main Phase ถัดไป อัญเชิญ Avatar 1 ใบ จากนรก ที่มี Cost ไม่เกิน 2 ลงบน Avatar Zone ฝ่ายเรา',
+        timing: { mode: 'AUTOMATIC', event: 'LIFE_REVEALED', phase: 'MAIN' },
+        effects: [{ kind: 'summon_from_hell', cardType: 'Avatar', count: 1, costAtMost: 2, rested: false }]
+      })
+    ]),
+    staticAst('BT07-008', [
+      cl({
+        sourceText: 'เทิร์นละครั้ง สั่งใช้ : ฝ่ายตรงข้ามจั่วการ์ด 1 ใบ จากนั้น ฝ่ายตรงข้ามแสดงการ์ด 1 ใบ จากบนมือ นำการ์ดที่แสดงไปไว้บนสุดของ Deck',
+        timing: { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', phase: 'MAIN' },
+        effects: [
+          { kind: 'draw_cards', player: 'opponent', count: 1 },
+          { kind: 'return_to_deck', target: 'opponent_hand_reveal', count: 1, position: 'top' }
+        ]
+      })
+    ]),
+    staticAst('BT05-038', [
+      cl({
+        sourceText: 'สั่งใช้ เมื่อ เครื่องบิน Super Air จะถูกทำลายจากการต่อสู้และความสามารถของการ์ด สามารถทำลายการ์ดใบนี้ที่อยู่บนสนามแทนได้',
+        timing: { mode: 'ACTIVATED', event: 'AVATAR_WOULD_BE_DESTROYED' },
+        continuousEffects: [{
+          layer: 1,
+          powerMod: 0,
+          targetSelf: true,
+          replaceDestructionForAllyNamed: 'เครื่องบิน Super Air'
+        }]
+      }),
+      cl({
+        sourceText: 'ต่อเนื่อง ตราบเท่าที่ เครื่องบิน Super Air อยู่บน Avatar Zone ฝ่ายเรา Avatar ใบนี้จะไม่สามารถถูก เลือกเป็นเป้าหมายการโจมตีได้',
+        timing: { mode: 'CONTINUOUS' },
+        continuousEffects: [{
+          layer: 1,
+          powerMod: 0,
+          targetSelf: true,
+          requiresAllyNamed: 'เครื่องบิน Super Air',
+          cannotBeAttackTarget: true
+        }]
+      })
     ])
   ])
 );

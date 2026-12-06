@@ -143,6 +143,8 @@ const PHASE_12_2_VERIFIED_BY = 'phase12_2';
 const PHASE_12_2_VERIFIED_AT = '2026-12-05T20:00:00.000Z';
 const PHASE_12_3_VERIFIED_BY = 'phase12_3';
 const PHASE_12_3_VERIFIED_AT = '2026-12-05T21:30:00.000Z';
+const PHASE_13_2_VERIFIED_BY = 'phase13_2';
+const PHASE_13_2_VERIFIED_AT = '2026-12-06T08:00:00.000Z';
 
 function certEntry(
   printId: string,
@@ -188,6 +190,14 @@ function certPhase12_3(
   verifiedMechanics: readonly string[]
 ): [string, VerifiedAiCardCertification] {
   return certEntry(printId, hash, verifiedMechanics, PHASE_12_3_VERIFIED_BY, PHASE_12_3_VERIFIED_AT);
+}
+
+function certPhase13_2(
+  printId: string,
+  hash: string,
+  verifiedMechanics: readonly string[]
+): [string, VerifiedAiCardCertification] {
+  return certEntry(printId, hash, verifiedMechanics, PHASE_13_2_VERIFIED_BY, PHASE_13_2_VERIFIED_AT);
 }
 
 /**
@@ -312,7 +322,14 @@ export const VERIFIED_AI_CARD_REGISTRY: Readonly<Record<string, VerifiedAiCardCe
     certPhase12_3('SD07-016', '059a0b3fbd9b3d69', ['React Magic AVATAR_TARGETED own Avatar', 'bounce_avatar returns attacked Avatar to hand + aborts combat']),
     certPhase12_3('SD07-017', 'a67a2bd1ed6325d3', ['React Magic AVATAR_WOULD_BE_DESTROYED', 'grant_destruction_shield(selected_avatar)']),
     certPhase12_3('ODY1-073', '8d2b706a226775a0', ['React Magic AVATAR_WOULD_BE_DESTROYED (reprint)', 'grant_destruction_shield(selected_avatar)']),
-    certPhase12_3('BT06-050', '2f6500f6a4ee303c', ['React Magic CONSTRUCT_WOULD_BE_DESTROYED', 'grant_destruction_shield(selected_construct)'])
+    certPhase12_3('BT06-050', '2f6500f6a4ee303c', ['React Magic CONSTRUCT_WOULD_BE_DESTROYED', 'grant_destruction_shield(selected_construct)']),
+
+    // --- Phase 13.2 (5 cards): Real Deck Certification #1 — ตำรวจลาดตระเวนสนามบิน V.2 ---
+    certPhase13_2('CC01-042', '09ce55d9ffe659ef', ['Normal Magic modal_choice เลือกปฏิบัติ', 'draw_self fillHandTo(5)', 'destroy_avatar upTo(2)', 'recover_from_hell(2, ANY)']),
+    certPhase13_2('PRMO-050', '7c26f810542ad87a', ['Land Magic ONCE_PER_TURN discard_from_hand(1) Cost', 'recover_from_hell Avatar cost <= 3 + hospitalRestrict']),
+    certPhase13_2('BT07-074', '0a12f0e2e407e018', ['Life Card LIFE_FLIP static AST execution + PendingInteractiveTrigger queue', 'summon_from_hell Avatar cost <= 2']),
+    certPhase13_2('BT07-008', 'e445088a960d8b9c', ['ONCE_PER_TURN draw_cards(opponent, 1)', 'return_to_deck opponent_hand_reveal OPPONENT_HAND_REVEAL_TO_DECK_TOP']),
+    certPhase13_2('BT05-038', '5fe7b43c58b4a88e', ['Continuous Layer 1 replaceDestructionForAllyNamed (เครื่องบิน Super Air)', 'Continuous Layer 1 requiresOwnAvatarNamed -> cannotBeAttackTarget'])
   ])
 );
 

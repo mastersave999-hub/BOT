@@ -765,13 +765,15 @@ function parseClause(source: string): ParsedCardTextClause {
     /ไม่ถูกทำลายจากการต่อสู้จาก Avatar ที่ POWER น้อยกว่า \d+/.test(source) && /ไม่ถูกทำลายจากความสามารถของ Magic Card/.test(source) ||
     /ไม่สามารถถูกเปลี่ยนการควบคุมได้/.test(source) && /ต่อเนื่อง/.test(source) ||
     /Cost ของการ์ดใบนี้จะเท่ากับ 0/.test(source) ||
-    /ถูกใช้เป็นค่า Cost เพื่ออัญเชิญ Avatar/.test(source) ||
+    /ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar/.test(source) ||
     /^-\s*ถ้า Avatar ที่\s*อัญเชิญ\s*เป็น\s*\{\s*[Ss]ymbol\s+[^}]+\}\s*ได้รับ\s*(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)\s*$/u.test(source) ||
     /^การ์ดใบนี้สามารถใช้ได้แม้ว่าในเทิร์นนี้เราใช้\s*การ์ด\s*\{react\}\s*ไปแล้ว$/u.test(source) ||
     /^เลือกปฏิบัติ$/.test(source) ||
     /^สามารถใช้การ์ดใบนี้ในเทิร์นฝ่ายตรงข้าม\s*หรือใน Battle Phase เราได้โดยถือว่าเป็นการใช้\s*\{react\}$/u.test(source) ||
     /^2\)\s*ทำลาย\s*การ์ด\s*1\s*ใบ\s*บน Land Magic Zone$/u.test(source) ||
     /ต่อเนื่อง\s+ถ้าเรามี\s*"[^"]+"\s*อยู่บน Avatar Zone ฝ่ายเรา\s*และ\s*ใน Magic Zone ฝ่ายเรา\s*มี Avatar ของฝ่ายตรงข้ามอยู่\s*:\s*ในช่วง End Phase เรา\s*จั่วการ์ด\s*1\s*ใบ/.test(source) ||
+    // BT10-045 นักข่าวสาว เดย์วัน continuous top-deck reveal + conditional attack-target immunity:
+    /ต่อเนื่อง\s+ตราบเท่าที่\s*Avatar Zone\s*ฝ่ายเรามี\s*"ตำรวจ"\s*การ์ดใบบนสุดของ\s*Deck\s*ฝ่ายตรงข้าม\s*จะถูกหงายหน้า\s*และ\s*Avatar\s*ใบนี้จะไม่สามารถถูกโจมตี/.test(source) ||
     // Construct continuous board rules enforced directly by combatKeywords / continuousEffects / effectResolver:
     /ต่อเนื่อง\s+ตราบเท่าที่\s*Construct\s*ใบนี้\s*อยู่บน\s*Construct Zone\s*ฝ่ายตรงข้ามไม่สามารถโจมตี\s*LIFE Card\s*เราได้/.test(source) ||
     /ต่อเนื่อง\s+ผู้เล่นฝ่ายตรงข้ามไม่สามารถใช้\s*ความสามารถ\s*สามัคคี\s*ได้/.test(source) ||
@@ -2165,7 +2167,8 @@ export function parseCardText(card: Card): CardTextAdapterResult {
     /Avatar ใบนี้ไม่สามารถ อัญเชิญ ได้ นอกจาก ความสามารถ ของ Avatar ใบนี้/.test(text) ||
     /การ์ดใบนี้ไม่สามารถลงสนามจากบนมือได้/.test(text) ||
     /(?:Avatar|การ์ด)\s*ใบนี้\s*นับ(?:ว่า)?เป็น\s*\{\s*[Ss]ymbol\s+[^}]+\}\s*ด้วย/.test(text) ||
-    /สามารถมีการ์ดชื่อนี้ใน Construct Zone ได้สูงสุด 3 ใบ/.test(text)).length;
+    /สามารถมีการ์ดชื่อนี้ใน Construct Zone ได้สูงสุด 3 ใบ/.test(text) ||
+    /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*"[^"]+"\s*การ์ดใบนี้จะถือว่ามี\s*GEM\s*\d+\s*(?:ไร้สี|สี[^\s]+)/.test(text)).length;
   if (ruleTexts.length - recognizedRuleTexts > executableNameRuleCount) reasons.push('inherent # Rule Text is retained as rule metadata but has no complete executable specification');
   if (taggedMagic.length > 1 || overrideMagic.length > 1) reasons.push('multiple or conflicting Magic type declarations');
   if (taggedMagic.length > 0 && overrideMagic.length > 0 && (taggedMagic.length !== 1 || overrideMagic.length !== 1)) reasons.push('cannot disambiguate mixed Magic-use declarations');
