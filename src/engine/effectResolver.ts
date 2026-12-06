@@ -21,6 +21,7 @@ import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuous
 import { resolveDeckChoice, scoutCards, searchDeck } from './deckOperations';
 import { beginHellChoice, resolveHellChoice } from './hellChoice';
 import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
+import { checkModificationEquip } from './equipLegality';
 import {
   applyKd01015DeckStep,
   cleanupResolvingMagicToHell,
@@ -257,7 +258,8 @@ export type EffectDefinition =
   | { kind: 'cc03_019_mammoth_last_words'; playerId: string; sourceInstanceId?: string; returnToBottom?: boolean }
   | { kind: 'cc03_020_tony_juti'; playerId: string; sourceInstanceId?: string; darkPlaneId?: string }
   | { kind: 'cc03_044_bkk_moon'; playerId: string; targetId: string; sourceInstanceId?: string; planeInstanceId?: string; handSummonId?: string }
-  | { kind: 'summon_from_deck'; playerId: string; instanceId?: string; nameIncludes?: string; banishTypeFromDeck?: Card['type']; banishInstanceId?: string; summonedByCardName?: string };
+  | { kind: 'summon_from_deck'; playerId: string; instanceId?: string; nameIncludes?: string; banishTypeFromDeck?: Card['type']; banishInstanceId?: string; summonedByCardName?: string }
+  | { kind: 'equip_modification'; playerId: string; sourceInstanceId: string; targetAvatarId: string; countsAsModificationMagic?: boolean };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -4219,6 +4221,61 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       cause: 'EFFECT'
     });
     return moved.ok ? moved.state : null;
+  },
+  equip_modification: ({ state, effect }) => {
+    if (effect.kind !== 'equip_modification') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    if (effect.countsAsModificationMagic && player.usedMagicTypesThisTurn.has('Modification')) return null;
+
+    let source: CardInstance | undefined;
+    let originZone: 'hand' | 'magicZone' | 'hell' | undefined;
+    for (const z of ['hand', 'magicZone', 'hell'] as const) {
+      const found = player[z].find(card => card.instanceId === effect.sourceInstanceId);
+      if (found) {
+        source = found;
+        originZone = z;
+        break;
+      }
+    }
+    if (!source || !originZone) return null;
+
+    const host = findAvatar(state, effect.targetAvatarId);
+    if (!host) return null;
+    const legality = checkModificationEquip(source.card, host.avatar.card, host.avatar, effect.playerId);
+    if (!legality.legal) return null;
+
+    const attachedCard: CardInstance = {
+      ...source,
+      controllerId: effect.playerId,
+      isFaceUp: true,
+      isRested: false,
+      attachedInstances: [],
+      layerModifiers: []
+    };
+    const nextUsedTypes = effect.countsAsModificationMagic
+      ? new Set([...player.usedMagicTypesThisTurn, 'Modification' as const])
+      : player.usedMagicTypesThisTurn;
+
+    const nextPlayers: GameState['players'] = { ...state.players };
+    nextPlayers[effect.playerId] = {
+      ...player,
+      usedMagicTypesThisTurn: nextUsedTypes,
+      [originZone]: player[originZone].filter(card => card.instanceId !== source!.instanceId)
+    };
+    const hostPlayer = nextPlayers[host.playerId];
+    nextPlayers[host.playerId] = {
+      ...hostPlayer,
+      avatarZone: hostPlayer.avatarZone.map(av =>
+        av.instanceId === host.avatar.instanceId
+          ? { ...av, attachedInstances: [...av.attachedInstances, attachedCard] }
+          : av
+      )
+    };
+    return recomputeContinuousEffects({
+      ...state,
+      players: nextPlayers
+    });
   },
   summon_from_deck: ({ state, plan, effect }) => {
     if (effect.kind !== 'summon_from_deck') return null;

@@ -79,13 +79,48 @@ export interface ContinuousPowerEffect {
   /** Scope of LIFE Cards counted by perFaceUpLifePower (defaults to 'self'). */
   perFaceUpLifeScope?: 'self' | 'opponent' | 'both';
   /** ต่อเนื่อง "เพิ่ม POWER ตามจำนวน Avatar {symbol X} บน Avatar Zone ใบละ N". */
-  perSymbolCountPower?: { symbol: string; amount: number };
+  perSymbolCountPower?: { symbol: string; amount: number; controller?: 'self' | 'opponent' | 'any' };
   /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\"": aura only while that ally is present. */
   requiresAllyNamed?: string;
   /** ต่อเนื่อง "เพิ่มขึ้นตามจำนวน Avatar \"X\" ในสนามฝ่ายเรา ใบละ N" (รวม Avatar ใน Magic Zone). */
   perFieldNamedCountPower?: { name: string; amount: number };
   /** ต่อเนื่อง "POWER +N ตามจำนวนการ์ดที่สวมใส่อยู่" (BT11-003). */
   perAttachedCountPower?: number;
+  /** ต่อเนื่อง "Cost +/-N" (e.g. BT09-075 ห้างโรงเกลือ: Avatar ฝ่ายตรงข้าม Cost -1). */
+  costMod?: number;
+  /** ต่อเนื่อง "ในเทิร์นเรา" / "ในเทิร์นฝ่ายตรงข้าม": active only during the specified player's turn. */
+  onlyDuringTurn?: 'self' | 'opponent';
+  /** Layer 1 Modification Magic buff restricted strictly to its attached host Avatar. */
+  onlyAttachedHost?: boolean;
+  /** ต่อเนื่อง "เมื่อเราอยู่ในสถานะสาหัส": active only while controller is Critical. */
+  requiresCritical?: boolean;
+  /** ต่อเนื่อง "ถ้าบน Land Magic Zone มี \"X\"": active only while that Land Magic is active. */
+  requiresLandNamed?: string;
+  /** ต่อเนื่อง "ฝ่ายตรงข้ามมี LIFE Card ที่คว่ำอยู่": active only while an opponent has >= 1 face-down LIFE card. */
+  requiresOpponentFaceDownLife?: boolean;
+  /** ต่อเนื่อง "บน Avatar Zone ฝ่ายเรามี Avatar N สี ขึ้นไป" (e.g. SD07-019 เมืองลกเอี๋ยง). */
+  requiresDistinctColorsOnField?: number;
+  /** ต่อเนื่อง "บน Avatar Zone ฝ่ายเรามี Avatar >= N ใบ และไม่มี Avatar ที่มี Symbol เหมือนกัน" (e.g. CC02-049). */
+  requiresUniqueSymbolsMinAvatars?: number;
+  /** ต่อเนื่อง "ถ้ามี ... ในนรก >= N ใบ": gates aura on Hell card count (with optional unique-name / filter criteria). */
+  requiresHellCount?: {
+    count: number;
+    cardType?: 'Avatar' | 'Magic' | 'Construct';
+    symbol?: string;
+    nameIncludes?: string;
+    uniqueNames?: boolean;
+    controller?: 'self' | 'opponent';
+  };
+  /** ต่อเนื่อง "เพิ่ม POWER ตามจำนวน ... ในนรกเรา ชื่อละ/ใบละ N" (e.g. SD03-005 สุวาน). */
+  perHellNamedUniquePower?: {
+    nameIncludes?: string;
+    symbol?: string;
+    cardType?: 'Avatar' | 'Magic' | 'Construct';
+    amount: number;
+    uniqueNames?: boolean;
+  };
+  /** Modification Magic conditional host-name POWER override (e.g. BT03-051: +1, or +3 if host is "หุ่นนักรบผู้กล้า"). */
+  overridePowerIfHostNamed?: { name: string; powerMod: number };
   /** Excludes the aura source itself ("ใบอื่นทุกใบ", e.g. BT11-064 on เซอร์นัท). */
   excludeSelf?: boolean;
   /** Exact name whitelist (e.g. เลอติ๊ก / เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา for BT08-010). */
@@ -212,6 +247,8 @@ export interface CardInstance {
     expiresAt?: EffectDuration;
     /** "กลับหลังหัน !!!": Cost/POWER swap writes the swapped Cost here until expiry. */
     costSet?: number;
+    /** Continuous or temporary Cost modifier (e.g. BT09-075 ห้างโรงเกลือ: Cost -1). */
+    costMod?: number;
   }[];
 }
 

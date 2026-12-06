@@ -10,6 +10,7 @@ import {
 import {
   analyzeAstClauseRequirements,
   compileAstClauseToEffectPlan,
+  registerAstContinuousEffects,
   type AstAdapterContext,
   type AstClauseRequirements
 } from './ai/astEngineAdapter';
@@ -664,16 +665,30 @@ export function resolvePendingInteractiveTrigger(
     };
   }
 
+  let postResolveState = resolved.state;
+  const equippedModification = compiled.plan.effects.some(effect => effect.kind === 'equip_modification');
+  const astHasContinuous = trigger.ast.clauses.some(clause => clause.continuousEffects.length > 0);
+  if (equippedModification && astHasContinuous) {
+    const registration = registerAstContinuousEffects(postResolveState, trigger.ast, {
+      actorId: trigger.controllerId,
+      sourceInstanceId: trigger.sourceInstanceId,
+      sourceCardType: trigger.card.type
+    });
+    if (registration.ok) {
+      postResolveState = registration.state;
+    }
+  }
+
   const usageKey = `${state.turnNumber}:${trigger.controllerId}:${trigger.sourceInstanceId}:ai-ast:${trigger.sourceInstanceId}:${trigger.clauseIndex}`;
-  const triggerLoopCounts = { ...(resolved.state.triggerLoopCounts ?? {}) };
+  const triggerLoopCounts = { ...(postResolveState.triggerLoopCounts ?? {}) };
   triggerLoopCounts[usageKey] = (triggerLoopCounts[usageKey] ?? 0) + 1;
   const nextTriggerUsage =
-    trigger.frequency === 'ONCE_PER_TURN' && !resolved.state.triggerUsage?.includes(usageKey)
-      ? [...(resolved.state.triggerUsage ?? []), usageKey]
-      : resolved.state.triggerUsage;
+    trigger.frequency === 'ONCE_PER_TURN' && !postResolveState.triggerUsage?.includes(usageKey)
+      ? [...(postResolveState.triggerUsage ?? []), usageKey]
+      : postResolveState.triggerUsage;
 
   const finalState = recomputeContinuousEffects({
-    ...resolved.state,
+    ...postResolveState,
     triggerLoopCounts,
     ...(nextTriggerUsage ? { triggerUsage: nextTriggerUsage } : {})
   });

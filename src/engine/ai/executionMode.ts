@@ -139,6 +139,8 @@ const PHASE_11_4_SUITE = 'tests/phase11_4CardCertification.test.ts';
 const PHASE_11_4_VERIFIED_AT = '2026-12-05T01:35:00.000Z';
 const PHASE_12_1_SUITE = 'tests/phase12_1HellAndMillCertification.test.ts';
 const PHASE_12_1_VERIFIED_AT = '2026-12-05T02:50:00.000Z';
+const PHASE_12_2_VERIFIED_BY = 'phase12_2';
+const PHASE_12_2_VERIFIED_AT = '2026-12-05T20:00:00.000Z';
 
 function certEntry(
   printId: string,
@@ -168,6 +170,14 @@ function certPhase12_1(
   verifiedMechanics: readonly string[]
 ): [string, VerifiedAiCardCertification] {
   return certEntry(printId, hash, verifiedMechanics, PHASE_12_1_SUITE, PHASE_12_1_VERIFIED_AT);
+}
+
+function certPhase12_2(
+  printId: string,
+  hash: string,
+  verifiedMechanics: readonly string[]
+): [string, VerifiedAiCardCertification] {
+  return certEntry(printId, hash, verifiedMechanics, PHASE_12_2_VERIFIED_BY, PHASE_12_2_VERIFIED_AT);
 }
 
 /**
@@ -239,7 +249,34 @@ export const VERIFIED_AI_CARD_REGISTRY: Readonly<Record<string, VerifiedAiCardCe
     // Group D: Hell Banish / Exile — Hell -> Dark Dimension (3 cards)
     certPhase12_1('BT09-003', '13a85389cecc7023', ['ACTIVATED from Hell (สั่งใช้ จากนรก)', 'self-banish Cost -> darkDimension', 'modify_power(+2, END_OF_TURN)']),
     certPhase12_1('BT12-021', '5dbcc907a9a16a21', ['ACTIVATED from Hell (สั่งใช้ จากนรก)', 'self-banish Cost -> darkDimension', 'symbol รัททาทุย modify_power(+1, END_OF_TURN)']),
-    certPhase12_1('PRMO-122', '13a85389cecc7023', ['ACTIVATED from Hell (สั่งใช้ จากนรก, promo)', 'self-banish Cost -> darkDimension', 'modify_power(+2, END_OF_TURN)'])
+    certPhase12_1('PRMO-122', '13a85389cecc7023', ['ACTIVATED from Hell (สั่งใช้ จากนรก, promo)', 'self-banish Cost -> darkDimension', 'modify_power(+2, END_OF_TURN)']),
+
+    // --- Phase 12.2 (18 cards): Continuous Auras + Modification Magic Equip Restrictions & Hell-Equip ---
+    // Group A: Conditional Avatar Continuous Auras (6 cards)
+    certPhase12_2('BT05-015', '60329168b4498136', ['Continuous Layer 1 turn-conditional POWER +2 (opponent turn)', 'printed keyword โล่มนุษย์']),
+    certPhase12_2('RM01-014', '60329168b4498136', ['Continuous Layer 1 turn-conditional POWER +2 (opponent turn, reprint)', 'printed keyword โล่มนุษย์']),
+    certPhase12_2('SD03-005', '491da35f70fc3049', ['Continuous Layer 1 perHellNamedUniquePower (นายนิรยบาล +1 per unique name in own Hell)']),
+    certPhase12_2('BT09-036', '39992d9d4a1371cb', ['Continuous Layer 1 Land-presence keyword grant (โล่มนุษย์ when ป่าพงไพร เผ่าพงศ์พันธุ์ on Land Zone)']),
+    certPhase12_2('BT09-038', 'de40506c61a519b2', ['Continuous Layer 1 Land-presence + opponent face-down Life keyword grant (เตะไข่)']),
+    certPhase12_2('BT12-038', 'ac4917352427a2c3', ['Continuous Layer 1 dual partner-presence auras (ฮอล -> โล่มนุษย์, นาย -> POWER +2)']),
+
+    // Group B: Construct & Land Magic Continuous Auras (5 cards)
+    certPhase12_2('BT09-075', 'f9ebb2984dd5a09e', ['Construct Continuous Layer 2 Cost -1 on all opponent Avatars', 'calculateEffectiveCost + revocation on leave']),
+    certPhase12_2('SD03-019', 'ad9ee517b8b287a1', ['Land Magic Continuous Layer 2 POWER +1 for all {symbol นรก} Avatars on field (both sides)']),
+    certPhase12_2('KD01-019', '981ec1a3bf932229', ['Land Magic Continuous Layer 2 POWER +1 for all {symbol เทพ} Avatars on field (both sides)']),
+    certPhase12_2('SD07-019', 'cc63b14af27a60c8', ['Land Magic Continuous Layer 2 requiresDistinctColorsOnField >= 4 -> own Avatars POWER +2']),
+    certPhase12_2('CC02-049', '582900b2f6356ea8', ['Land Magic Continuous Layer 2 requiresUniqueSymbolsMinAvatars >= 2 -> all field Avatars POWER +1']),
+
+    // Group C: Modification Magic Equip Restrictions & Buffs (4 cards)
+    certPhase12_2('SD09-019', '9bb283e074181fca', ['Modification Magic name equip restriction ("วานร")', 'Layer 1 attached host POWER +2', 'detachment to Hell on host leave']),
+    certPhase12_2('SD06-016', '7bcd00168547946c', ['Modification Magic Text Box equip restriction ("ค่ายบางระจัน")', 'Layer 1 attached host keyword grant (ลูกฮึด)']),
+    certPhase12_2('BT03-051', 'c294b667cb4c522d', ['Modification Magic {Symbol หุ่นยนต์} equip restriction', 'Layer 1 POWER +1 or +3 override when host named หุ่นนักรบผู้กล้า']),
+    certPhase12_2('SD08-016', '37cec71e385cb5dc', ['Modification Magic {symbol รัททาทุย} equip restriction', 'Layer 1 dynamic perSymbolCountPower (รัททาทุย on self field)']),
+
+    // Group D: Hell-Equip / Triggered Equip Modification Magic (3 cards)
+    certPhase12_2('BT09-066', '21f2c022226e8c2c', ['Modification Magic name restriction ("เทพธิดาแห่งวัลฮัลลา")', 'DECK_MILLED Hell-equip interactive trigger', 'Layer 1 host POWER +1']),
+    certPhase12_2('SD03-018', '4e4162a1776e4303', ['Modification Magic {symbol นรก} host POWER +1', 'DECK_MILLED Hell-equip gated by usedMagicTypesThisTurn Modification budget']),
+    certPhase12_2('ODY1-077', '7c79cc33a5833c85', ['Modification Magic {symbol นรก} host POWER +1', 'DECK_MILLED Hell-equip interactive trigger (reprint)'])
   ])
 );
 

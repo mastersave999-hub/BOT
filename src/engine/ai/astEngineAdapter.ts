@@ -2,7 +2,8 @@ import { matchesCardName } from '../cardTextAdapter';
 import { getOriginalOwnerId, getRemainingAvatarSlots, isHospitalRestrictedThisTurn, validateAvatarSummonRules } from '../gameRules';
 import { canPayGenericGemCost, validateGenericGemPayment } from '../gemPayment';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from '../continuousEffects';
-import { calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower } from '../layers';
+import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from '../layers';
+import { checkModificationEquip } from '../equipLegality';
 import {
   resolveEffectPlan,
   type EffectCondition,
@@ -88,6 +89,7 @@ export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'roll_dice',
   'declare_alternative_win',
   'guess_top_deck',
+  'equip_modification',
   'modal_choice'
 ] as const;
 
@@ -1438,6 +1440,37 @@ function compileEffectStep(
         return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" declares win for "${effect.winner}" but surviving opponents are ambiguous`);
       }
       return { ok: true, effect: { kind: 'declare_alternative_win', winnerId, reason: effect.reason } };
+    }
+    case 'equip_modification': {
+      if (!context.sourceInstanceId) {
+        return fail('MISSING_TARGET_BINDING', `Clause "${label}" equips the source Modification Magic without a sourceInstanceId binding`);
+      }
+      const legalHosts = legalModificationHostIds(state, actorId, context.sourceInstanceId, effect);
+      if (legalHosts.length === 0) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal Avatar host matching equip restrictions`);
+      }
+      let targetAvatarId: string | undefined;
+      if (targetQueue.length > 0) {
+        const picked = targetQueue.shift()!;
+        if (!legalHosts.includes(picked)) {
+          return fail('ILLEGAL_TARGET', `Selected host ${picked} does not satisfy Modification Magic equip restrictions`);
+        }
+        targetAvatarId = picked;
+      } else if (legalHosts.length === 1) {
+        targetAvatarId = legalHosts[0];
+      } else {
+        return fail('MISSING_TARGET_BINDING', `Clause "${label}" requires selecting 1 legal Avatar host (${legalHosts.length} available)`);
+      }
+      return {
+        ok: true,
+        effect: {
+          kind: 'equip_modification',
+          playerId: actorId,
+          sourceInstanceId: context.sourceInstanceId,
+          targetAvatarId,
+          ...(effect.countsAsModificationMagic ? { countsAsModificationMagic: true } : {})
+        }
+      };
     }
     case 'guess_top_deck': {
       const targetPlayerId = conditionPlayerId(state, effect.player ?? 'opponent', actorId);
@@ -3220,6 +3253,57 @@ function inspectSingleClauseBody(
       return null;
     }
 
+    if (effect.kind === 'equip_modification') {
+      if (!context.sourceInstanceId) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'MISSING_TARGET_BINDING',
+          reason: 'ไม่พบการ์ด Modification Magic ต้นทางสำหรับสวมใส่'
+        };
+      }
+      const legalHosts = legalModificationHostIds(state, actorId, context.sourceInstanceId, effect);
+      if (legalHosts.length === 0) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'NO_LEGAL_TARGET',
+          reason: effect.countsAsModificationMagic && state.players[actorId]?.usedMagicTypesThisTurn.has('Modification')
+            ? 'ใช้ Modification Magic ไปแล้วในเทิร์นนี้'
+            : 'ไม่มี Avatar บนสนามที่ตรงตามเงื่อนไขการสวมใส่ (All-or-Nothing)'
+        };
+      }
+      const providedTargets = context.selectedTargetIds ?? [];
+      if (providedTargets.length > 0 && !legalHosts.includes(providedTargets[0])) {
+        return {
+          clauseIndex,
+          sourceText: clause.sourceText,
+          isActivated,
+          isOncePerTurn,
+          usedThisTurn,
+          status: 'UNAVAILABLE',
+          code: 'ILLEGAL_TARGET',
+          reason: 'Avatar ที่เลือกไม่ตรงตามเงื่อนไขการสวมใส่ของการ์ดใบนี้'
+        };
+      }
+      if (legalHosts.length > 1) {
+        requiredTargetCount += 1;
+        targetKind = 'AVATAR';
+        targetCandidatePool = targetCandidatePool
+          ? targetCandidatePool.filter(id => legalHosts.includes(id))
+          : legalHosts;
+      }
+      return null;
+    }
+
     if (effect.kind === 'return_to_deck' && effect.target === 'source_card') {
       const sourceCard = context.sourceInstanceId ? findCardAnywhere(state, context.sourceInstanceId) : undefined;
       if (!sourceCard || sourceCard.card.type === 'Life') {
@@ -3452,18 +3536,79 @@ export type AstContinuousRegistrationResult =
   | { ok: true; state: GameState; sourceInstanceId: string; registeredCount: number }
   | { ok: false; code: AstContinuousFailureCode; reason: string };
 
+function legalModificationHostIds(
+  state: GameState,
+  actorId: string,
+  sourceInstanceId: string,
+  effect: Extract<AstEffect, { kind: 'equip_modification' }>
+): string[] {
+  const actor = state.players[actorId];
+  if (!actor) return [];
+  if (effect.countsAsModificationMagic && actor.usedMagicTypesThisTurn.has('Modification')) {
+    return [];
+  }
+  const allowedZones: ReadonlyArray<'hand' | 'magicZone' | 'hell'> =
+    effect.fromZone === 'hell'
+      ? ['hell']
+      : effect.fromZone === 'hand'
+        ? ['hand']
+        : ['hand', 'magicZone', 'hell'];
+  let sourceCard: CardInstance | undefined;
+  for (const z of allowedZones) {
+    const found = actor[z].find(card => card.instanceId === sourceInstanceId);
+    if (found) {
+      sourceCard = found;
+      break;
+    }
+  }
+  if (!sourceCard) return [];
+
+  const normColor = (c: string | undefined) => (c ?? '').trim().replace(/^สี/, '');
+  const hostIds: string[] = [];
+  for (const pid of survivingPlayerIds(state)) {
+    if (effect.controller === 'self' && pid !== actorId) continue;
+    if (effect.controller === 'opponent' && pid === actorId) continue;
+    const p = state.players[pid];
+    if (!p) continue;
+    for (const avatar of p.avatarZone) {
+      const legality = checkModificationEquip(sourceCard.card, avatar.card, avatar, actorId);
+      if (!legality.legal) continue;
+      if (effect.symbol && !(calculateEffectiveSymbol(avatar) ?? '').includes(effect.symbol)) continue;
+      if (effect.name && !cardMatchesName(avatar, effect.name.value, effect.name.kind === 'exact-name')) continue;
+      if (effect.color && normColor(calculateEffectiveColor(avatar)) !== normColor(effect.color)) continue;
+      if (effect.costAtMost !== undefined && calculateEffectiveCost(avatar) > effect.costAtMost) continue;
+      if (effect.costAtLeast !== undefined && calculateEffectiveCost(avatar) < effect.costAtLeast) continue;
+      if (
+        effect.textBoxIncludes &&
+        !(avatar.card.mainEffect ?? '').normalize('NFC').includes(effect.textBoxIncludes.normalize('NFC'))
+      ) continue;
+      hostIds.push(avatar.instanceId);
+    }
+  }
+  return hostIds;
+}
+
 /**
  * Rule Book 3.2 pp.15-17: Layer 1 is a direct effect on the source Avatar
- * itself; every indirect aura (from Avatar, Construct, or Land Magic) is
- * Layer 2. A layer-1 effect that is not strictly self-targeting — or a
- * layer-1 effect whose source is not an Avatar — has no unambiguous layer
- * assignment and fails closed instead of being silently fixed.
+ * itself or an attached Modification Magic on its host Avatar; every indirect
+ * aura (from Avatar, Construct, or Land Magic) is Layer 2.
  */
 function continuousLayerFailure(
   effect: AiEffectClause['continuousEffects'][number],
   sourceCardType: string,
-  sourceLabel: string
+  sourceLabel: string,
+  sourceCardSubtype?: string | null
 ): { code: AstContinuousFailureCode; reason: string } | null {
+  const isAttachedModHostBuff =
+    sourceCardType === 'Magic' &&
+    sourceCardSubtype === 'Modification' &&
+    effect.onlyAttachedHost === true;
+  if (isAttachedModHostBuff) {
+    if (effect.layer !== 1) {
+      return { code: 'LAYER_MISMATCH', reason: `Attached Modification Magic host buff on ${sourceLabel} must be Layer 1, got Layer ${effect.layer}` };
+    }
+    return null;
+  }
   const selfTargeted = effect.targetSelf === true;
   if (selfTargeted && effect.layer !== 1) {
     return { code: 'LAYER_MISMATCH', reason: `Self-targeting continuous effect on ${sourceLabel} must be Layer 1, got Layer ${effect.layer}` };
@@ -3472,7 +3617,7 @@ function continuousLayerFailure(
     return { code: 'LAYER_MISMATCH', reason: `Indirect continuous aura from ${sourceLabel} must be Layer 2, got Layer ${effect.layer}` };
   }
   if (effect.layer === 1 && sourceCardType !== 'Avatar') {
-    return { code: 'LAYER_ASSIGNMENT_AMBIGUOUS', reason: `Layer 1 is reserved for direct effects on the source Avatar itself; ${sourceLabel} (${sourceCardType}) cannot carry a self-targeting Layer 1 effect` };
+    return { code: 'LAYER_ASSIGNMENT_AMBIGUOUS', reason: `Layer 1 is reserved for direct effects on the source Avatar itself or attached Modification Magic; ${sourceLabel} (${sourceCardType}) cannot carry a self-targeting Layer 1 effect` };
   }
   return null;
 }
@@ -3572,7 +3717,12 @@ export function registerAstContinuousEffects(
     if (effect.layer !== 1 && effect.layer !== 2) {
       return { ok: false, code: 'LAYER_MISMATCH', reason: `Continuous effect on ${context.sourceInstanceId} has no unambiguous layer assignment` };
     }
-    const layerFailure = continuousLayerFailure(effect, sourceLocation.cardType, `${context.sourceInstanceId} (${sourceLocation.cardType})`);
+    const layerFailure = continuousLayerFailure(
+      effect,
+      sourceLocation.cardType,
+      `${context.sourceInstanceId} (${sourceLocation.cardType})`,
+      sourceLocation.cardSubtype
+    );
     if (layerFailure) return { ok: false, ...layerFailure };
     typedContinuous.push({ ...effect, layer: effect.layer, powerMod: effect.powerMod });
   }

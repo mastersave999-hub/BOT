@@ -928,7 +928,30 @@ export async function attemptInteractivePlacementResolution(
     !isResuming &&
     (card.type === 'Avatar' ? effectiveTriggerEvent === 'AVATAR_SUMMONED' : options.triggerEvent === undefined);
   const shouldRegisterContinuous = isInitialPlacementCall;
-  const hasContinuous = shouldRegisterContinuous && ast.clauses.some(clause => clause.continuousEffects.length > 0);
+
+  // Placement/cast/trigger one-shot clauses exclude CONTINUOUS and ACTIVATED/ONCE_PER_TURN
+  // (activated abilities are triggered later via "สั่งใช้ความสามารถ"), and strictly filter
+  // event-triggered / phase-triggered clauses across ALL card types so deferred triggers
+  // wait for their real Rulebook Ver. 3.2 event timing.
+  const immediateClauseIndices: number[] = [];
+  ast.clauses.forEach((clause, index) => {
+    if (options.startClauseIndex !== undefined && index < options.startClauseIndex) return;
+    if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') return;
+    if (isActivatedAstClause(clause)) return;
+    if (clause.effects.length === 0) return;
+    if (!clauseMatchesPlacementOrTrigger(card, clause, effectiveTriggerEvent, options.includeJuti)) return;
+    immediateClauseIndices.push(index);
+  });
+
+  const astHasContinuous = ast.clauses.some(clause => clause.continuousEffects.length > 0);
+  const deferContinuousUntilAfterEquip =
+    card.type === 'Magic' &&
+    card.subtype === 'Modification' &&
+    astHasContinuous &&
+    immediateClauseIndices.some(idx =>
+      ast.clauses[idx].effects.some(effect => effect.kind === 'equip_modification')
+    );
+  const hasContinuous = shouldRegisterContinuous && !deferContinuousUntilAfterEquip && astHasContinuous;
   if (hasContinuous) {
     const registration = registerAstContinuousEffects(workingState, ast, context);
     if (!registration.ok) {
@@ -945,20 +968,6 @@ export async function attemptInteractivePlacementResolution(
     registeredContinuous = registration.registeredCount;
     logs.push(`AI ลงทะเบียนผลต่อเนื่องของ "${card.name}" สำเร็จ (${registeredContinuous} ผล)`);
   }
-
-  // Placement/cast/trigger one-shot clauses exclude CONTINUOUS and ACTIVATED/ONCE_PER_TURN
-  // (activated abilities are triggered later via "สั่งใช้ความสามารถ"), and strictly filter
-  // event-triggered / phase-triggered clauses across ALL card types so deferred triggers
-  // wait for their real Rulebook Ver. 3.2 event timing.
-  const immediateClauseIndices: number[] = [];
-  ast.clauses.forEach((clause, index) => {
-    if (options.startClauseIndex !== undefined && index < options.startClauseIndex) return;
-    if (clause.continuousEffects.length > 0 || clause.timing?.mode === 'CONTINUOUS') return;
-    if (isActivatedAstClause(clause)) return;
-    if (clause.effects.length === 0) return;
-    if (!clauseMatchesPlacementOrTrigger(card, clause, effectiveTriggerEvent, options.includeJuti)) return;
-    immediateClauseIndices.push(index);
-  });
 
   if (immediateClauseIndices.length === 0) {
     const isExplicitDeferredEvent =
@@ -1033,6 +1042,27 @@ export async function attemptInteractivePlacementResolution(
       sourceCardType: card.type,
       ...(options.eventSubjectInstanceId ? { eventSubjectInstanceId: options.eventSubjectInstanceId } : {})
     };
+  }
+
+  if (deferContinuousUntilAfterEquip) {
+    const registration = registerAstContinuousEffects(workingState, ast, {
+      actorId: options.actorId,
+      sourceInstanceId: source.instanceId,
+      sourceCardType: card.type
+    });
+    if (!registration.ok) {
+      const regFailure = registration as { code?: string; reason?: string };
+      const code = regFailure.code ?? 'UNKNOWN';
+      return {
+        outcome: 'MANUAL',
+        state,
+        code: `AI_REGISTRATION_${code}`,
+        reason: thaiFallbackReason(`AI_REGISTRATION_${code}`, regFailure.reason)
+      };
+    }
+    workingState = recomputeContinuousEffects(registration.state);
+    registeredContinuous = registration.registeredCount;
+    logs.push(`AI ลงทะเบียนผลต่อเนื่องของ "${card.name}" สำเร็จ (${registeredContinuous} ผล)`);
   }
 
   logs.push(`AI แก้ผล "${card.name}" สำเร็จตาม Rule Book 3.2`);

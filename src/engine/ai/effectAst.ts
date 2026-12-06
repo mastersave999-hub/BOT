@@ -365,6 +365,19 @@ const leafEffectVariants = [
     kind: z.literal('declare_alternative_win'),
     winner: z.enum(['self', 'opponent']).default('self'),
     reason: z.string().min(1).max(200)
+  }),
+  z.object({
+    kind: z.literal('equip_modification'),
+    source: z.literal('source_card').default('source_card'),
+    fromZone: z.enum(['hand', 'hell', 'any']).optional(),
+    controller: z.enum(['self', 'opponent', 'any']).optional(),
+    symbol: z.string().min(1).max(60).optional(),
+    name: nameReferenceSchema.optional(),
+    color: z.string().min(1).max(40).optional(),
+    costAtMost: z.number().int().min(0).max(20).optional(),
+    costAtLeast: z.number().int().min(0).max(20).optional(),
+    textBoxIncludes: z.string().min(1).max(120).optional(),
+    countsAsModificationMagic: z.boolean().optional()
   })
 ] as const;
 
@@ -408,18 +421,55 @@ const nonModalEffectSchema = z.discriminatedUnion('kind', [
 const continuousPowerEffectSchema = z.object({
   layer: z.union([z.literal(1), z.literal(2)]),
   powerMod: z.number().int().min(-999).max(999),
+  costMod: z.number().int().min(-20).max(20).optional(),
   symbolMod: z.string().min(1).max(60).optional(),
   targetCardType: z.enum(['Avatar', 'Construct', 'Life']).optional(),
   targetController: z.enum(['SOURCE_CONTROLLER', 'OPPONENT', 'ANY']).optional(),
   targetSymbol: z.string().min(1).max(60).optional(),
   targetSymbols: z.array(z.string().min(1).max(60)).max(8).optional(),
   targetNameIncludes: z.string().min(1).max(120).optional(),
+  targetColor: z.string().min(1).max(40).optional(),
+  targetTextIncludes: z.string().min(1).max(120).optional(),
+  targetMaxCost: z.number().int().min(0).max(20).optional(),
   targetSelf: z.boolean().optional(),
+  excludeSelf: z.boolean().optional(),
+  onlyAttachedHost: z.boolean().optional(),
+  onlyDuringTurn: z.enum(['self', 'opponent']).optional(),
+  onlyDuringOwnBattlePhase: z.boolean().optional(),
   grantKeyword: z.string().min(1).max(40).optional(),
+  grantKeywords: z.array(z.string().min(1).max(40)).max(6).optional(),
   symbolAdd: z.string().min(1).max(60).optional(),
   perFaceUpLifePower: z.number().int().min(-99).max(99).optional(),
-  perSymbolCountPower: z.object({ symbol: z.string().min(1).max(60), amount: z.number().int().min(-99).max(99) }).optional(),
-  requiresAllyNamed: z.string().min(1).max(120).optional()
+  perSymbolCountPower: z.object({
+    symbol: z.string().min(1).max(60),
+    amount: z.number().int().min(-99).max(99),
+    controller: z.enum(['self', 'opponent', 'any']).optional()
+  }).optional(),
+  perHellNamedUniquePower: z.object({
+    nameIncludes: z.string().min(1).max(120).optional(),
+    symbol: z.string().min(1).max(60).optional(),
+    cardType: z.enum(['Avatar', 'Magic', 'Construct']).optional(),
+    amount: z.number().int().min(-99).max(99),
+    uniqueNames: z.boolean().optional()
+  }).optional(),
+  overridePowerIfHostNamed: z.object({
+    name: z.string().min(1).max(120),
+    powerMod: z.number().int().min(-999).max(999)
+  }).optional(),
+  requiresAllyNamed: z.string().min(1).max(120).optional(),
+  requiresCritical: z.boolean().optional(),
+  requiresLandNamed: z.string().min(1).max(120).optional(),
+  requiresOpponentFaceDownLife: z.boolean().optional(),
+  requiresDistinctColorsOnField: z.number().int().min(1).max(10).optional(),
+  requiresUniqueSymbolsMinAvatars: z.number().int().min(1).max(10).optional(),
+  requiresHellCount: z.object({
+    count: z.number().int().min(1).max(50),
+    cardType: z.enum(['Avatar', 'Magic', 'Construct']).optional(),
+    symbol: z.string().min(1).max(60).optional(),
+    nameIncludes: z.string().min(1).max(120).optional(),
+    uniqueNames: z.boolean().optional(),
+    controller: z.enum(['self', 'opponent']).optional()
+  }).optional()
 });
 
 export const modalOptionClauseSchema = z.strictObject({
@@ -926,7 +976,12 @@ function clauseSatisfiesActionCategory(clause: AstClauseLike, allEffects: AnyAst
   if (allEffects.some(effect => effectMatchesActionCategory(effect, category))) return true;
   if (category === 'modify_power') {
     return clause.continuousEffects.some(
-      ce => ce.powerMod !== 0 || ce.perFaceUpLifePower !== undefined || ce.perSymbolCountPower !== undefined
+      ce =>
+        ce.powerMod !== 0 ||
+        ce.perFaceUpLifePower !== undefined ||
+        ce.perSymbolCountPower !== undefined ||
+        ce.perHellNamedUniquePower !== undefined ||
+        ce.overridePowerIfHostNamed !== undefined
     );
   }
   if (category === 'change_symbol') {
@@ -973,9 +1028,11 @@ function detectRequiredCost(beforeColon: string): ExpectedCostKind | null {
 }
 
 function detectConditionRequirement(clauseText: string): { required: boolean; expects: string[] } {
-  // Exclude pure shuffle instructions and trivial continuous on-field phrasing
-  // ("ตราบเท่าที่ Avatar ใบนี้อยู่บน Avatar Zone").
+  // Exclude pure shuffle instructions, passive DECK_MILLED trigger headers
+  // (strictly enforced by checkTimingSemantics -> TIMING_MISSING_MILL_TRIGGER),
+  // and trivial continuous on-field phrasing ("ตราบเท่าที่ Avatar ใบนี้อยู่บน Avatar Zone").
   const cleaned = clauseText
+    .replace(PASSIVE_MILL_TRIGGER_HEADER_RE, '')
     .replace(/(?:ถ้า|หาก)\s*(?:อัญเชิญ|นำ|ค้น|ก่อสร้าง)\s*(?:ขึ้นมือ\s*)?จาก\s*(?:ใน\s*)?Deck\s*ให้สับ\s*Deck(?:\s*ด้วย)?/gi, '')
     .replace(/ตราบเท่าที่\s*(?:Avatar|Construct|การ์ด)\s*(?:ใบนี้|ตัวนี้)\s*อยู่บน\s*(?:Avatar Zone|Construct Zone|Magic Zone|สนาม)/gi, '')
     .trim();
@@ -985,12 +1042,13 @@ function detectConditionRequirement(clauseText: string): { required: boolean; ex
   if (!condMatch && !criticalMatch) return { required: false, expects: [] };
 
   const condText = condMatch ? condMatch[1] : (criticalMatch ? criticalMatch[0] : '');
+  const condWithoutQuotes = condText.replace(/"[^"]+"/g, '""');
   const expects: string[] = [];
   if (/Critical|คริติคอล|สาหัส/i.test(condText)) expects.push('critical');
-  if (/นรก/.test(condText)) expects.push('hell');
-  if (/LIFE/i.test(condText)) expects.push('life');
-  if (/\{symbol\s+[^}]+\}|Symbol\s+[^\s,:]+|เผ่า/i.test(condText)) expects.push('symbol');
-  if (/สีแดง|สีฟ้า|สีเขียว|สีม่วง|สีเหลือง|ไร้สี/.test(condText)) expects.push('color');
+  if (/นรก/.test(condWithoutQuotes)) expects.push('hell');
+  if (/LIFE/i.test(condWithoutQuotes)) expects.push('life');
+  if (/\{symbol\s+[^}]+\}|Symbol\s+[^\s,:]+|เผ่า/i.test(condWithoutQuotes)) expects.push('symbol');
+  if (/สีแดง|สีฟ้า|สีเขียว|สีม่วง|สีเหลือง|ไร้สี/.test(condWithoutQuotes)) expects.push('color');
   if (/"[^"]+"/.test(condText)) expects.push('name');
   return { required: true, expects };
 }
@@ -1002,20 +1060,43 @@ function conditionListMatchesHint(
 ): boolean {
   switch (hint) {
     case 'critical':
-      return conditions.some(c => c.kind === 'critical');
+      return conditions.some(c => c.kind === 'critical') || continuousEffects.some(ce => ce.requiresCritical === true);
     case 'hell':
-      return conditions.some(c => c.kind === 'hell_count' || (c.kind === 'zone_count' && c.zone === 'hell'));
+      return (
+        conditions.some(c => c.kind === 'hell_count' || (c.kind === 'zone_count' && c.zone === 'hell')) ||
+        continuousEffects.some(ce => Boolean(ce.requiresHellCount || ce.perHellNamedUniquePower))
+      );
     case 'life':
-      return conditions.some(c => c.kind === 'face_up_life' || (c.kind === 'zone_count' && c.zone === 'lifeDeck'));
+      return (
+        conditions.some(c => c.kind === 'face_up_life' || (c.kind === 'zone_count' && c.zone === 'lifeDeck')) ||
+        continuousEffects.some(ce => ce.requiresOpponentFaceDownLife === true || ce.perFaceUpLifePower !== undefined)
+      );
     case 'symbol':
-      return conditions.some(c => c.kind === 'avatar_symbol');
+      return (
+        conditions.some(c => c.kind === 'avatar_symbol') ||
+        continuousEffects.some(
+          ce => ce.requiresUniqueSymbolsMinAvatars !== undefined || Boolean(ce.targetSymbol) || Boolean(ce.targetSymbols?.length)
+        )
+      );
     case 'color':
-      return conditions.some(c => c.kind === 'avatar_color');
+      return (
+        conditions.some(c => c.kind === 'avatar_color') ||
+        continuousEffects.some(ce => ce.requiresDistinctColorsOnField !== undefined || Boolean(ce.targetColor))
+      );
     case 'name':
       return (
         conditions.some(
           c => c.kind === 'avatar_name' || c.kind === 'construct_name' || (c.kind === 'hell_count' && Boolean(c.nameIncludes))
-        ) || continuousEffects.some(ce => Boolean(ce.requiresAllyNamed))
+        ) ||
+        continuousEffects.some(
+          ce =>
+            Boolean(ce.requiresAllyNamed) ||
+            Boolean(ce.requiresLandNamed) ||
+            Boolean(ce.overridePowerIfHostNamed) ||
+            Boolean(ce.targetNameIncludes) ||
+            Boolean(ce.targetTextIncludes) ||
+            Boolean(ce.perHellNamedUniquePower?.nameIncludes)
+        )
       );
     default:
       return true;
@@ -1282,7 +1363,8 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
         ce =>
           Boolean(ce.targetSymbol) ||
           Boolean(ce.targetSymbols && ce.targetSymbols.length > 0) ||
-          Boolean(ce.perSymbolCountPower)
+          Boolean(ce.perSymbolCountPower) ||
+          ce.requiresUniqueSymbolsMinAvatars !== undefined
       );
     if (!matched) {
       issues.push('TARGET_MISSING_SYMBOL_FILTER');
@@ -1294,7 +1376,8 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
   if (hasColorFilter && !isSelfOnlyContinuous) {
     const matched =
       selectors.some(s => Boolean(s.color)) ||
-      allEffects.some(e => 'color' in e && typeof e.color === 'string' && e.color.length > 0);
+      allEffects.some(e => 'color' in e && typeof e.color === 'string' && e.color.length > 0) ||
+      continuousEffects.some(ce => Boolean(ce.targetColor) || ce.requiresDistinctColorsOnField !== undefined);
     if (!matched) {
       issues.push('TARGET_MISSING_COLOR_FILTER');
     }
@@ -1310,9 +1393,18 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
       allEffects.some(
         e =>
           ('name' in e && Boolean(e.name)) ||
-          ('alternateNames' in e && Array.isArray(e.alternateNames) && e.alternateNames.length > 0)
+          ('alternateNames' in e && Array.isArray(e.alternateNames) && e.alternateNames.length > 0) ||
+          (e.kind === 'equip_modification' && Boolean(e.textBoxIncludes))
       ) ||
-      continuousEffects.some(ce => Boolean(ce.targetNameIncludes) || Boolean(ce.requiresAllyNamed));
+      continuousEffects.some(
+        ce =>
+          Boolean(ce.targetNameIncludes) ||
+          Boolean(ce.requiresAllyNamed) ||
+          Boolean(ce.requiresLandNamed) ||
+          Boolean(ce.targetTextIncludes) ||
+          Boolean(ce.overridePowerIfHostNamed) ||
+          Boolean(ce.perHellNamedUniquePower?.nameIncludes)
+      );
     if (!matched) {
       issues.push('TARGET_MISSING_NAME_FILTER');
     }
@@ -1421,7 +1513,21 @@ function checkSingleClauseSemantics(clause: AstClauseLike): string[] {
   if (condReq.required) {
     const allConditions = collectAllConditions(clause);
     const hasCondition =
-      allConditions.length > 0 || clause.continuousEffects.some(ce => Boolean(ce.requiresAllyNamed));
+      allConditions.length > 0 ||
+      clause.continuousEffects.some(
+        ce =>
+          Boolean(ce.requiresAllyNamed) ||
+          ce.requiresCritical === true ||
+          Boolean(ce.requiresLandNamed) ||
+          ce.requiresOpponentFaceDownLife === true ||
+          ce.requiresDistinctColorsOnField !== undefined ||
+          ce.requiresUniqueSymbolsMinAvatars !== undefined ||
+          Boolean(ce.requiresHellCount) ||
+          Boolean(ce.overridePowerIfHostNamed) ||
+          ce.onlyDuringTurn !== undefined ||
+          ce.onlyDuringOwnBattlePhase === true
+      ) ||
+      allEffects.some(e => e.kind === 'equip_modification' && e.countsAsModificationMagic === true);
     if (!hasCondition) {
       issues.push('MISSING_CONDITION');
     } else {
@@ -1566,11 +1672,12 @@ export function validateCompiledAst(raw: unknown, cardText: string, printId: str
       }
     }
     // Rule Book 3.2 pp.15-16: layer 1 is a direct effect on the source Avatar
-    // itself; everything else is an indirect layer-2 aura. Never silently fixed.
+    // itself or an attached Modification Magic on its host Avatar; everything
+    // else is an indirect layer-2 aura. Never silently fixed.
     for (const effect of clause.continuousEffects) {
-      const selfTargeted = effect.targetSelf === true;
-      if (selfTargeted && effect.layer !== 1) return { ok: false, reason: 'LAYER_MISMATCH' };
-      if (!selfTargeted && effect.layer !== 2) return { ok: false, reason: 'LAYER_MISMATCH' };
+      const directLayer1 = effect.targetSelf === true || effect.onlyAttachedHost === true;
+      if (directLayer1 && effect.layer !== 1) return { ok: false, reason: 'LAYER_MISMATCH' };
+      if (!directLayer1 && effect.layer !== 2) return { ok: false, reason: 'LAYER_MISMATCH' };
     }
   }
   const unsupportedReasons = ast.unsupportedReasons.map(r => r.trim()).filter(r => r.length > 0);

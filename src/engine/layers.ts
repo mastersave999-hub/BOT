@@ -32,12 +32,16 @@ export function calculateEffectiveSymbol(avatar: CardInstance): string | null {
   return [...new Set([overridden, ...additions].filter(Boolean))].join(' ');
 }
 
-/** Effective Cost of a card instance, applying Cost/POWER swap modifiers ("กลับหลังหัน !!!"). */
+/** Effective Cost of a card instance, applying Cost/POWER swap and continuous Cost modifiers. */
 export function calculateEffectiveCost(card: CardInstance): number {
   const modifiers = [...card.layerModifiers]
-    .filter(modifier => modifier.costSet !== undefined)
+    .filter(modifier => modifier.costSet !== undefined || modifier.costMod !== undefined)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  return modifiers.reduce((cost, modifier) => modifier.costSet ?? cost, card.card.cost ?? 0);
+  const computed = modifiers.reduce(
+    (cost, modifier) => (modifier.costSet !== undefined ? modifier.costSet : cost + (modifier.costMod ?? 0)),
+    card.card.cost ?? 0
+  );
+  return Math.max(0, computed);
 }
 
 /** Effective Color of a card instance, applying temporary or continuous color overrides (e.g. BT11-019). */

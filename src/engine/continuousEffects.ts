@@ -1,5 +1,5 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
-import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName } from './layers';
 import {
   buildBt11064NatActivatedClause,
   hasControlChangeImmunityText,
@@ -43,6 +43,13 @@ function activeFieldCards(state: GameState): CardInstance[] {
  * (the effect is not applied) instead of being silently reinterpreted.
  */
 function isApplicableAiContinuousEffect(source: CardInstance, effect: ContinuousPowerEffect): boolean {
+  const isAttachedModHostBuff =
+    source.card.type === 'Magic' &&
+    source.card.subtype === 'Modification' &&
+    effect.onlyAttachedHost === true;
+  if (isAttachedModHostBuff) {
+    return effect.layer === 1;
+  }
   const selfTargeted = effect.targetSelf === true;
   if (selfTargeted && effect.layer !== 1) return false;
   if (!selfTargeted && effect.layer !== 2) return false;
@@ -50,31 +57,88 @@ function isApplicableAiContinuousEffect(source: CardInstance, effect: Continuous
   return true;
 }
 
+function normalizeColorToken(color: string | undefined): string {
+  return (color ?? '').trim().replace(/^สี/, '');
+}
+
 function isEffectTarget(state: GameState, source: CardInstance, effect: ContinuousPowerEffect, target: CardInstance): boolean {
+  const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
   if (effect.onlyDuringOwnBattlePhase) {
-    const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
     if (state.currentPhase !== 'BATTLE' || activePlayerId !== source.controllerId) return false;
+  }
+  if (effect.onlyDuringTurn === 'self' && activePlayerId !== source.controllerId) return false;
+  if (effect.onlyDuringTurn === 'opponent' && activePlayerId === source.controllerId) return false;
+  if (effect.requiresCritical && !state.players[source.controllerId]?.isCritical) return false;
+  if (effect.requiresLandNamed) {
+    if (!state.landMagicZone || !cardMatchesName(state.landMagicZone, effect.requiresLandNamed, false)) return false;
+  }
+  if (effect.requiresOpponentFaceDownLife) {
+    const oppHasFaceDown = state.playerOrder.some(
+      pid => pid !== source.controllerId && (state.players[pid]?.lifeDeck.some(l => !l.isFaceUp) ?? false)
+    );
+    if (!oppHasFaceDown) return false;
+  }
+  if (effect.requiresDistinctColorsOnField !== undefined) {
+    const controller = state.players[source.controllerId];
+    const distinctColors = new Set(
+      (controller?.avatarZone ?? [])
+        .map(av => normalizeColorToken(calculateEffectiveColor(av)))
+        .filter(Boolean)
+    );
+    if (distinctColors.size < effect.requiresDistinctColorsOnField) return false;
+  }
+  if (effect.requiresUniqueSymbolsMinAvatars !== undefined) {
+    const avatars = state.players[source.controllerId]?.avatarZone ?? [];
+    if (avatars.length < effect.requiresUniqueSymbolsMinAvatars) return false;
+    const seenSymbols = new Set<string>();
+    for (const av of avatars) {
+      const syms = (calculateEffectiveSymbol(av) ?? '').split(/\s+/).filter(Boolean);
+      for (const s of syms) {
+        if (seenSymbols.has(s)) return false;
+        seenSymbols.add(s);
+      }
+    }
+  }
+  if (effect.requiresHellCount) {
+    const req = effect.requiresHellCount;
+    const targetPlayerIds = req.controller === 'opponent'
+      ? state.playerOrder.filter(pid => pid !== source.controllerId)
+      : [source.controllerId];
+    const matching = targetPlayerIds.flatMap(pid => (state.players[pid]?.hell ?? []).filter(card => {
+      if (req.cardType && card.card.type !== req.cardType) return false;
+      if (req.symbol && !(card.card.symbol ?? '').includes(req.symbol)) return false;
+      if (req.nameIncludes && !cardMatchesName(card, req.nameIncludes, false)) return false;
+      return true;
+    }));
+    const actualCount = req.uniqueNames
+      ? new Set(matching.map(c => c.card.name.trim())).size
+      : matching.length;
+    if (actualCount < req.count) return false;
   }
   if (effect.targetCardType && target.card.type !== effect.targetCardType) return false;
   if (effect.targetSelf && target.instanceId !== source.instanceId) return false;
   if (effect.excludeSelf && target.instanceId === source.instanceId) return false;
-  if (
-    source.card.type === 'Magic' &&
-    source.card.subtype === 'Modification' &&
-    !effect.targetSymbol &&
-    !effect.targetSymbols?.length &&
-    !effect.targetNameIncludes &&
-    !effect.targetExactNames?.length &&
-    effect.targetController !== 'OPPONENT' &&
-    effect.targetController !== 'ANY'
-  ) {
+  const mustBeAttachedHost =
+    effect.onlyAttachedHost === true ||
+    (source.card.type === 'Magic' && source.card.subtype === 'Modification' && effect.layer === 1) ||
+    (
+      source.card.type === 'Magic' &&
+      source.card.subtype === 'Modification' &&
+      !effect.targetSymbol &&
+      !effect.targetSymbols?.length &&
+      !effect.targetNameIncludes &&
+      !effect.targetExactNames?.length &&
+      effect.targetController !== 'OPPONENT' &&
+      effect.targetController !== 'ANY'
+    );
+  if (mustBeAttachedHost) {
     const attachedToTarget = target.attachedInstances.some(att => att.instanceId === source.instanceId);
     if (!attachedToTarget) return false;
   }
   const relation = effect.targetController ?? 'SOURCE_CONTROLLER';
   if (relation === 'SOURCE_CONTROLLER' && target.controllerId !== source.controllerId) return false;
   if (relation === 'OPPONENT' && target.controllerId === source.controllerId) return false;
-  if (effect.targetColor && target.card.color !== effect.targetColor) return false;
+  if (effect.targetColor && normalizeColorToken(calculateEffectiveColor(target)) !== normalizeColorToken(effect.targetColor)) return false;
   if (effect.targetTextIncludes && !(target.card.mainEffect ?? '').includes(effect.targetTextIncludes)) return false;
   if (effect.targetExactCost !== undefined && (target.card.cost ?? 0) !== effect.targetExactCost) return false;
   if (effect.targetMaxCost !== undefined && (target.card.cost ?? 0) > effect.targetMaxCost) return false;
@@ -127,8 +191,11 @@ function effectiveSymbolWithActiveAdds(
 
 /** Dynamic POWER contribution of a continuous effect, evaluated against the live state. */
 function dynamicPowerMod(
-  state: GameState, sources: CardInstance[], source: CardInstance, effect: ContinuousPowerEffect
+  state: GameState, sources: CardInstance[], source: CardInstance, effect: ContinuousPowerEffect, target?: CardInstance
 ): number {
+  if (effect.overridePowerIfHostNamed && target && cardMatchesName(target, effect.overridePowerIfHostNamed.name, false)) {
+    return effect.overridePowerIfHostNamed.powerMod;
+  }
   if (effect.perFaceUpLifePower !== undefined) {
     const scope = effect.perFaceUpLifeScope ?? 'self';
     const faceUpLife = state.playerOrder.reduce((sum, pid) => {
@@ -140,10 +207,29 @@ function dynamicPowerMod(
     return effect.perFaceUpLifePower * faceUpLife;
   }
   if (effect.perSymbolCountPower !== undefined) {
-    const count = state.playerOrder.reduce((total, playerId) => total +
-      (state.players[playerId]?.avatarZone.filter(avatar =>
-        effectiveSymbolWithActiveAdds(state, sources, avatar)?.includes(effect.perSymbolCountPower!.symbol)).length ?? 0), 0);
+    const scope = effect.perSymbolCountPower.controller ?? 'any';
+    const count = state.playerOrder.reduce((total, playerId) => {
+      if (scope === 'self' && playerId !== source.controllerId) return total;
+      if (scope === 'opponent' && playerId === source.controllerId) return total;
+      return total +
+        (state.players[playerId]?.avatarZone.filter(avatar =>
+          effectiveSymbolWithActiveAdds(state, sources, avatar)?.includes(effect.perSymbolCountPower!.symbol)).length ?? 0);
+    }, 0);
     return effect.perSymbolCountPower.amount * count;
+  }
+  if (effect.perHellNamedUniquePower !== undefined) {
+    const spec = effect.perHellNamedUniquePower;
+    const hell = state.players[source.controllerId]?.hell ?? [];
+    const matching = hell.filter(card => {
+      if (spec.cardType && card.card.type !== spec.cardType) return false;
+      if (spec.symbol && !(card.card.symbol ?? '').includes(spec.symbol)) return false;
+      if (spec.nameIncludes && !cardMatchesName(card, spec.nameIncludes, false)) return false;
+      return true;
+    });
+    const count = spec.uniqueNames
+      ? new Set(matching.map(c => c.card.name.trim())).size
+      : matching.length;
+    return spec.amount * count;
   }
   if (effect.perFieldNamedCountPower !== undefined) {
     const controller = state.players[source.controllerId];
@@ -236,13 +322,15 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
     );
     const typed = sources.flatMap(source => [
       ...(source.continuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
-        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
+        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect, target),
+        ...(effect.costMod !== undefined ? { costMod: effect.costMod } : {}),
         ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
         ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `continuous:${source.instanceId}:${index}`
       }] : []),
       ...(source.cardTextContinuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
-        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
+        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect, target),
+        ...(effect.costMod !== undefined ? { costMod: effect.costMod } : {}),
         ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
         ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `card-text-continuous:${source.instanceId}:${index}`
@@ -253,7 +341,8 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       // legacy modifier ids.
       ...(source.aiCompiledContinuousEffects ?? []).flatMap((effect, index) =>
         isApplicableAiContinuousEffect(source, effect) && isEffectTarget(state, source, effect, target) ? [{
-          layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect),
+          layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect, target),
+          ...(effect.costMod !== undefined ? { costMod: effect.costMod } : {}),
           ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
           ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
           sourceCardId: `ai-continuous:${source.instanceId}:${index}`
@@ -317,7 +406,12 @@ function enforceModificationEquipLegality(state: GameState): GameState {
         const liveHostNames = hasLiveDrillSergeant && avatar.card.color === 'เขียว' && (avatar.symbolOverride ?? avatar.card.symbol ?? '').includes('คน')
           ? [...new Set([...(avatar.additionalNames ?? []), 'ทหาร'])]
           : avatar.additionalNames;
-        const legality = checkModificationEquip(attached.card, avatar.card, { ...avatar, additionalNames: liveHostNames });
+        const legality = checkModificationEquip(
+          attached.card,
+          avatar.card,
+          { ...avatar, additionalNames: liveHostNames },
+          attached.controllerId
+        );
         if (legality.legal) {
           kept.push(attached);
           continue;
@@ -708,7 +802,10 @@ export function recomputeContinuousEffects(state: GameState): GameState {
     })
   );
 
-  return { ...onceState, players };
+  const recomputed = { ...onceState, players };
+  const postEnforced = enforceModificationEquipLegality(recomputed);
+  const detachedIllegal = (postEnforced.gameEvents?.length ?? 0) > (recomputed.gameEvents?.length ?? 0);
+  return detachedIllegal ? recomputeContinuousEffects(postEnforced) : recomputed;
 }
 
 export function expirePreventionShieldsAt(state: GameState, timing: PreventionShield['expiresAt'], playerId?: string): GameState {

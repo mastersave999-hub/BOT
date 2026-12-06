@@ -261,20 +261,43 @@ export function parseCardAbility(card: Card): AbilityParseResult {
   };
 }
 
+function hasPrintedKeyword(mainEffect: string, keyword: string): boolean {
+  if (!mainEffect || !mainEffect.includes(keyword)) return false;
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const conditionalOrProhibitedRe = new RegExp(
+    `(?:ถ้า|หาก|เมื่อ|ตราบเท่าที่|จุติ|คำสั่งเสีย|สั่งใช้|เทิร์นละครั้ง)[^\\n]*${escaped}|(?:ได้รับ(?:ความสามารถ)?|จะได้รับ|ไม่สามารถ(?:สั่ง)?ใช้|สูญเสีย|ยกเลิก)\\s*["“]?${escaped}["”]?`
+  );
+  for (const rawLine of mainEffect.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.includes(keyword)) continue;
+    if (conditionalOrProhibitedRe.test(line)) continue;
+    return true;
+  }
+  return false;
+}
+
 /**
- * Checks if an Avatar has a specific keyword either printed or granted by attached Modification Magic.
+ * Checks if an Avatar has a specific keyword either printed or granted by attached Modification Magic / continuous auras.
  */
 export function avatarHasKeyword(avatar: CardInstance, keyword: string, turnNumber?: number): boolean {
   if (turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber)) return false;
-  if ((avatar.card.mainEffect || '').includes(keyword)) return true;
+  if (hasPrintedKeyword(avatar.card.mainEffect || '', keyword)) return true;
   if (keyword === 'คู่หู' && /\[\s*Link\s+[^\]\n]+\]/i.test(avatar.card.mainEffect || '')) return true;
-  if (avatar.attachedInstances?.some(att =>
-    (att.card.mainEffect || '').includes(keyword) ||
-    (keyword === 'คู่หู' && /\[\s*Link\s+[^\]\n]+\]/i.test(att.card.mainEffect || ''))
-  )) {
+  if (avatar.attachedInstances?.some(att => {
+    // AI-compiled continuous effects manage keyword grants authoritatively via
+    // recomputeContinuousEffects -> avatar.grantedKeywords (respecting conditions/blanking).
+    if (att.aiCompiledContinuousEffects?.length) return false;
+    const text = att.card.mainEffect || '';
+    if (keyword === 'คู่หู' && /\[\s*Link\s+[^\]\n]+\]/i.test(text)) return true;
+    if (!text.includes(keyword)) return false;
+    // Ignore negation/prohibition references like "ฝ่ายตรงข้ามจะไม่สามารถสั่งใช้ โล่มนุษย์ ได้".
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const withoutProhibition = text.replace(new RegExp(`ไม่สามารถ(?:สั่ง)?ใช้\\s*["“]?${escaped}["”]?`, 'g'), '');
+    return withoutProhibition.includes(keyword);
+  })) {
     return true;
   }
-  // Keywords granted by continuous auras (เสาธง's ลูกฮึด, ผู้เจริญ นาย's สามัคคี)
+  // Keywords granted by continuous auras (เสาธง's ลูกฮึด, ผู้เจริญ นาย's สามัคคี, AI Layer 1/2 auras)
   // or one-shot grants (ยานรายการ's โล่มนุษย์, ภาคีสะพานเหล็ก's summon-cost grant).
   if (avatar.grantedKeywords?.includes(keyword)) return true;
   if (avatar.keywordGrants?.some(grant =>
