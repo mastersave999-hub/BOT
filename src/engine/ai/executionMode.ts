@@ -141,6 +141,8 @@ const PHASE_12_1_SUITE = 'tests/phase12_1HellAndMillCertification.test.ts';
 const PHASE_12_1_VERIFIED_AT = '2026-12-05T02:50:00.000Z';
 const PHASE_12_2_VERIFIED_BY = 'phase12_2';
 const PHASE_12_2_VERIFIED_AT = '2026-12-05T20:00:00.000Z';
+const PHASE_12_3_VERIFIED_BY = 'phase12_3';
+const PHASE_12_3_VERIFIED_AT = '2026-12-05T21:30:00.000Z';
 
 function certEntry(
   printId: string,
@@ -178,6 +180,14 @@ function certPhase12_2(
   verifiedMechanics: readonly string[]
 ): [string, VerifiedAiCardCertification] {
   return certEntry(printId, hash, verifiedMechanics, PHASE_12_2_VERIFIED_BY, PHASE_12_2_VERIFIED_AT);
+}
+
+function certPhase12_3(
+  printId: string,
+  hash: string,
+  verifiedMechanics: readonly string[]
+): [string, VerifiedAiCardCertification] {
+  return certEntry(printId, hash, verifiedMechanics, PHASE_12_3_VERIFIED_BY, PHASE_12_3_VERIFIED_AT);
 }
 
 /**
@@ -276,7 +286,33 @@ export const VERIFIED_AI_CARD_REGISTRY: Readonly<Record<string, VerifiedAiCardCe
     // Group D: Hell-Equip / Triggered Equip Modification Magic (3 cards)
     certPhase12_2('BT09-066', '21f2c022226e8c2c', ['Modification Magic name restriction ("เทพธิดาแห่งวัลฮัลลา")', 'DECK_MILLED Hell-equip interactive trigger', 'Layer 1 host POWER +1']),
     certPhase12_2('SD03-018', '4e4162a1776e4303', ['Modification Magic {symbol นรก} host POWER +1', 'DECK_MILLED Hell-equip gated by usedMagicTypesThisTurn Modification budget']),
-    certPhase12_2('ODY1-077', '7c79cc33a5833c85', ['Modification Magic {symbol นรก} host POWER +1', 'DECK_MILLED Hell-equip interactive trigger (reprint)'])
+    certPhase12_2('ODY1-077', '7c79cc33a5833c85', ['Modification Magic {symbol นรก} host POWER +1', 'DECK_MILLED Hell-equip interactive trigger (reprint)']),
+
+    // --- Phase 12.3 (19 cards): Delayed End-of-Turn Removal, React Cancellation & Private Opponent Hand Reveal ---
+    // Group A: Private Opponent Hand Reveal & Hand->Deck Interaction (2 cards)
+    certPhase12_3('PRE0-003', '65133d132c3f9c7d', ['Juti AVATAR_SUMMONED', 'reveal_opponent_hand private pendingHandReveal + multiplayer zero-leak redaction', 'count-only public eventLog']),
+    certPhase12_3('PRE0-002', 'a3ab993653d5ad0c', ['Juti AVATAR_SUMMONED', 'return_to_deck random_opponent_hand face-down top of opponent Deck']),
+
+    // Group B: Delayed End-of-Turn Removal & Self-Exit (6 cards)
+    certPhase12_3('BT06-031', 'daa3dca0de1b4c3a', ['ONCE_PER_TURN modal_choice เลือกปฏิบัติ', 'Option 0 sacrifice self + draw(2)', 'Option 1 grant_keyword เตะไข่ + schedule_delayed_removal(END_OF_CURRENT_TURN)']),
+    certPhase12_3('SL02-006', 'daa3dca0de1b4c3a', ['ONCE_PER_TURN modal_choice เลือกปฏิบัติ (reprint)', 'schedule_delayed_removal(DESTROY_AVATAR, END_OF_CURRENT_TURN)']),
+    certPhase12_3('BT06-034', '979da16d1da879c3', ['Continuous Layer 1 cannotAttack', 'ONCE_PER_TURN summon_from_hand ผู้เจริญ + modify_power(+1) + schedule_delayed_removal(END_OF_CURRENT_TURN)']),
+    certPhase12_3('CC01-018', 'cc7150db6bbc39e5', ['Continuous Layer 1 cannotAttack', 'Juti summon_from_deck ผู้เจริญ + shuffle + schedule_delayed_removal(BOUNCE_TO_HAND, END_OF_CURRENT_TURN)']),
+    certPhase12_3('SD06-013', 'e3237df13d196ffb', ['Normal Magic discard_from_hand(1) Cost', 'summon_from_hell textBoxIncludes ค่ายบางระจัน', 'schedule_delayed_removal(DESTROY_AVATAR, OPPONENT_NEXT_END_PHASE)']),
+    certPhase12_3('CC03-047', 'f139db602a3a614a', ['Modification Magic own Avatar only', 'Continuous Layer 1 host POWER +2', 'AUTOMATIC End Phase destroy_avatar(attached_host)']),
+
+    // Group C: React Attack Cancellation, Ability/Chain Negation & Destruction Prevention (11 cards)
+    certPhase12_3('BT08-057', '981c4f31b7b83f6b', ['React Magic ATTACK_DECLARED', 'cancel_attack aborts battleContext without damage/kill + ATTACK_CANCELLED & BATTLE_ENDED']),
+    certPhase12_3('PRMO-133', '981c4f31b7b83f6b', ['React Magic ATTACK_DECLARED (promo)', 'cancel_attack']),
+    certPhase12_3('RM01-049', '981c4f31b7b83f6b', ['React Magic ATTACK_DECLARED (reprint)', 'cancel_attack']),
+    certPhase12_3('SD05-016', 'd398bf75524aa21f', ['React Magic AVATAR_TARGETED with บึงทมิฬ People', 'cancel_attack + set_avatar_rest(all_avatars_except_attacker, toggle)']),
+    certPhase12_3('BT08-055', '0866c7cdf1dcdb37', ['React Magic ABILITY_USED', 'cancel_chain_ability(LAST_WORDS) LIFO chain cancellation respecting # protection']),
+    certPhase12_3('BT05-060', '3ae82851f5e8f0d3', ['React Magic ABILITY_USED', 'cancel_chain_ability(DECK_TO_HAND_ABILITY) respecting # rule-text protection']),
+    certPhase12_3('CC02-056', '3ae82851f5e8f0d3', ['React Magic ABILITY_USED (reprint)', 'cancel_chain_ability(DECK_TO_HAND_ABILITY)']),
+    certPhase12_3('SD07-016', '059a0b3fbd9b3d69', ['React Magic AVATAR_TARGETED own Avatar', 'bounce_avatar returns attacked Avatar to hand + aborts combat']),
+    certPhase12_3('SD07-017', 'a67a2bd1ed6325d3', ['React Magic AVATAR_WOULD_BE_DESTROYED', 'grant_destruction_shield(selected_avatar)']),
+    certPhase12_3('ODY1-073', '8d2b706a226775a0', ['React Magic AVATAR_WOULD_BE_DESTROYED (reprint)', 'grant_destruction_shield(selected_avatar)']),
+    certPhase12_3('BT06-050', '2f6500f6a4ee303c', ['React Magic CONSTRUCT_WOULD_BE_DESTROYED', 'grant_destruction_shield(selected_construct)'])
   ])
 );
 

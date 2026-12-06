@@ -70,6 +70,7 @@ export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'recover_from_hell',
   'summon_from_hell',
   'summon_from_hand',
+  'summon_from_deck',
   'grant_keyword',
   'change_control',
   'banish_from_hell',
@@ -85,6 +86,10 @@ export const SUPPORTED_ONE_SHOT_AST_KINDS = [
   'suppress_ready_after_attack',
   'grant_destruction_shield',
   'grant_control_change_immunity',
+  'schedule_delayed_removal',
+  'cancel_attack',
+  'cancel_chain_ability',
+  'reveal_opponent_hand',
   'if_condition',
   'roll_dice',
   'declare_alternative_win',
@@ -603,6 +608,20 @@ type EffectStepResult =
   | { ok: true; effect?: EffectDefinition; effects?: EffectDefinition[]; pendingChoice?: boolean }
   | AstAdapterFailure;
 
+function findAttachedHostAvatarId(state: GameState, sourceInstanceId?: string): string | undefined {
+  if (!sourceInstanceId) return undefined;
+  for (const pid of survivingPlayerIds(state)) {
+    const player = state.players[pid];
+    if (!player) continue;
+    for (const host of player.avatarZone) {
+      if (host.attachedInstances.some(attached => attached.instanceId === sourceInstanceId)) {
+        return host.instanceId;
+      }
+    }
+  }
+  return undefined;
+}
+
 function isAoeAvatarTarget(target: string): target is 'all_opponent_avatars' | 'all_own_avatars' | 'all_avatars' {
   return target === 'all_opponent_avatars' || target === 'all_own_avatars' || target === 'all_avatars';
 }
@@ -645,7 +664,7 @@ function takeTargets(queue: string[], count: number, clause: AiEffectClause): { 
 function takeSelectedAvatarTarget(
   queue: string[],
   clause: AiEffectClause,
-  sharedAvatarTarget?: { id?: string }
+  sharedAvatarTarget?: { id?: string; freshlySummoned?: boolean }
 ): { ok: true; targetId: string } | AstAdapterFailure {
   if (sharedAvatarTarget?.id) {
     return { ok: true, targetId: sharedAvatarTarget.id };
@@ -681,7 +700,7 @@ function compileEffectStep(
   context: AstAdapterContext,
   targetQueue: string[],
   candidates: string[] | null,
-  sharedAvatarTarget?: { id?: string }
+  sharedAvatarTarget?: { id?: string; freshlySummoned?: boolean }
 ): EffectStepResult {
   const label = clause.sourceText;
   switch (effect.kind) {
@@ -756,6 +775,12 @@ function compileEffectStep(
           layer: 1, expiresAt: expiresAtFor(effect.duration)
         };
       };
+      if (effect.target === 'summoned_avatar') {
+        if (!sharedAvatarTarget?.id) {
+          return fail('MISSING_TARGET_BINDING', `Clause "${label}" modifies summoned Avatar POWER without a prior summon target`);
+        }
+        return { ok: true, effect: makeStatEffect(sharedAvatarTarget.id) };
+      }
       if (isAoeAvatarTarget(effect.target)) {
         const aoeTargets = resolveAoeAvatarTargets(state, actorId, effect.target, candidates);
         if (aoeTargets.length === 0) {
@@ -765,13 +790,22 @@ function compileEffectStep(
       }
       const bound = bindSelectedOrSourceTarget(clause, effect, context, targetQueue, candidates, sharedAvatarTarget);
       if (bound.ok === false) return bound;
-      const invalid = validateAvatarTarget(state, bound.targetId, clause, candidates);
-      if (invalid) return invalid;
+      if (!(sharedAvatarTarget?.freshlySummoned && sharedAvatarTarget.id === bound.targetId)) {
+        const invalid = validateAvatarTarget(state, bound.targetId, clause, candidates);
+        if (invalid) return invalid;
+      }
       return { ok: true, effect: makeStatEffect(bound.targetId) };
     }
     case 'destroy_avatar':
     case 'bounce_avatar':
     case 'banish_avatar': {
+      if (effect.target === 'attached_host') {
+        const hostId = findAttachedHostAvatarId(state, context.sourceInstanceId);
+        if (!hostId) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" targets the attached host Avatar but none is attached`);
+        }
+        return { ok: true, effect: { kind: effect.kind, targetId: hostId } };
+      }
       if (isAoeAvatarTarget(effect.target)) {
         const aoeTargets = resolveAoeAvatarTargets(state, actorId, effect.target, candidates);
         if (aoeTargets.length === 0) {
@@ -816,6 +850,27 @@ function compileEffectStep(
       return { ok: true, effect: { kind: effect.kind, targetId } };
     }
     case 'return_to_deck': {
+      if (effect.target === 'random_opponent_hand') {
+        const oppId = conditionPlayerId(state, 'opponent', actorId);
+        if (!oppId) {
+          return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" returns cards from opponent hand but surviving opponents are ambiguous`);
+        }
+        const oppHand = state.players[oppId]?.hand ?? [];
+        if (oppHand.length < effect.count) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" needs ${effect.count} card(s) in opponent hand but found ${oppHand.length}`);
+        }
+        const pool = [...oppHand];
+        let seed = `${state.id}:${state.turnNumber}:${state.eventLog.length}:random-hand-to-deck:${oppId}`
+          .split('')
+          .reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 2166136261);
+        const pickedIds: string[] = [];
+        for (let k = 0; k < effect.count; k += 1) {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          const idx = seed % pool.length;
+          pickedIds.push(pool.splice(idx, 1)[0].instanceId);
+        }
+        return { ok: true, effect: { kind: 'return_to_deck', instanceIds: pickedIds, position: effect.position } };
+      }
       if (effect.target === 'source_card') {
         if (!context.sourceInstanceId) {
           return fail('MISSING_TARGET_BINDING', `Clause "${label}" returns the source card to Deck but the context has no sourceInstanceId`);
@@ -1052,6 +1107,10 @@ function compileEffectStep(
           validateAvatarSummonRules(state, actorId, sourceCard, { fromZone: 'hell' }) !== null) {
           return fail('NO_LEGAL_TARGET', `Clause "${label}" cannot summon source Avatar from Hell`);
         }
+        if (sharedAvatarTarget) {
+          sharedAvatarTarget.id = sourceCard.instanceId;
+          sharedAvatarTarget.freshlySummoned = true;
+        }
         return { ok: true, effect: {
           kind: 'summon_from_hell', playerId: actorId, instanceId: sourceCard.instanceId,
           rested: effect.rested, cardType: 'Avatar'
@@ -1062,6 +1121,7 @@ function compileEffectStep(
         (references.length === 0 || references.some(reference => matchesCardName(card.card.name, reference))) &&
         (!effect.color || card.card.color === effect.color) &&
         (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
+        (!effect.textBoxIncludes || (card.card.mainEffect ?? '').includes(effect.textBoxIncludes)) &&
         (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost) &&
         (effect.costAtLeast === undefined || (card.card.cost ?? 0) >= effect.costAtLeast) &&
         (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
@@ -1074,6 +1134,7 @@ function compileEffectStep(
         ...(references.length ? { names: references.map(reference => ({ value: reference.value, matching: reference.matching })) } : {}),
         ...(effect.color ? { color: effect.color } : {}),
         ...(effect.symbol ? { symbol: effect.symbol } : {}),
+        ...(effect.textBoxIncludes ? { textBoxIncludes: effect.textBoxIncludes } : {}),
         ...(effect.powerAtMost !== undefined ? { powerAtMost: effect.powerAtMost } : {}),
         ...(effect.costAtLeast !== undefined ? { costAtLeast: effect.costAtLeast } : {}),
         ...(effect.costAtMost !== undefined ? { costAtMost: effect.costAtMost } : {})
@@ -1081,12 +1142,20 @@ function compileEffectStep(
       const matchIds = new Set(matches.map(card => card.instanceId));
       if (targetQueue.length >= 1 && matchIds.has(targetQueue[0])) {
         const chosenId = targetQueue.splice(0, 1)[0];
+        if (sharedAvatarTarget) {
+          sharedAvatarTarget.id = chosenId;
+          sharedAvatarTarget.freshlySummoned = true;
+        }
         return { ok: true, effect: {
           kind: 'summon_from_hell', playerId: actorId, instanceId: chosenId,
           rested: effect.rested, cardType: 'Avatar', ...filters
         } };
       }
       if (matches.length === effect.count) {
+        if (sharedAvatarTarget) {
+          sharedAvatarTarget.id = matches[0].instanceId;
+          sharedAvatarTarget.freshlySummoned = true;
+        }
         return { ok: true, effect: {
           kind: 'summon_from_hell', playerId: actorId, instanceId: matches[0].instanceId,
           rested: effect.rested, cardType: 'Avatar', ...filters
@@ -1364,6 +1433,24 @@ function compileEffectStep(
       };
     }
     case 'set_avatar_rest': {
+      const toggleExtra = effect.toggle ? { toggle: true } : {};
+      if (effect.target === 'all_avatars_except_attacker') {
+        const attackerId = state.battleContext?.attackerInstanceId ?? context.eventSubjectInstanceId;
+        const aoeTargets = resolveAoeAvatarTargets(state, actorId, 'all_avatars', candidates)
+          .filter(id => id !== attackerId);
+        if (aoeTargets.length === 0) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" has no non-attacker Avatar on field`);
+        }
+        return {
+          ok: true,
+          effects: aoeTargets.map(targetId => ({
+            kind: 'set_avatar_rest' as const,
+            targetId,
+            rested: effect.rested,
+            ...toggleExtra
+          }))
+        };
+      }
       if (isAoeAvatarTarget(effect.target)) {
         const aoeTargets = resolveAoeAvatarTargets(state, actorId, effect.target, candidates);
         if (aoeTargets.length === 0) {
@@ -1371,14 +1458,19 @@ function compileEffectStep(
         }
         return {
           ok: true,
-          effects: aoeTargets.map(targetId => ({ kind: 'set_avatar_rest' as const, targetId, rested: effect.rested }))
+          effects: aoeTargets.map(targetId => ({
+            kind: 'set_avatar_rest' as const,
+            targetId,
+            rested: effect.rested,
+            ...toggleExtra
+          }))
         };
       }
       const bound = bindSelectedOrSourceTarget(clause, effect, context, targetQueue, candidates, sharedAvatarTarget);
       if (bound.ok === false) return bound;
       const invalid = validateAvatarTarget(state, bound.targetId, clause, candidates);
       if (invalid) return invalid;
-      return { ok: true, effect: { kind: 'set_avatar_rest', targetId: bound.targetId, rested: effect.rested } };
+      return { ok: true, effect: { kind: 'set_avatar_rest', targetId: bound.targetId, rested: effect.rested, ...toggleExtra } };
     }
     case 'blank_avatar_abilities': {
       if (effect.target === 'all_field') {
@@ -1422,6 +1514,10 @@ function compileEffectStep(
           return fail('ILLEGAL_TARGET', `Selected hand card ${targetId} does not match summon_from_hand filter`);
         }
       }
+      if (sharedAvatarTarget) {
+        sharedAvatarTarget.id = targetId;
+        sharedAvatarTarget.freshlySummoned = true;
+      }
       return {
         ok: true,
         effect: {
@@ -1432,8 +1528,121 @@ function compileEffectStep(
         }
       };
     }
+    case 'summon_from_deck': {
+      const player = state.players[actorId];
+      if (!player || getRemainingAvatarSlots(player) <= 0) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" summons from Deck but Avatar Zone has no open slot`);
+      }
+      const matches = player.deck.filter(card =>
+        card.card.type === 'Avatar' &&
+        (!effect.name || matchesCardName(card.card.name, effect.name)) &&
+        (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
+        (!effect.color || card.card.color === effect.color) &&
+        (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
+        (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost) &&
+        validateAvatarSummonRules(state, actorId, card, { fromZone: 'deck' }) === null
+      );
+      if (matches.length === 0) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" has no eligible Avatar in Deck to summon`);
+      }
+      let targetId: string;
+      if (matches.length === 1) {
+        targetId = matches[0].instanceId;
+      } else {
+        const ids = takeTargets(targetQueue, 1, clause);
+        if (ids.ok === false) return ids;
+        targetId = ids.ids[0];
+        if (!matches.some(c => c.instanceId === targetId)) {
+          return fail('ILLEGAL_TARGET', `Selected deck card ${targetId} does not match summon_from_deck filter`);
+        }
+      }
+      if (sharedAvatarTarget) {
+        sharedAvatarTarget.id = targetId;
+        sharedAvatarTarget.freshlySummoned = true;
+      }
+      return {
+        ok: true,
+        effect: {
+          kind: 'summon_from_deck',
+          playerId: actorId,
+          instanceId: targetId,
+          ...(effect.name ? { nameIncludes: effect.name.value } : {})
+        }
+      };
+    }
     case 'cancel_pending_magic':
       return { ok: true, effect: { kind: 'cancel_pending_magic' } };
+    case 'schedule_delayed_removal': {
+      let targetId: string;
+      if (effect.target === 'source_avatar') {
+        if (!context.sourceInstanceId) {
+          return fail('MISSING_TARGET_BINDING', `Clause "${label}" schedules delayed removal on source Avatar without sourceInstanceId`);
+        }
+        targetId = context.sourceInstanceId;
+      } else if (effect.target === 'attached_host') {
+        const hostId = findAttachedHostAvatarId(state, context.sourceInstanceId);
+        if (!hostId) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" targets the attached host Avatar but none is attached`);
+        }
+        targetId = hostId;
+      } else if (effect.target === 'summoned_avatar') {
+        if (!sharedAvatarTarget?.id) {
+          return fail('MISSING_TARGET_BINDING', `Clause "${label}" schedules delayed removal for summoned Avatar but no summon target was bound`);
+        }
+        targetId = sharedAvatarTarget.id;
+      } else {
+        if (candidates && candidates.length === 0) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal candidate for its selector`);
+        }
+        const bound = takeSelectedAvatarTarget(targetQueue, clause, sharedAvatarTarget);
+        if (bound.ok === false) return bound;
+        targetId = bound.targetId;
+        if (!(sharedAvatarTarget?.freshlySummoned && sharedAvatarTarget.id === targetId)) {
+          const invalid = validateAvatarTarget(state, targetId, clause, candidates);
+          if (invalid) return invalid;
+        }
+      }
+      return {
+        ok: true,
+        effect: {
+          kind: 'schedule_delayed_removal',
+          playerId: actorId,
+          instanceId: targetId,
+          zone: 'avatarZone',
+          action: effect.action,
+          timing: effect.timing ?? 'END_OF_CURRENT_TURN'
+        }
+      };
+    }
+    case 'cancel_attack': {
+      const pending = state.reactionWindow?.pendingAction;
+      const isBattlePending = pending?.type === 'START_ATTACK' || pending?.type === 'RESOLVE_COMBAT' || pending?.type === 'RESOLVE_LIFE_ATTACK';
+      if (!state.battleContext && !isBattlePending) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" requires an active attack to cancel`);
+      }
+      return { ok: true, effect: { kind: 'cancel_attack' } };
+    }
+    case 'cancel_chain_ability': {
+      if (!state.reactionWindow) {
+        return fail('NO_LEGAL_TARGET', `Clause "${label}" requires an active reaction window / chain to cancel`);
+      }
+      const targetPlayerId = effect.player === 'opponent' ? conditionPlayerId(state, 'opponent', actorId) : null;
+      return {
+        ok: true,
+        effect: {
+          kind: 'cancel_chain_ability',
+          targetScope: effect.targetScope ?? 'ANY_ABILITY',
+          ...(targetPlayerId ? { playerId: targetPlayerId } : {})
+        }
+      };
+    }
+    case 'reveal_opponent_hand': {
+      const targetPlayerId = conditionPlayerId(state, 'opponent', actorId);
+      if (!targetPlayerId) {
+        return fail('AMBIGUOUS_OPPONENT_CONDITION', `Clause "${label}" reveals opponent hand but surviving opponents are ambiguous`);
+      }
+      return { ok: true, effect: { kind: 'reveal_opponent_hand', viewerId: actorId, targetPlayerId } };
+    }
     case 'declare_alternative_win': {
       const winnerId = conditionPlayerId(state, effect.winner ?? 'self', actorId);
       if (!winnerId) {
@@ -1552,6 +1761,47 @@ function compileEffectStep(
     }
     case 'grant_destruction_shield': {
       const targetMode = effect.target ?? 'source_avatar';
+      const combatExtra = effect.combatOnly ? { combatOnly: true } : {};
+      if (targetMode === 'all_own_avatars') {
+        const ownTargets = resolveAoeAvatarTargets(state, actorId, 'all_own_avatars', candidates);
+        if (ownTargets.length === 0) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" has no own Avatar on field`);
+        }
+        return {
+          ok: true,
+          effects: ownTargets.map(targetId => ({
+            kind: 'grant_destruction_shield' as const,
+            targetId,
+            ...(effect.attackerPowerLessThan !== undefined ? { attackerPowerLessThan: effect.attackerPowerLessThan } : {}),
+            ...(effect.sourceCardType ? { sourceCardType: effect.sourceCardType } : {}),
+            ...combatExtra
+          }))
+        };
+      }
+      if (targetMode === 'selected_construct') {
+        if (candidates && candidates.length === 0) {
+          return fail('NO_LEGAL_TARGET', `Clause "${label}" has no legal Construct candidate`);
+        }
+        const ids = takeTargets(targetQueue, 1, clause);
+        if (ids.ok === false) return ids;
+        const targetId = ids.ids[0];
+        const exists = survivingPlayerIds(state).some(pid => state.players[pid]?.constructZone.some(c => c.instanceId === targetId));
+        if (!exists) {
+          return fail('ILLEGAL_TARGET', `Target ${targetId} for clause "${label}" is not a Construct on a surviving player's field`);
+        }
+        const illegal = requireInCandidates([targetId], candidates, clause);
+        if (illegal) return illegal;
+        return {
+          ok: true,
+          effect: {
+            kind: 'grant_destruction_shield',
+            targetId,
+            ...(effect.attackerPowerLessThan !== undefined ? { attackerPowerLessThan: effect.attackerPowerLessThan } : {}),
+            ...(effect.sourceCardType ? { sourceCardType: effect.sourceCardType } : {}),
+            ...combatExtra
+          }
+        };
+      }
       const bound = bindSelectedOrSourceTarget(clause, { target: targetMode }, context, targetQueue, candidates, sharedAvatarTarget);
       if (bound.ok === false) return bound;
       const invalid = validateAvatarTarget(state, bound.targetId, clause, candidates);
@@ -1562,7 +1812,8 @@ function compileEffectStep(
           kind: 'grant_destruction_shield',
           targetId: bound.targetId,
           ...(effect.attackerPowerLessThan !== undefined ? { attackerPowerLessThan: effect.attackerPowerLessThan } : {}),
-          ...(effect.sourceCardType ? { sourceCardType: effect.sourceCardType } : {})
+          ...(effect.sourceCardType ? { sourceCardType: effect.sourceCardType } : {}),
+          ...combatExtra
         }
       };
     }
@@ -1585,7 +1836,7 @@ function bindSelectedOrSourceTarget(
   context: AstAdapterContext,
   targetQueue: string[],
   candidates: string[] | null,
-  sharedAvatarTarget?: { id?: string }
+  sharedAvatarTarget?: { id?: string; freshlySummoned?: boolean }
 ): { ok: true; targetId: string } | AstAdapterFailure {
   if (effect.target === 'source_avatar') {
     if (!context.sourceInstanceId) {
@@ -1648,7 +1899,7 @@ function compileClauseBodyIntoPlan(
     }
   }
 
-  const sharedAvatarTarget: { id?: string } = {};
+  const sharedAvatarTarget: { id?: string; freshlySummoned?: boolean } = {};
 
   for (const effect of clause.effects) {
     if (effect.kind === 'modal_choice') {
@@ -2952,6 +3203,7 @@ function inspectSingleClauseBody(
         (references.length === 0 || references.some(reference => matchesCardName(card.card.name, reference))) &&
         (!effect.color || card.card.color === effect.color) &&
         (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
+        (!effect.textBoxIncludes || (card.card.mainEffect ?? '').includes(effect.textBoxIncludes)) &&
         (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost) &&
         (effect.costAtLeast === undefined || (card.card.cost ?? 0) >= effect.costAtLeast) &&
         (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
@@ -3132,6 +3384,138 @@ function inspectSingleClauseBody(
       }
       return null;
     }
+    if (effect.kind === 'summon_from_deck') {
+      const player = state.players[actorId];
+      if (!player || getRemainingAvatarSlots(player) <= 0) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'Avatar Zone เต็ม ไม่สามารถอัญเชิญ Avatar จาก Deck ได้'
+        };
+      }
+      const matches = player.deck.filter(card =>
+        card.card.type === 'Avatar' &&
+        (!effect.name || matchesCardName(card.card.name, effect.name)) &&
+        (!effect.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) &&
+        (!effect.color || card.card.color === effect.color) &&
+        (effect.costAtMost === undefined || (card.card.cost ?? 0) <= effect.costAtMost) &&
+        (effect.powerAtMost === undefined || card.card.power <= effect.powerAtMost) &&
+        validateAvatarSummonRules(state, actorId, card, { fromZone: 'deck' }) === null
+      );
+      if (matches.length === 0) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มี Avatar ใน Deck ที่ตรงเงื่อนไขสำหรับอัญเชิญ'
+        };
+      }
+      if (matches.length > 1) {
+        const matchIds = matches.map(c => c.instanceId);
+        requiredTargetCount += 1;
+        targetKind = 'CARD';
+        targetCandidatePool = targetCandidatePool
+          ? targetCandidatePool.filter(id => matchIds.includes(id))
+          : matchIds;
+      }
+      return null;
+    }
+    if ((effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar') &&
+      effect.target === 'attached_host') {
+      if (!findAttachedHostAvatarId(state, context.sourceInstanceId)) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่พบ Avatar ที่สวมใส่การ์ดใบนี้อยู่'
+        };
+      }
+      return null;
+    }
+    if (effect.kind === 'return_to_deck' && effect.target === 'random_opponent_hand') {
+      const oppId = conditionPlayerId(state, 'opponent', actorId);
+      if (!oppId) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'AMBIGUOUS_OPPONENT_CONDITION',
+          reason: 'ไม่สามารถระบุมือของฝ่ายตรงข้ามได้ชัดเจน'
+        };
+      }
+      const oppHand = state.players[oppId]?.hand ?? [];
+      if (oppHand.length < effect.count) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'การ์ดบนมือฝ่ายตรงข้ามไม่เพียงพอ'
+        };
+      }
+      return null;
+    }
+    if (effect.kind === 'set_avatar_rest' && effect.target === 'all_avatars_except_attacker') {
+      const attackerId = state.battleContext?.attackerInstanceId ?? context.eventSubjectInstanceId;
+      const aoeTargets = resolveAoeAvatarTargets(state, actorId, 'all_avatars', selectorCandidates)
+        .filter(id => id !== attackerId);
+      if (aoeTargets.length === 0) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มี Avatar อื่นบนสนามให้เปลี่ยนสภาพ'
+        };
+      }
+      return null;
+    }
+    if (effect.kind === 'grant_destruction_shield' && effect.target === 'all_own_avatars') {
+      const ownTargets = resolveAoeAvatarTargets(state, actorId, 'all_own_avatars', selectorCandidates);
+      if (ownTargets.length === 0) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มี Avatar ฝ่ายเราบนสนามสำหรับป้องกันการถูกทำลาย'
+        };
+      }
+      return null;
+    }
+    if (effect.kind === 'schedule_delayed_removal') {
+      if (effect.target === 'attached_host' && !findAttachedHostAvatarId(state, context.sourceInstanceId)) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่พบ Avatar ที่สวมใส่การ์ดใบนี้อยู่'
+        };
+      }
+      if (effect.target !== 'selected_avatar') return null;
+    }
+    if (effect.kind === 'cancel_attack') {
+      const pending = state.reactionWindow?.pendingAction;
+      const isBattlePending = pending?.type === 'START_ATTACK' || pending?.type === 'RESOLVE_COMBAT' || pending?.type === 'RESOLVE_LIFE_ATTACK';
+      if (!state.battleContext && !isBattlePending) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มีการโจมตีที่กำลังดำเนินการอยู่'
+        };
+      }
+      return null;
+    }
+    if (effect.kind === 'cancel_chain_ability') {
+      if (!state.reactionWindow) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'NO_LEGAL_TARGET',
+          reason: 'ไม่มีความสามารถใน Chain หรือหน้าต่างตอบโต้ให้ยกเลิก'
+        };
+      }
+      return null;
+    }
+    if (effect.kind === 'reveal_opponent_hand') {
+      const oppId = conditionPlayerId(state, 'opponent', actorId);
+      if (!oppId) {
+        return {
+          clauseIndex, sourceText: clause.sourceText, isActivated, isOncePerTurn, usedThisTurn,
+          status: 'UNAVAILABLE', code: 'AMBIGUOUS_OPPONENT_CONDITION',
+          reason: 'ไม่สามารถระบุมือของฝ่ายตรงข้ามที่จะเปิดดูได้ชัดเจน'
+        };
+      }
+      return null;
+    }
     if (effect.kind === 'destroy_magic_or_land_card') {
       const hasOppMagic = survivingOpponentIds(state, actorId).some(pid => (state.players[pid]?.magicZone.length ?? 0) > 0);
       if (!hasOppMagic && !state.landMagicZone) {
@@ -3185,6 +3569,7 @@ function inspectSingleClauseBody(
       ((effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' ||
         effect.kind === 'change_name' || effect.kind === 'grant_keyword' || effect.kind === 'set_avatar_rest' ||
         effect.kind === 'sacrifice_avatar' || effect.kind === 'schedule_avatar_destruction' ||
+        effect.kind === 'schedule_delayed_removal' ||
         effect.kind === 'relocate_to_magic_zone' || effect.kind === 'grant_destruction_shield' ||
         effect.kind === 'grant_control_change_immunity') &&
         effect.target === 'selected_avatar') ||
@@ -3230,6 +3615,7 @@ function inspectSingleClauseBody(
     }
 
     if (effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' ||
+      (effect.kind === 'grant_destruction_shield' && effect.target === 'selected_construct') ||
       ((effect.kind === 'return_to_hand' || effect.kind === 'send_to_dark_dimension') && effect.target === 'selected_construct')) {
       const basePool = defaultConstructCandidates(state);
       const filtered = selectorSet ? basePool.filter(id => selectorSet.has(id)) : basePool;

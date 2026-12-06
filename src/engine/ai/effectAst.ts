@@ -23,8 +23,10 @@ export const RULEBOOK_VERSION = '3.2';
 export const AI_TIMING_EVENTS = [
   'AVATAR_SUMMONED',
   'AVATAR_DESTROYED',
+  'AVATAR_WOULD_BE_DESTROYED',
   'AVATAR_DESTROYED_IN_BATTLE',
   'ATTACK_DECLARED',
+  'AVATAR_TARGETED',
   'BATTLE_STARTED',
   'BATTLE_ENDED',
   'MAGIC_PLAYED',
@@ -36,6 +38,8 @@ export const AI_TIMING_EVENTS = [
   'DECK_MILLED',
   'ON_KILL_AVATAR',
   'CONSTRUCT_DESTROYED',
+  'CONSTRUCT_WOULD_BE_DESTROYED',
+  'ABILITY_USED',
   'DUO_ENTERED'
 ] as const;
 
@@ -54,6 +58,7 @@ export const AI_EFFECT_KINDS = [
   'recover_from_hell',
   'summon_from_hell',
   'summon_from_hand',
+  'summon_from_deck',
   'banish_from_hell',
   'search_deck',
   'return_to_hand',
@@ -75,6 +80,10 @@ export const AI_EFFECT_KINDS = [
   'set_avatar_rest',
   'blank_avatar_abilities',
   'cancel_pending_magic',
+  'schedule_delayed_removal',
+  'cancel_attack',
+  'cancel_chain_ability',
+  'reveal_opponent_hand',
   'grant_keyword',
   'relocate_to_magic_zone',
   'schedule_delayed_self_summon',
@@ -195,7 +204,7 @@ const leafEffectVariants = [
   z.object({
     kind: z.literal('modify_power'),
     amount: z.number().int().min(-999).max(999),
-    target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']),
+    target: z.enum(['selected_avatar', 'source_avatar', 'summoned_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']),
     duration: durationSchema,
     scalePerHellCards: z.object({
       controller: z.enum(['self', 'opponent']),
@@ -277,6 +286,7 @@ const leafEffectVariants = [
     alternateNames: z.array(nameReferenceSchema).max(4).optional(),
     color: z.string().min(1).max(40).optional(),
     symbol: z.string().min(1).max(60).optional(),
+    textBoxIncludes: z.string().min(1).max(120).optional(),
     costAtMost: z.number().int().min(0).max(99).optional(),
     costAtLeast: z.number().int().min(0).max(99).optional(),
     powerAtMost: z.number().int().min(0).max(999).optional(),
@@ -294,7 +304,18 @@ const leafEffectVariants = [
     count: z.literal(1).default(1),
     rested: z.boolean().default(false)
   }),
-  z.object({ kind: z.enum(['destroy_avatar', 'bounce_avatar', 'banish_avatar']), target: z.enum(['selected_avatar', 'event_subject', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']) }),
+  z.object({
+    kind: z.literal('summon_from_deck'),
+    cardType: z.literal('Avatar').default('Avatar'),
+    name: nameReferenceSchema.optional(),
+    symbol: z.string().min(1).max(60).optional(),
+    color: z.string().min(1).max(40).optional(),
+    costAtMost: z.number().int().min(0).max(99).optional(),
+    powerAtMost: z.number().int().min(0).max(999).optional(),
+    count: z.literal(1).default(1),
+    rested: z.boolean().default(false)
+  }),
+  z.object({ kind: z.enum(['destroy_avatar', 'bounce_avatar', 'banish_avatar']), target: z.enum(['selected_avatar', 'event_subject', 'attached_host', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars']) }),
   z.object({ kind: z.enum(['destroy_construct', 'bounce_construct', 'banish_construct']), target: z.literal('selected_construct') }),
   z.object({ kind: z.literal('return_to_hand'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar']) }),
   z.object({ kind: z.literal('send_to_dark_dimension'), target: z.enum(['selected_card', 'selected_avatar', 'selected_construct', 'source_avatar', 'event_subject']) }),
@@ -309,7 +330,7 @@ const leafEffectVariants = [
   }),
   z.object({
     kind: z.literal('return_to_deck'),
-    target: z.enum(['selected_card', 'source_card']),
+    target: z.enum(['selected_card', 'source_card', 'random_opponent_hand']),
     count: z.number().int().min(1).max(20),
     position: z.enum(['shuffle', 'top', 'bottom'])
   }),
@@ -331,14 +352,31 @@ const leafEffectVariants = [
   z.object({ kind: z.literal('discard_cards'), player: z.enum(['self', 'opponent']), count: z.number().int().min(1).max(10), random: z.boolean().optional() }),
   z.object({
     kind: z.literal('set_avatar_rest'),
-    target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars']),
-    rested: z.boolean()
+    target: z.enum(['selected_avatar', 'source_avatar', 'all_opponent_avatars', 'all_own_avatars', 'all_avatars', 'all_avatars_except_attacker']),
+    rested: z.boolean().default(true),
+    toggle: z.boolean().optional()
   }),
   z.object({
     kind: z.literal('blank_avatar_abilities'),
     target: z.enum(['selected_avatar', 'all_field'])
   }),
   z.object({ kind: z.literal('cancel_pending_magic') }),
+  z.object({
+    kind: z.literal('schedule_delayed_removal'),
+    target: z.enum(['source_avatar', 'selected_avatar', 'summoned_avatar', 'attached_host']),
+    action: z.enum(['DESTROY_AVATAR', 'BOUNCE_TO_HAND', 'BANISH', 'RETURN_TO_DECK_SHUFFLE']),
+    timing: z.enum(['END_OF_CURRENT_TURN', 'END_OF_ANY_TURN', 'OPPONENT_NEXT_END_PHASE']).default('END_OF_CURRENT_TURN')
+  }),
+  z.object({ kind: z.literal('cancel_attack') }),
+  z.object({
+    kind: z.literal('cancel_chain_ability'),
+    targetScope: z.enum(['ANY_ABILITY', 'LAST_WORDS', 'DECK_TO_HAND_ABILITY']).default('ANY_ABILITY'),
+    player: z.enum(['opponent', 'any']).optional()
+  }),
+  z.object({
+    kind: z.literal('reveal_opponent_hand'),
+    player: z.literal('opponent').default('opponent')
+  }),
   z.object({
     kind: z.literal('grant_keyword'),
     keyword: z.string().min(1).max(40),
@@ -353,9 +391,10 @@ const leafEffectVariants = [
   z.object({ kind: z.literal('suppress_ready_after_attack') }),
   z.object({
     kind: z.literal('grant_destruction_shield'),
-    target: z.enum(['selected_avatar', 'source_avatar']).optional(),
+    target: z.enum(['selected_avatar', 'source_avatar', 'selected_construct', 'all_own_avatars']).optional(),
     attackerPowerLessThan: z.number().int().min(0).max(999).optional(),
-    sourceCardType: z.literal('Magic').optional()
+    sourceCardType: z.literal('Magic').optional(),
+    combatOnly: z.boolean().optional()
   }),
   z.object({
     kind: z.literal('grant_control_change_immunity'),
@@ -469,7 +508,8 @@ const continuousPowerEffectSchema = z.object({
     nameIncludes: z.string().min(1).max(120).optional(),
     uniqueNames: z.boolean().optional(),
     controller: z.enum(['self', 'opponent']).optional()
-  }).optional()
+  }).optional(),
+  cannotAttack: z.boolean().optional()
 });
 
 export const modalOptionClauseSchema = z.strictObject({
@@ -584,7 +624,7 @@ function extractFunctionalClauses(rawCardText: string): string[] {
   for (const line of rawLines) {
     // Also split concatenated ability headers placed on a single line.
     const parts = line
-      .split(/\s+(?=(?:จุติ|คำสั่งเสีย|ต่อเนื่อง|เทิร์นละครั้ง|อัตโนมัติ|สั่งใช้)\s*:)/)
+      .split(/(?<!เทิร์นละครั้ง)\s+(?=(?:เทิร์นละครั้ง\s+(?:สั่งใช้|อัตโนมัติ|เลือกปฏิบัติ)|(?:จุติ|คำสั่งเสีย|ต่อเนื่อง|เทิร์นละครั้ง|อัตโนมัติ|สั่งใช้)\s*:))/)
       .map(part => part.trim())
       .filter(part => part.length > 0);
     clauses.push(...parts);
@@ -728,6 +768,9 @@ type SemanticActionCategory =
   | 'change_name'
   | 'blank_abilities'
   | 'cancel_magic'
+  | 'cancel_attack'
+  | 'cancel_ability'
+  | 'reveal_hand'
   | 'create_token'
   | 'roll_dice'
   | 'modal_choice'
@@ -837,7 +880,7 @@ function detectRequiredActions(effectBody: string): DetectedAction[] {
   }
 
   // Return to deck (excluding scout remainder already stripped and Hell recoveries already tracked)
-  const returnDeckRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับ(?:เข้า)?(?:ใต้|บน)?\s*Deck|เข้า(?:ใต้|บน)?\s*Deck)/gi;
+  const returnDeckRe = /(?:นำ|ส่ง|คืน)([^:,]{0,50}?)(?:กลับ(?:เข้า)?(?:ใต้|บน)?\s*Deck|เข้า(?:ใต้|บน)?\s*Deck)|วาง(?:ไว้)?(?:ใบ)?(?:บนสุด|ใต้สุด)ของ\s*Deck/gi;
   while ((m = returnDeckRe.exec(clean)) !== null) {
     const contextSlice = clean.slice(Math.max(0, m.index - 65), m.index + m[0].length);
     if (!/นรก/.test(contextSlice)) {
@@ -850,12 +893,15 @@ function detectRequiredActions(effectBody: string): DetectedAction[] {
   scan(/ธรณีสูบ|ส่งการ์ด(?:ใบบนสุด)?จาก\s*Deck\s*(?:ลงนรก|ตกนรก)/gi, 'mill');
   scan(/สอดแนม|ดูการ์ด(?:ใบบนสุด)?(?:จาก)?\s*Deck/gi, 'scout');
   scan(/(?:หงาย|คว่ำ)\s*(?:การ์ด\s*)?LIFE/gi, 'flip_life');
-  scan(/เปลี่ยนสภาพ[^:,]{0,35}?(?:นอน|ตื่น)|ทำให้[^:,]{0,35}?(?:นอน|ตื่น)|ไม่สามารถตื่นได้/g, 'rest_wake');
+  scan(/เปลี่ยน\s*สภาพ[^:,]{0,35}?(?:นอน|ตื่น)|เปลี่ยน\s*สภาพ\s*Avatar|ทำให้[^:,]{0,35}?(?:นอน|ตื่น)|ไม่สามารถตื่นได้/g, 'rest_wake');
   scan(/(?:เปลี่ยนการควบคุม|ควบคุม(?:การ์ด|Avatar))/gi, 'change_control');
   scan(/(?:เปลี่ยน|เพิ่ม|สูญเสีย|ลบ)\s*Symbol/gi, 'change_symbol');
   scan(/(?:เปลี่ยนชื่อ|ถือว่ามีชื่อ)/g, 'change_name');
   scan(/(?:ยกเลิกความสามารถ|สูญเสียความสามารถ|ไร้ความสามารถ)/g, 'blank_abilities');
   scan(/(?:ยกเลิก(?:ผลของ)?(?:การ์ด\s*)?Magic|ยกเลิกการร่าย)/gi, 'cancel_magic');
+  scan(/ยกเลิก(?:การประกาศโจมตี|การโจมตี)/g, 'cancel_attack');
+  scan(/ยกเลิก(?:ผล)?ความสามารถ(?:นั้น|ของ)/g, 'cancel_ability');
+  scan(/ดูการ์ดบนมือ(?:ของ)?(?:ฝ่ายตรงข้าม|อีกฝ่าย)/g, 'reveal_hand');
   scan(/ทอย(?:ลูก)?เต๋า/g, 'roll_dice');
   scan(/(?:ชนะเกมทันที|เป็นผู้ชนะทันที|ชนะการแข่งขันทันที)/g, 'alternative_win');
   scan(/เซ่นไหว้/g, 'sacrifice');
@@ -868,7 +914,12 @@ function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticAct
     case 'draw':
       return effect.kind === 'draw_self' || effect.kind === 'draw_cards';
     case 'destroy_avatar':
-      return effect.kind === 'destroy_avatar' || effect.kind === 'schedule_avatar_destruction' || effect.kind === 'sacrifice_avatar';
+      return (
+        effect.kind === 'destroy_avatar' ||
+        effect.kind === 'schedule_avatar_destruction' ||
+        effect.kind === 'sacrifice_avatar' ||
+        (effect.kind === 'schedule_delayed_removal' && effect.action === 'DESTROY_AVATAR')
+      );
     case 'destroy_construct':
       return effect.kind === 'destroy_construct';
     case 'destroy_magic_or_land':
@@ -879,7 +930,8 @@ function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticAct
         effect.kind === 'destroy_construct' ||
         effect.kind === 'destroy_magic_or_land_card' ||
         effect.kind === 'schedule_avatar_destruction' ||
-        effect.kind === 'sacrifice_avatar'
+        effect.kind === 'sacrifice_avatar' ||
+        (effect.kind === 'schedule_delayed_removal' && effect.action === 'DESTROY_AVATAR')
       );
     case 'banish':
       return (
@@ -887,14 +939,16 @@ function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticAct
         effect.kind === 'banish_construct' ||
         effect.kind === 'banish_from_hell' ||
         effect.kind === 'send_to_dark_dimension' ||
-        (effect.kind === 'recover_from_hell' && effect.destination === 'banish')
+        (effect.kind === 'recover_from_hell' && effect.destination === 'banish') ||
+        (effect.kind === 'schedule_delayed_removal' && effect.action === 'BANISH')
       );
     case 'bounce':
       return (
         effect.kind === 'bounce_avatar' ||
         effect.kind === 'bounce_construct' ||
         effect.kind === 'bounce_from_magic_zone' ||
-        effect.kind === 'return_to_hand'
+        effect.kind === 'return_to_hand' ||
+        (effect.kind === 'schedule_delayed_removal' && effect.action === 'BOUNCE_TO_HAND')
       );
     case 'search_deck':
       return (
@@ -914,6 +968,7 @@ function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticAct
       return (
         effect.kind === 'summon_from_hell' ||
         effect.kind === 'summon_from_hand' ||
+        effect.kind === 'summon_from_deck' ||
         effect.kind === 'create_token' ||
         effect.kind === 'schedule_delayed_self_summon'
       );
@@ -922,7 +977,8 @@ function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticAct
         effect.kind === 'return_to_deck' ||
         effect.kind === 'scout_cards' ||
         (effect.kind === 'recover_from_hell' &&
-          (effect.destination === 'deck_top' || effect.destination === 'deck_bottom' || effect.destination === 'deck_shuffle'))
+          (effect.destination === 'deck_top' || effect.destination === 'deck_bottom' || effect.destination === 'deck_shuffle')) ||
+        (effect.kind === 'schedule_delayed_removal' && effect.action === 'RETURN_TO_DECK_SHUFFLE')
       );
     case 'modify_power':
       return (
@@ -952,9 +1008,15 @@ function effectMatchesActionCategory(effect: AnyAstEffect, category: SemanticAct
     case 'change_name':
       return effect.kind === 'change_name';
     case 'blank_abilities':
-      return effect.kind === 'blank_avatar_abilities';
+      return effect.kind === 'blank_avatar_abilities' || effect.kind === 'cancel_chain_ability';
     case 'cancel_magic':
       return effect.kind === 'cancel_pending_magic';
+    case 'cancel_attack':
+      return effect.kind === 'cancel_attack';
+    case 'cancel_ability':
+      return effect.kind === 'cancel_chain_ability' || effect.kind === 'blank_avatar_abilities';
+    case 'reveal_hand':
+      return effect.kind === 'reveal_opponent_hand';
     case 'create_token':
       return effect.kind === 'create_token';
     case 'roll_dice':
@@ -1125,14 +1187,16 @@ function checkTimingSemantics(clause: AstClauseLike, clauseText: string, beforeC
   if (/เมื่อ[^:]{0,60}?ถูกทำลาย/.test(header)) {
     if (
       timing?.event !== 'AVATAR_DESTROYED' &&
+      timing?.event !== 'AVATAR_WOULD_BE_DESTROYED' &&
       timing?.event !== 'AVATAR_DESTROYED_IN_BATTLE' &&
-      timing?.event !== 'CONSTRUCT_DESTROYED'
+      timing?.event !== 'CONSTRUCT_DESTROYED' &&
+      timing?.event !== 'CONSTRUCT_WOULD_BE_DESTROYED'
     ) {
       issues.push('TIMING_MISSING_DESTROY_TRIGGER');
     }
   }
   if (/เมื่อ[^:]{0,60}?(?:ประกาศโจมตี|(?<!เป้าหมายการ)โจมตี)/.test(header) && !/เป็นเป้าหมายการโจมตี/.test(header)) {
-    if (timing?.event !== 'ATTACK_DECLARED' && timing?.event !== 'BATTLE_STARTED') {
+    if (timing?.event !== 'ATTACK_DECLARED' && timing?.event !== 'BATTLE_STARTED' && timing?.event !== 'AVATAR_TARGETED') {
       issues.push('TIMING_MISSING_ATTACK_TRIGGER');
     }
   }
@@ -1181,8 +1245,11 @@ function checkTimingSemantics(clause: AstClauseLike, clauseText: string, beforeC
   }
 
   // Phase restriction in header (exclude "จนถึง Draw Phase ถัดไป" which is a duration)
-  const phaseMatch = /ใน(?:ช่วง)?\s*(Draw|Main|Battle|End)\s*Phase/i.exec(header);
-  if (phaseMatch && !/จนถึง\s*Draw\s*Phase/i.test(header)) {
+  const phaseHeader =
+    beforeColon ||
+    (/^(?:(?:เทิร์นละครั้ง|อัตโนมัติ|สั่งใช้|ต่อเนื่อง)\s*)*ใน(?:ช่วง)?\s*(?:Draw|Main|Battle|End)\s*Phase/i.exec(clauseText)?.[0] ?? '');
+  const phaseMatch = /ใน(?:ช่วง)?\s*(Draw|Main|Battle|End)\s*Phase/i.exec(phaseHeader);
+  if (phaseMatch && !/จนถึง\s*Draw\s*Phase/i.test(phaseHeader)) {
     const expectedPhase = phaseMatch[1].toUpperCase() as 'DRAW' | 'MAIN' | 'BATTLE' | 'END';
     if (timing?.phase !== expectedPhase) {
       issues.push(`TIMING_PHASE_MISMATCH:${expectedPhase}`);
@@ -1261,11 +1328,17 @@ function collectSelectors(clause: AstClauseLike, allEffects: AnyAstEffect[]): Ar
 function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyAstEffect[], clauseText: string): string[] {
   const issues: string[] = [];
 
-  // Layer 3 / Target exclusion: non-{only} and explicit "ยกเว้น" filters cannot be represented in AST v1.
+  // Layer 3 / Target exclusion: non-{only} and explicit "ยกเว้น" filters cannot be represented in AST v1,
+  // except attacker-exclusion rest toggle explicitly modeled by `set_avatar_rest(all_avatars_except_attacker)`.
   if (/(?:ยกเว้น|ที่ไม่ใช่)\s*(?:การ์ด\s*)?\{only\}/i.test(clauseText)) {
     issues.push('UNSUPPORTED_TARGET_EXCLUSION_ONLY_ONE');
   } else if (/ยกเว้น\s*(?:การ์ด\s*)?(?:"[^"]+"|Avatar|Construct|Magic)/i.test(clauseText)) {
-    issues.push('UNSUPPORTED_TARGET_EXCLUSION');
+    const modelsAttackerExclusion =
+      /ยกเว้น\s*Avatar\s*(?:ใบที่|ตัวที่)?(?:สั่ง)?โจมตี/i.test(clauseText) &&
+      allEffects.some(e => e.kind === 'set_avatar_rest' && e.target === 'all_avatars_except_attacker');
+    if (!modelsAttackerExclusion) {
+      issues.push('UNSUPPORTED_TARGET_EXCLUSION');
+    }
   }
 
   // Strip condition prefix ("ถ้า/หาก ... : ") and duration suffix ("จนจบเทิร์น...ของฝ่ายตรงข้าม")
@@ -1292,7 +1365,8 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
       allEffects.some(
         e =>
           ('target' in e && e.target === 'all_opponent_avatars') ||
-          ('player' in e && e.player === 'opponent')
+          ('player' in e && e.player === 'opponent') ||
+          (e.kind === 'return_to_deck' && e.target === 'random_opponent_hand')
       ) ||
       continuousEffects.some(ce => ce.targetController === 'OPPONENT');
     if (!hasOpponentRef) {
@@ -1390,11 +1464,13 @@ function checkTargetRestrictionSemantics(clause: AstClauseLike, allEffects: AnyA
   if (/"[^"]+"/.test(nameTargetText) && !isSelfOnlyContinuous) {
     const matched =
       selectors.some(s => Boolean(s.name) || Boolean(s.alternateNames && s.alternateNames.length > 0)) ||
+      clause.conditions.some(c => c.kind === 'avatar_name' || c.kind === 'construct_name') ||
       allEffects.some(
         e =>
           ('name' in e && Boolean(e.name)) ||
           ('alternateNames' in e && Array.isArray(e.alternateNames) && e.alternateNames.length > 0) ||
-          (e.kind === 'equip_modification' && Boolean(e.textBoxIncludes))
+          (e.kind === 'equip_modification' && Boolean(e.textBoxIncludes)) ||
+          (e.kind === 'summon_from_hell' && Boolean(e.textBoxIncludes))
       ) ||
       continuousEffects.some(
         ce =>
@@ -1438,9 +1514,6 @@ function checkUnsupportedSemantics(clauseText: string): string[] {
   // Semantics explicitly outside the AST schema that must be surfaced in `unresolved`, never silently dropped.
   if (/ทอยเหรียญ/.test(clauseText)) {
     issues.push('UNSUPPORTED_COIN_FLIP');
-  }
-  if (/ยกเลิกการโจมตี/.test(clauseText)) {
-    issues.push('UNSUPPORTED_CANCEL_ATTACK');
   }
   if (/ชื่อแตกต่างกันกี่ใบก็ได้|ชื่อไม่ซ้ำกัน/.test(clauseText)) {
     issues.push('UNSUPPORTED_DISTINCT_NAMES_FILTER');

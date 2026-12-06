@@ -1,5 +1,5 @@
-import type { Card, CardInstance, GameState } from './types';
-import { abortCombatIfParticipantsMissing } from './combatEngine';
+import type { Card, CardInstance, DelayedEndPhaseAction, DelayedEndPhaseActionKind, GameState, ReactionWindow } from './types';
+import { abortCombatIfParticipantsMissing, cleanupBattleModifiersInState } from './combatEngine';
 import {
   applySummonCostHooks,
   changeAvatarControl,
@@ -136,11 +136,15 @@ export type EffectDefinition =
       renameTo?: string;
       setSymbolTo?: string;
     }
-  | { kind: 'summon_from_hell'; playerId: string; instanceId: string; rested?: boolean; cardType?: 'Avatar'; names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>; color?: string; symbol?: string; powerAtMost?: number; costAtLeast?: number; costAtMost?: number }
+  | { kind: 'summon_from_hell'; playerId: string; instanceId: string; rested?: boolean; cardType?: 'Avatar'; names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>; color?: string; symbol?: string; powerAtMost?: number; costAtLeast?: number; costAtMost?: number; textBoxIncludes?: string }
   | { kind: 'change_avatar_control'; targetId: string; controllerId: string }
   | { kind: 'change_avatar_control_temporary'; targetId: string; controllerId: string }
   | { kind: 'cancel_chain_entry'; targetId: string }
   | { kind: 'cancel_pending_magic' }
+  | { kind: 'schedule_delayed_removal'; playerId: string; instanceId: string; zone: DelayedEndPhaseAction['expectedZone']; action: DelayedEndPhaseActionKind; timing: 'END_OF_CURRENT_TURN' | 'END_OF_ANY_TURN' | 'OPPONENT_NEXT_END_PHASE' }
+  | { kind: 'cancel_attack' }
+  | { kind: 'cancel_chain_ability'; targetScope: 'ANY_ABILITY' | 'LAST_WORDS' | 'DECK_TO_HAND_ABILITY'; playerId?: string }
+  | { kind: 'reveal_opponent_hand'; viewerId: string; targetPlayerId: string }
   | { kind: 'grant_keyword'; targetId: string; playerId: string; keyword: string; expiresAtTurnNumberOffset?: number }
   | { kind: 'relocate_avatar_to_magic_zone'; targetId: string; controllerId: string }
   | { kind: 'schedule_delayed_summon'; targetId: string; playerId: string }
@@ -225,10 +229,10 @@ export type EffectDefinition =
   | { kind: 'bt08_039_rotc_king_scout'; playerId: string; sourceCardId: string; preferredSummonId?: string }
   | { kind: 'cc01_019_silent_lieutenant_lock'; playerId: string; sourceCardId: string; targetId: string }
   | { kind: 'bt05_074_free_summon_cost4'; playerId: string; handAvatarId?: string }
-  | { kind: 'set_avatar_rest'; targetId: string; rested: boolean }
+  | { kind: 'set_avatar_rest'; targetId: string; rested: boolean; toggle?: boolean }
   | { kind: 'discard_cards'; playerId: string; count: number; random?: boolean; instanceIds?: string[] }
   | { kind: 'summon_from_hand'; playerId: string; instanceId: string; rested?: boolean }
-  | { kind: 'grant_destruction_shield'; targetId: string; attackerPowerLessThan?: number; sourceCardType?: 'Magic' }
+  | { kind: 'grant_destruction_shield'; targetId: string; attackerPowerLessThan?: number; sourceCardType?: 'Magic'; combatOnly?: boolean }
   | { kind: 'grant_control_change_immunity'; targetId: string }
   | {
       kind: 'declare_alternative_win';
@@ -1050,24 +1054,352 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     return found ? { ...state, reactionWindow: { ...state.reactionWindow, chain } } : null;
   },
   cancel_pending_magic: ({ state, plan, effect }) => {
-    const pending = state.reactionWindow?.pendingAction;
-    if (effect.kind !== 'cancel_pending_magic' || !state.reactionWindow || pending?.type !== 'RESOLVE_MAGIC' ||
-      pending.sourceCard.card.ruleTextProtected ||
-      /#\s*(?:ไม่สามารถถูกยกเลิกได้|ห้ามยกเลิก|การ(?:ใช้งาน|ใช้)การ์ดใบนี้ไม่สามารถถูกยกเลิกได้|ผลของการ์ดใบนี้ไม่สามารถถูกยกเลิกได้)/.test(pending.sourceCard.card.mainEffect ?? '')) return null;
-    const target = pending.sourceCard;
-    const ownerId = target.originalOwnerId ?? target.ownerId;
-    const moved = moveCardBetweenZones(state, {
-      instanceId: target.instanceId, actorId: plan.actorId, destination: 'hell', destinationPlayerId: ownerId, effectMove: true
-    });
-    if (!moved.ok || !moved.state.reactionWindow) return null;
-    const next = {
-      ...moved.state,
-      reactionWindow: { ...moved.state.reactionWindow, pendingAction: undefined }
+    if (effect.kind !== 'cancel_pending_magic' || !state.reactionWindow) return null;
+    const isProtectedCard = (card: Card) =>
+      Boolean(card.ruleTextProtected) ||
+      /#\s*(?:ไม่สามารถถูกยกเลิกได้|ห้ามยกเลิก|การ(?:ใช้งาน|ใช้)การ์ดใบนี้ไม่สามารถถูกยกเลิกได้|ผลของการ์ดใบนี้ไม่สามารถถูกยกเลิกได้)|(?:^|\n)\s*#[^\n]*(?:ยกเลิกไม่ได้|ห้ามยกเลิก)/.test(
+        card.mainEffect ?? ''
+      );
+    const pending = state.reactionWindow.pendingAction;
+    if (pending?.type === 'RESOLVE_MAGIC') {
+      if (isProtectedCard(pending.sourceCard.card)) return null;
+      const target = pending.sourceCard;
+      const ownerId = target.originalOwnerId ?? target.ownerId;
+      const moved = moveCardBetweenZones(state, {
+        instanceId: target.instanceId, actorId: plan.actorId, destination: 'hell', destinationPlayerId: ownerId, effectMove: true
+      });
+      if (!moved.ok || !moved.state.reactionWindow) return null;
+      const next = {
+        ...moved.state,
+        reactionWindow: { ...moved.state.reactionWindow, pendingAction: undefined }
+      };
+      return appendGameEvents(next, [{
+        type: 'ACTION_CANCELLED', actorId: plan.actorId, targetInstanceId: target.instanceId, targetKind: 'MAGIC_PLAY',
+        eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-cancel-magic:${target.instanceId}:${plan.actorId}`
+      }]);
+    }
+    return null;
+  },
+  schedule_delayed_removal: ({ state, plan, effect }) => {
+    if (effect.kind !== 'schedule_delayed_removal') return null;
+    if (!state.players[effect.playerId]) return null;
+    const currentTurnPlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+    const opponentIds = state.playerOrder.filter(id => id !== effect.playerId);
+    const nextSeatId = state.playerOrder.length > 0
+      ? state.playerOrder[(state.currentTurnPlayerIndex + 1) % state.playerOrder.length]
+      : undefined;
+    const nextOpponentId = nextSeatId && nextSeatId !== effect.playerId ? nextSeatId : (opponentIds[0] ?? 'ANY');
+    const triggerPlayerId = effect.timing === 'END_OF_ANY_TURN'
+      ? 'ANY'
+      : effect.timing === 'OPPONENT_NEXT_END_PHASE'
+        ? (currentTurnPlayerId && currentTurnPlayerId !== effect.playerId ? currentTurnPlayerId : nextOpponentId)
+        : effect.playerId;
+    const dueTurnNumber = effect.timing === 'OPPONENT_NEXT_END_PHASE' && currentTurnPlayerId === effect.playerId
+      ? state.turnNumber + 1
+      : state.turnNumber;
+    const entry: DelayedEndPhaseAction = {
+      id: `delayed-end-${effect.instanceId}-${state.turnNumber}-${state.eventLog.length}-${state.pendingDelayedEndPhaseActions?.length ?? 0}`,
+      instanceId: effect.instanceId,
+      actorId: plan.actorId,
+      expectedZone: effect.zone,
+      action: effect.action,
+      triggerPlayerId,
+      dueTurnNumber
+    };
+    const next: GameState = {
+      ...state,
+      pendingDelayedEndPhaseActions: [...(state.pendingDelayedEndPhaseActions ?? []), entry]
     };
     return appendGameEvents(next, [{
-      type: 'ACTION_CANCELLED', actorId: plan.actorId, targetInstanceId: target.instanceId, targetKind: 'MAGIC_PLAY',
-      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-cancel-magic:${target.instanceId}:${plan.actorId}`
+      type: 'EFFECT_RESOLVED',
+      actorId: plan.actorId,
+      effectKind: 'schedule_delayed_removal',
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:schedule-delayed:${effect.instanceId}:${plan.actorId}`
     }]);
+  },
+  cancel_attack: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cancel_attack') return null;
+    const battle = state.battleContext;
+    const pending = state.reactionWindow?.pendingAction;
+    const isBattlePending = pending?.type === 'START_ATTACK' || pending?.type === 'RESOLVE_COMBAT' || pending?.type === 'RESOLVE_LIFE_ATTACK';
+    if (!battle && !isBattlePending) return null;
+    const attackerId = (battle?.attackerInstanceId
+      ?? (pending && 'attackerInstanceId' in pending ? String((pending as { attackerInstanceId?: string }).attackerInstanceId ?? '') : ''))
+      || (pending && 'attackerId' in pending ? String((pending as { attackerId?: string }).attackerId ?? '') : '');
+    const targetId = battle?.targetInstanceId
+      ?? (pending && 'targetInstanceId' in pending ? ((pending as { targetInstanceId?: string }).targetInstanceId ? String((pending as { targetInstanceId?: string }).targetInstanceId) : undefined) : undefined)
+      ?? (pending && 'targetId' in pending ? ((pending as { targetId?: string }).targetId ? String((pending as { targetId?: string }).targetId) : undefined) : undefined);
+    const attackerOwner = (attackerId ? findAvatar(state, attackerId)?.playerId : undefined)
+      ?? state.playerOrder[state.currentTurnPlayerIndex]
+      ?? plan.actorId;
+    let next: GameState = {
+      ...state,
+      battleContext: undefined,
+      ...(state.reactionWindow && isBattlePending
+        ? { reactionWindow: { ...state.reactionWindow, pendingAction: undefined } }
+        : {}),
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'ATTACK_CANCELLED',
+          description: `การโจมตีถูกยกเลิก (${attackerId || 'unknown'})`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    next = cleanupBattleModifiersInState(next);
+    const baseSeq = next.gameEvents?.length ?? 0;
+    return appendGameEvents(next, [
+      {
+        type: 'ATTACK_CANCELLED',
+        actorId: plan.actorId,
+        playerId: attackerOwner,
+        attackerId,
+        ...(targetId ? { targetId } : {}),
+        ...(battle?.targetType ? { targetType: battle.targetType } : {}),
+        eventId: `${state.id}:${baseSeq}:attack-cancelled:${attackerId}:${plan.actorId}`
+      },
+      {
+        type: 'BATTLE_ENDED',
+        attackerId,
+        targetId: targetId ?? battle?.targetPlayerId ?? '',
+        playerId: attackerOwner,
+        ...(battle?.targetType && battle.targetType !== 'PENDING' ? { targetType: battle.targetType } : {}),
+        ...(battle?.targetPlayerId ? { targetPlayerId: battle.targetPlayerId } : {}),
+        eventId: `${state.id}:${baseSeq + 1}:battle-ended-cancelled:${attackerId}:${plan.actorId}`
+      },
+      {
+        type: 'EFFECT_RESOLVED',
+        actorId: plan.actorId,
+        effectKind: 'cancel_attack',
+        eventId: `${state.id}:${baseSeq + 2}:effect-cancel-attack:${plan.actorId}`
+      }
+    ]);
+  },
+  cancel_chain_ability: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cancel_chain_ability' || !state.reactionWindow) return null;
+    const window = state.reactionWindow;
+    const isProtectedCard = (card: Card) =>
+      Boolean(card.ruleTextProtected) ||
+      /#\s*(?:ไม่สามารถถูกยกเลิกได้|ห้ามยกเลิก|การ(?:ใช้งาน|ใช้)การ์ดใบนี้ไม่สามารถถูกยกเลิกได้|ผลของการ์ดใบนี้ไม่สามารถถูกยกเลิกได้)|(?:^|\n)\s*#[^\n]*(?:ยกเลิกไม่ได้|ห้ามยกเลิก)/.test(
+        card.mainEffect ?? ''
+      );
+    const matchesTextScope = (card: Card, triggerKind?: string): boolean => {
+      const text = card.mainEffect ?? '';
+      if (effect.targetScope === 'ANY_ABILITY') return true;
+      if (effect.targetScope === 'LAST_WORDS') {
+        return triggerKind === 'LAST_WORDS' || /คำสั่งเสีย/.test(text);
+      }
+      if (effect.targetScope === 'DECK_TO_HAND_ABILITY') {
+        if (card.type !== 'Avatar' && card.type !== 'Magic') return false;
+        return /(?:นำ|เลือก|ค้นหา|จั่ว|หยิบ)[^\n]{0,80}(?:จาก(?:\s*ใน)?\s*Deck|บนสุดของ\s*Deck)[^\n]{0,40}ขึ้นมือ|จั่วการ์ด/.test(text)
+          || /(?:จาก(?:\s*ใน)?\s*Deck)[^\n]{0,60}ขึ้นมือ/.test(text);
+      }
+      return false;
+    };
+
+    const chain = window.chain ?? [];
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      const entry = chain[i];
+      if (entry.entryType === 'REACT_MAGIC') {
+        const entryActorId = entry.playerId;
+        if (effect.playerId && entryActorId !== effect.playerId) continue;
+        if (!effect.playerId && entryActorId === plan.actorId) continue;
+        const entryCard = entry.sourceCard;
+        if (isProtectedCard(entryCard.card)) continue;
+        if (!matchesTextScope(entryCard.card)) continue;
+        const ownerId = entryCard.originalOwnerId ?? entryCard.ownerId;
+        let next = state;
+        if (findAnyCardInState(next, entryCard.instanceId)) {
+          const moved = moveCardBetweenZones(next, {
+            instanceId: entryCard.instanceId,
+            actorId: plan.actorId,
+            destination: 'hell',
+            destinationPlayerId: ownerId,
+            effectMove: true
+          });
+          if (!moved.ok) return null;
+          next = moved.state;
+        }
+        const remainingChain: ReactionWindow['chain'] = chain.filter((_, idx) => idx !== i);
+        next = {
+          ...next,
+          reactionWindow: { ...(next.reactionWindow ?? window), chain: remainingChain },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'ABILITY_CANCELLED',
+              description: `ความสามารถของ "${entryCard.card.name}" ถูกยกเลิก`,
+              actorId: plan.actorId
+            }
+          ]
+        };
+        const baseSeq = next.gameEvents?.length ?? 0;
+        return appendGameEvents(next, [
+          {
+            type: 'ACTION_CANCELLED',
+            actorId: plan.actorId,
+            targetInstanceId: entryCard.instanceId,
+            targetKind: 'MAGIC_PLAY',
+            eventId: `${state.id}:${baseSeq}:cancel-chain-magic:${entryCard.instanceId}:${plan.actorId}`
+          },
+          {
+            type: 'EFFECT_RESOLVED',
+            actorId: plan.actorId,
+            effectKind: 'cancel_chain_ability',
+            eventId: `${state.id}:${baseSeq + 1}:effect-cancel-chain-ability:${plan.actorId}`
+          }
+        ]);
+      } else {
+        if (entry.cancelled) continue;
+        if (effect.playerId && entry.controllerId !== effect.playerId) continue;
+        if (!effect.playerId && entry.controllerId === plan.actorId) continue;
+        const entryCard = findAnyCardInState(state, entry.sourceCardId);
+        if (!entryCard) continue;
+        if (isProtectedCard(entryCard.card)) continue;
+        const triggerKind = entry.triggerId.includes('LAST_WORDS') || entry.respondedTo?.type === 'AVATAR_DESTROYED'
+          ? 'LAST_WORDS'
+          : undefined;
+        if (!matchesTextScope(entryCard.card, triggerKind)) continue;
+        const updatedChain: ReactionWindow['chain'] = chain.map((item, idx) =>
+          idx === i && item.entryType !== 'REACT_MAGIC' ? { ...item, cancelled: true } : item
+        );
+        const next: GameState = {
+          ...state,
+          reactionWindow: { ...window, chain: updatedChain },
+          eventLog: [
+            ...state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'ABILITY_CANCELLED',
+              description: `ความสามารถของ "${entryCard.card.name}" ถูกยกเลิก`,
+              actorId: plan.actorId
+            }
+          ]
+        };
+        const baseSeq = next.gameEvents?.length ?? 0;
+        return appendGameEvents(next, [
+          {
+            type: 'ACTION_CANCELLED',
+            actorId: plan.actorId,
+            targetInstanceId: entryCard.instanceId,
+            targetKind: 'ABILITY',
+            eventId: `${state.id}:${baseSeq}:cancel-chain-ability:${entryCard.instanceId}:${plan.actorId}`
+          },
+          {
+            type: 'EFFECT_RESOLVED',
+            actorId: plan.actorId,
+            effectKind: 'cancel_chain_ability',
+            eventId: `${state.id}:${baseSeq + 1}:effect-cancel-chain-ability:${plan.actorId}`
+          }
+        ]);
+      }
+    }
+
+    const pending = window.pendingAction;
+    if (pending && 'sourceCard' in pending && pending.sourceCard) {
+      const pendingCard = pending.sourceCard;
+      const pendingActorId = 'playerId' in pending ? pending.playerId : ('actorId' in pending ? pending.actorId : pendingCard.controllerId);
+      const matchesActor = effect.playerId ? pendingActorId === effect.playerId : pendingActorId !== plan.actorId;
+      const pendingTrigger = 'triggerEvent' in pending ? String((pending as { triggerEvent?: string }).triggerEvent ?? '') : undefined;
+      if (matchesActor && !isProtectedCard(pendingCard.card) && matchesTextScope(pendingCard.card, pendingTrigger)) {
+        let next = state;
+        if (pending.type === 'RESOLVE_MAGIC') {
+          const ownerId = pendingCard.originalOwnerId ?? pendingCard.ownerId;
+          const onStack = findAnyCardInState(next, pendingCard.instanceId);
+          if (onStack) {
+            const moved = moveCardBetweenZones(next, {
+              instanceId: pendingCard.instanceId,
+              actorId: plan.actorId,
+              destination: 'hell',
+              destinationPlayerId: ownerId,
+              effectMove: true
+            });
+            if (!moved.ok) return null;
+            next = moved.state;
+          }
+        }
+        if (!next.reactionWindow) return null;
+        next = {
+          ...next,
+          reactionWindow: { ...next.reactionWindow, pendingAction: undefined },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'ABILITY_CANCELLED',
+              description: `ความสามารถของ "${pendingCard.card.name}" ถูกยกเลิก`,
+              actorId: plan.actorId
+            }
+          ]
+        };
+        const baseSeq = next.gameEvents?.length ?? 0;
+        return appendGameEvents(next, [
+          {
+            type: 'ACTION_CANCELLED',
+            actorId: plan.actorId,
+            targetInstanceId: pendingCard.instanceId,
+            targetKind: pending.type === 'RESOLVE_MAGIC' ? 'MAGIC_PLAY' : 'ABILITY',
+            eventId: `${state.id}:${baseSeq}:cancel-pending-ability:${pendingCard.instanceId}:${plan.actorId}`
+          },
+          {
+            type: 'EFFECT_RESOLVED',
+            actorId: plan.actorId,
+            effectKind: 'cancel_chain_ability',
+            eventId: `${state.id}:${baseSeq + 1}:effect-cancel-pending-ability:${plan.actorId}`
+          }
+        ]);
+      }
+    }
+    return null;
+  },
+  reveal_opponent_hand: ({ state, plan, effect }) => {
+    if (effect.kind !== 'reveal_opponent_hand' || effect.viewerId === effect.targetPlayerId) return null;
+    const viewer = state.players[effect.viewerId];
+    const targetPlayer = state.players[effect.targetPlayerId];
+    if (!viewer || !targetPlayer) return null;
+    const revealedCards = targetPlayer.hand.map(card => ({ ...card, isFaceUp: true }));
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
+    const next: GameState = {
+      ...state,
+      pendingHandReveal: {
+        id: `hand-reveal-${effect.targetPlayerId}-${state.turnNumber}-${state.eventLog.length}`,
+        viewerId: effect.viewerId,
+        targetPlayerId: effect.targetPlayerId,
+        sourceCardName: sourceCard?.card.name ?? 'Reveal Hand',
+        cards: revealedCards,
+        totalHandCount: targetPlayer.hand.length,
+        turnNumber: state.turnNumber,
+        expectedRevision: state.stateRevision ?? 0
+      },
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'HAND_REVEALED',
+          description: `${viewer.name} เปิดดูการ์ดบนมือของ ${targetPlayer.name} (${targetPlayer.hand.length} ใบ)`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    const baseSeq = next.gameEvents?.length ?? 0;
+    return appendGameEvents(next, [
+      {
+        type: 'HAND_REVEALED',
+        viewerId: effect.viewerId,
+        targetPlayerId: effect.targetPlayerId,
+        count: targetPlayer.hand.length,
+        eventId: `${state.id}:${baseSeq}:hand-revealed:${effect.targetPlayerId}:${effect.viewerId}`
+      },
+      {
+        type: 'EFFECT_RESOLVED',
+        actorId: plan.actorId,
+        effectKind: 'reveal_opponent_hand',
+        eventId: `${state.id}:${baseSeq + 1}:effect-reveal-hand:${plan.actorId}`
+      }
+    ]);
   },
   summon_from_hell: ({ state, plan, effect }) => {
     if (effect.kind !== 'summon_from_hell') return null;
@@ -1076,6 +1408,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         effectKind: 'summon_from_hell', playerId: effect.playerId, actorId: plan.actorId, authorizedViewerId: plan.actorId,
         count: 1, cardType: 'Avatar', names: effect.names, color: effect.color, symbol: effect.symbol,
         powerAtMost: effect.powerAtMost, costAtLeast: effect.costAtLeast, costAtMost: effect.costAtMost,
+        textBoxIncludes: effect.textBoxIncludes,
         destination: 'avatarZone', rested: effect.rested
       });
       return choice.ok ? choice.state : null;
@@ -1084,6 +1417,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const card = player?.hell.find(item => item.instanceId === effect.instanceId && item.card.type === 'Avatar');
     if (!player || !card) return null;
     if (effect.color && card.card.color !== effect.color) return null;
+    if (effect.textBoxIncludes && !(card.card.mainEffect ?? '').includes(effect.textBoxIncludes)) return null;
     if (effect.symbol && !(calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(effect.symbol)) return null;
     if (effect.powerAtMost !== undefined && card.card.power > effect.powerAtMost) return null;
     if (effect.costAtLeast !== undefined && (card.card.cost ?? 0) < effect.costAtLeast) return null;
@@ -4071,14 +4405,15 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const targeting = preventTargeting(state, plan.actorId, effect.targetId);
     if (targeting.prevented) return targeting.state;
     const player = state.players[found.playerId];
+    const nextRested = effect.toggle ? !found.avatar.isRested : effect.rested;
     return {
       ...state,
       players: {
         ...state.players,
         [found.playerId]: {
           ...player,
-          avatarZone: player.avatarZone.map(card => card.instanceId === effect.targetId ? { ...card, isRested: effect.rested } : card),
-          magicZone: player.magicZone.map(card => card.instanceId === effect.targetId ? { ...card, isRested: effect.rested } : card)
+          avatarZone: player.avatarZone.map(card => card.instanceId === effect.targetId ? { ...card, isRested: nextRested } : card),
+          magicZone: player.magicZone.map(card => card.instanceId === effect.targetId ? { ...card, isRested: nextRested } : card)
         }
       }
     };
@@ -4162,28 +4497,51 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   },
   grant_destruction_shield: ({ state, plan, effect }) => {
     if (effect.kind !== 'grant_destruction_shield') return null;
-    const found = findAvatar(state, effect.targetId);
-    if (!found) return null;
-    const player = state.players[found.playerId];
+    const avatarFound = findAvatar(state, effect.targetId);
+    let targetPlayerId = avatarFound?.playerId;
+    if (!targetPlayerId) {
+      for (const pid of state.playerOrder) {
+        if (state.players[pid]?.constructZone.some(c => c.instanceId === effect.targetId)) {
+          targetPlayerId = pid;
+          break;
+        }
+      }
+    }
+    if (!targetPlayerId) return null;
+    const player = state.players[targetPlayerId];
+    if (!player) return null;
     const shieldId = `ai-shield-${effect.targetId}-${state.turnNumber}-${state.eventLog.length}`;
+    const hasCondition = effect.attackerPowerLessThan !== undefined || effect.sourceCardType !== undefined || effect.combatOnly === true;
     const shield = {
       id: shieldId,
       kind: 'DESTRUCTION' as const,
       mode: 'AUTOMATIC' as const,
-      sourceInstanceId: plan.sourceInstanceId ?? effect.targetId,
       sourceControllerId: plan.actorId,
-      usesRemaining: 1,
+      ...(effect.combatOnly ? {} : { usesRemaining: 1 }),
       expiresAt: 'END_OF_TURN' as const,
-      ...(effect.attackerPowerLessThan !== undefined ? { attackerPowerLessThan: effect.attackerPowerLessThan } : {}),
-      ...(effect.sourceCardType ? { sourceCardType: effect.sourceCardType } : {})
+      ...(hasCondition
+        ? {
+            condition: {
+              ...(effect.attackerPowerLessThan !== undefined ? { attackerPowerLessThan: effect.attackerPowerLessThan } : {}),
+              ...(effect.sourceCardType ? { sourceCardType: effect.sourceCardType } : {}),
+              ...(effect.combatOnly ? { combatOnly: true } : {})
+            }
+          }
+        : {})
     };
     return {
       ...state,
       players: {
         ...state.players,
-        [found.playerId]: {
+        [targetPlayerId]: {
           ...player,
           avatarZone: player.avatarZone.map(card => card.instanceId === effect.targetId
+            ? { ...card, preventionShields: [...(card.preventionShields ?? []), shield] }
+            : card),
+          magicZone: player.magicZone.map(card => card.instanceId === effect.targetId
+            ? { ...card, preventionShields: [...(card.preventionShields ?? []), shield] }
+            : card),
+          constructZone: player.constructZone.map(card => card.instanceId === effect.targetId
             ? { ...card, preventionShields: [...(card.preventionShields ?? []), shield] }
             : card)
         }
@@ -5162,6 +5520,11 @@ export function resolveEffectPlan(
   }, events);
   if (transaction.ok === false) return fail(state, failure?.reason ?? transaction.reason);
   return { ok: true, state: abortCombatIfParticipantsMissing(transaction.state), logs: [] };
+}
+
+export function dismissPendingHandReveal(state: GameState, viewerId: string): GameState {
+  if (!state.pendingHandReveal || state.pendingHandReveal.viewerId !== viewerId) return state;
+  return { ...state, pendingHandReveal: undefined };
 }
 
 function substituteGuessPlaceholders(

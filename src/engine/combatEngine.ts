@@ -180,7 +180,7 @@ function cleanupBattleModifiersOnCard(card: CardInstance): CardInstance {
   };
 }
 
-function cleanupBattleModifiersInState(state: GameState): GameState {
+export function cleanupBattleModifiersInState(state: GameState): GameState {
   let changed = false;
   const players = Object.fromEntries(
     Object.entries(state.players).map(([pid, player]) => {

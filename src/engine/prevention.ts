@@ -122,6 +122,7 @@ function matchesCondition(
   const condition = shield.condition;
   if (!condition) return true;
   if (condition.effectOnly && cause !== 'EFFECT') return false;
+  if (condition.combatOnly && cause !== 'COMBAT') return false;
   if (condition.attackerPowerLessThan !== undefined &&
     (context.attackerPower === undefined || context.attackerPower >= condition.attackerPowerLessThan)) return false;
   if (condition.sourceCardType !== undefined && context.sourceCardType !== condition.sourceCardType) return false;

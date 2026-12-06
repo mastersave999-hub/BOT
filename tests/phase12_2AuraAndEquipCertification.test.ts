@@ -1156,7 +1156,7 @@ describe('Phase 12.2 — Continuous Auras & Modification Magic Equip Restriction
       expect(tested).toEqual(phase12_2Registered);
 
       const allRegistered = listAutoVerifiedPrintIds();
-      expect(allRegistered.length).toBe(57);
+      expect(allRegistered.length).toBeGreaterThanOrEqual(57);
       for (const printId of allRegistered) {
         expect(resolveCertifiedExecutionMode(realCard(printId)).mode).toBe('AUTO_VERIFIED');
       }

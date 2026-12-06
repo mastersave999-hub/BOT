@@ -638,9 +638,16 @@ export function recomputeContinuousEffects(state: GameState): GameState {
 
     // P1.1: Recompute continuous attack restriction ("การ์ดใบนี้โจมตีไม่ได้") and target policies.
     const rawText = card.card.mainEffect ?? '';
-    const hasPrintedCannotAttack = onAvatarZone && !blanked &&
+    const hasAiCannotAttack = onAvatarZone && !blanked && (
+      (card.aiCompiledContinuousEffects ?? []).some(ce => ce.cannotAttack === true && (ce.targetSelf === true || !ce.onlyAttachedHost)) ||
+      card.attachedInstances.some(att =>
+        !isCardAbilitiesBlanked(att, legallyEquippedState.turnNumber) &&
+        (att.aiCompiledContinuousEffects ?? []).some(ce => ce.cannotAttack === true && ce.onlyAttachedHost === true)
+      )
+    );
+    const hasPrintedCannotAttack = hasAiCannotAttack || (onAvatarZone && !blanked &&
       /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(rawText) &&
-      !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText);
+      !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText));
     const mustTargetThisFirst = onAvatarZone && !blanked &&
       /ต้องเลือก\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*เป็นเป้าหมายการโจมตี/.test(rawText);
     const cannotBeTargeted = onAvatarZone && !blanked &&

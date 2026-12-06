@@ -51,6 +51,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     (request.cardType === 'ANY' ? card.card.type !== 'Life' : card.card.type === request.cardType) &&
     (!request.names?.length || request.names.some(reference => matchesName(card, reference))) &&
     (!request.excludeExactName || card.card.name.trim() !== request.excludeExactName.trim()) &&
+    (!request.textBoxIncludes || (card.card.mainEffect ?? '').includes(request.textBoxIncludes)) &&
     (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
     (!request.color || card.card.color === request.color) &&
     (!request.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(request.symbol)) &&
@@ -78,6 +79,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     cardType: request.cardType,
     ...(request.names?.length ? { names: request.names } : {}),
     ...(request.excludeExactName ? { excludeExactName: request.excludeExactName } : {}),
+    ...(request.textBoxIncludes ? { textBoxIncludes: request.textBoxIncludes } : {}),
     ...(request.magicSubtype ? { magicSubtype: request.magicSubtype } : {}),
     ...(request.color ? { color: request.color } : {}),
     ...(request.symbol ? { symbol: request.symbol } : {}),

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, X, Wrench, ShieldCheck, ShieldX, Loader2, Plus, ListX, RefreshCw, ArrowUp, ArrowDown, Zap } from 'lucide-react';
+import { Check, X, Wrench, ShieldCheck, ShieldX, Loader2, Plus, ListX, RefreshCw, ArrowUp, ArrowDown, Zap, Eye } from 'lucide-react';
 import type {
   Card,
   CardInstance,
@@ -8,6 +8,7 @@ import type {
   ManualOverrideAction,
   ManualOverrideContext,
   PendingDeckChoice,
+  PendingHandReveal,
   PendingHellChoice,
   PendingManualOverride,
   PendingModalChoice,
@@ -30,6 +31,88 @@ function findInstances(state: GameState, ownerPlayerId: string, zone: 'deck' | '
   if (!player) return [];
   const byId = new Map(player[zone].map(card => [card.instanceId, card.card]));
   return ids.map(id => byId.get(id)).filter((card): card is Card => !!card);
+}
+
+interface HandRevealModalProps {
+  pending: PendingHandReveal;
+  state: GameState;
+  onDismiss: () => void;
+}
+
+export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalProps) {
+  const targetName = state.players[pending.targetPlayerId]?.name ?? pending.targetPlayerId;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+      <div className="w-full max-w-2xl rounded-2xl border border-amber-400/60 bg-slate-900 p-5 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              <Eye className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-amber-300">
+                {pending.sourceCardName}: การ์ดบนมือของ {targetName} ({pending.totalHandCount} ใบ)
+              </h3>
+              <p className="text-xs text-slate-300 mt-0.5">
+                เฉพาะคุณเท่านั้นที่มองเห็นการ์ดเหล่านี้ (ปิดลับจากผู้เล่นอื่นและบันทึกสาธารณะ)
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+            Private View
+          </span>
+        </div>
+
+        <OrnamentDivider />
+
+        {pending.cards.length === 0 ? (
+          <div className="rounded-xl border border-slate-700 bg-slate-950/70 px-4 py-6 text-center text-xs text-slate-400">
+            มือของ {targetName} ไม่มีการ์ดเหลืออยู่ (0 ใบ)
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto pr-1">
+            {pending.cards.map(inst => {
+              const card = inst.card;
+              return (
+                <div
+                  key={inst.instanceId}
+                  className="rounded-xl border border-slate-700 bg-slate-950/80 p-3 text-left space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-100 truncate">{card.name}</p>
+                      <p className="text-[10px] text-slate-400">
+                        {card.type}
+                        {card.subtype ? ` · ${card.subtype}` : ''}
+                        {card.symbol ? ` · ${card.symbol}` : ''} · {card.color}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-[10px] font-mono text-amber-300">
+                      C:{card.cost ?? 0}
+                      {card.type === 'Avatar' ? ` / P:${card.power ?? 0}` : ''}
+                    </span>
+                  </div>
+                  {card.mainEffect && (
+                    <p className="text-[11px] text-slate-300 leading-relaxed whitespace-pre-wrap line-clamp-4">
+                      {card.mainEffect}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+        >
+          <Check className="w-4 h-4" /> ปิด / รับทราบ
+        </button>
+      </div>
+    </div>
+  );
 }
 
 interface DeckChoiceModalProps {

@@ -91,16 +91,20 @@ export type RuntimeFallbackOutcome =
 export type AiTriggerEvent =
   | 'AVATAR_SUMMONED'
   | 'ATTACK_DECLARED'
+  | 'AVATAR_TARGETED'
   | 'BATTLE_STARTED'
   | 'BATTLE_ENDED'
   | 'ON_KILL_AVATAR'
   | 'AVATAR_DESTROYED'
+  | 'AVATAR_WOULD_BE_DESTROYED'
   | 'AVATAR_DESTROYED_IN_BATTLE'
   | 'CONSTRUCT_DESTROYED'
+  | 'CONSTRUCT_WOULD_BE_DESTROYED'
   | 'DECK_MILLED'
   | 'LIFE_REVEALED'
   | 'MAGIC_PLAYED'
   | 'DUO_ENTERED'
+  | 'ABILITY_USED'
   | 'START_MAIN_PHASE'
   | 'END_PHASE'
   | 'PHASE_STARTED'
@@ -1232,10 +1236,13 @@ function clauseMatchesExplicitAiTriggerEvent(
       if (includeJuti === false && (event === 'EXACT_COST' || /^\s*จุติ/.test(clause.sourceText))) return false;
       return true;
     case 'ATTACK_DECLARED':
+    case 'AVATAR_TARGETED':
     case 'BATTLE_STARTED':
-      return event === 'ATTACK_DECLARED' || event === 'BATTLE_STARTED';
+      return event === 'ATTACK_DECLARED' || event === 'AVATAR_TARGETED' || event === 'BATTLE_STARTED';
     case 'AVATAR_DESTROYED':
       return event === 'AVATAR_DESTROYED' || event === 'AVATAR_DESTROYED_IN_BATTLE';
+    case 'AVATAR_WOULD_BE_DESTROYED':
+      return event === 'AVATAR_WOULD_BE_DESTROYED';
     case 'AVATAR_DESTROYED_IN_BATTLE':
       return event === 'AVATAR_DESTROYED_IN_BATTLE';
     case 'ON_KILL_AVATAR':
@@ -1244,6 +1251,8 @@ function clauseMatchesExplicitAiTriggerEvent(
       return event === 'BATTLE_ENDED' || event === 'ON_KILL_AVATAR' || event === 'AVATAR_DESTROYED_IN_BATTLE';
     case 'CONSTRUCT_DESTROYED':
       return event === 'CONSTRUCT_DESTROYED';
+    case 'CONSTRUCT_WOULD_BE_DESTROYED':
+      return event === 'CONSTRUCT_WOULD_BE_DESTROYED';
     case 'DECK_MILLED':
       return event === 'DECK_MILLED';
     case 'LIFE_REVEALED':
@@ -1252,6 +1261,8 @@ function clauseMatchesExplicitAiTriggerEvent(
       return event === 'MAGIC_PLAYED';
     case 'DUO_ENTERED':
       return event === 'DUO_ENTERED';
+    case 'ABILITY_USED':
+      return event === 'ABILITY_USED';
     case 'START_MAIN_PHASE':
       return event === 'BEFORE_MAIN_PHASE' ||
         (event === 'PHASE_STARTED' && phase === 'MAIN') ||
@@ -1430,6 +1441,7 @@ function mapAiClauseToTriggerSpec(clause: AiEffectClause, card: Card): BridgedTr
         ...(allowedZones ? { allowedZones } : {})
       };
     case 'ATTACK_DECLARED':
+    case 'AVATAR_TARGETED':
     case 'BATTLE_STARTED':
       return {
         eventType: 'ATTACK_DECLARED',

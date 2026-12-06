@@ -272,7 +272,7 @@ export function finishEndPhaseTurn(state: GameState): GameState {
   };
   const dueDestructions = state.playerOrder.flatMap(id => state.players[id]?.avatarZone ?? [])
     .filter(avatar => avatar.destroyAtEndPhase?.playerId === activePlayerId &&
-      avatar.destroyAtEndPhase.turnNumber === state.turnNumber);
+      avatar.destroyAtEndPhase.turnNumber <= state.turnNumber);
   for (const avatar of dueDestructions) {
     const moved = moveCardBetweenZones(prepared, {
       instanceId: avatar.instanceId, actorId: activePlayerId, destination: 'hell',
@@ -281,6 +281,105 @@ export function finishEndPhaseTurn(state: GameState): GameState {
     if (!moved.ok) return state;
     prepared = moved.state;
     if (prepared.pendingExitPrevention) return prepared;
+  }
+  const dueDelayedIds = new Set<string>();
+  let delayedChanged = false;
+  const dueDelayed = (prepared.pendingDelayedEndPhaseActions ?? []).filter(entry =>
+    (entry.triggerPlayerId === 'ANY' || entry.triggerPlayerId === activePlayerId) &&
+    entry.dueTurnNumber <= state.turnNumber
+  );
+  for (const entry of dueDelayed) {
+    dueDelayedIds.add(entry.id);
+    let foundCard: CardInstance | undefined;
+    for (const pid of prepared.playerOrder) {
+      const p = prepared.players[pid];
+      if (!p) continue;
+      if (entry.expectedZone === 'avatarZone') {
+        foundCard = p.avatarZone.find(c => c.instanceId === entry.instanceId);
+      } else if (entry.expectedZone === 'constructZone') {
+        foundCard = p.constructZone.find(c => c.instanceId === entry.instanceId);
+      } else if (entry.expectedZone === 'magicZone') {
+        foundCard = p.magicZone.find(c => c.instanceId === entry.instanceId);
+      } else {
+        foundCard = p.avatarZone.find(c => c.instanceId === entry.instanceId)
+          ?? p.constructZone.find(c => c.instanceId === entry.instanceId)
+          ?? p.magicZone.find(c => c.instanceId === entry.instanceId);
+      }
+      if (foundCard) break;
+    }
+    if (!foundCard) continue;
+    const ownerDestId = foundCard.originalOwnerId ?? foundCard.ownerId;
+    const moved = entry.action === 'DESTROY_AVATAR'
+      ? moveCardBetweenZones(prepared, {
+          instanceId: foundCard.instanceId,
+          actorId: entry.actorId,
+          destination: 'hell',
+          destinationPlayerId: ownerDestId,
+          effectMove: true,
+          cause: 'EFFECT'
+        })
+      : entry.action === 'BOUNCE_TO_HAND'
+        ? moveCardBetweenZones(prepared, {
+            instanceId: foundCard.instanceId,
+            actorId: entry.actorId,
+            destination: 'hand',
+            destinationPlayerId: ownerDestId,
+            effectMove: true
+          })
+        : entry.action === 'BANISH'
+          ? moveCardBetweenZones(prepared, {
+              instanceId: foundCard.instanceId,
+              actorId: entry.actorId,
+              destination: 'darkDimension',
+              destinationPlayerId: ownerDestId,
+              effectMove: true,
+              cause: 'EFFECT'
+            })
+          : moveCardBetweenZones(prepared, {
+              instanceId: foundCard.instanceId,
+              actorId: entry.actorId,
+              destination: 'deck',
+              destinationPlayerId: ownerDestId,
+              effectMove: true
+            });
+    if (moved.ok) {
+      prepared = moved.state;
+      if (entry.action === 'RETURN_TO_DECK_SHUFFLE') {
+        const destPlayer = prepared.players[ownerDestId];
+        if (destPlayer && destPlayer.deck.length > 1) {
+          const deckCopy = [...destPlayer.deck];
+          // Deterministic Fisher-Yates shuffle based on turn, id, and eventLog length.
+          let seed = `${prepared.id}:${prepared.turnNumber}:${prepared.eventLog.length}:${entry.id}`.split('')
+            .reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 2166136261);
+          for (let i = deckCopy.length - 1; i > 0; i -= 1) {
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            const j = seed % (i + 1);
+            [deckCopy[i], deckCopy[j]] = [deckCopy[j], deckCopy[i]];
+          }
+          prepared = {
+            ...prepared,
+            players: {
+              ...prepared.players,
+              [ownerDestId]: { ...destPlayer, deck: deckCopy }
+            }
+          };
+        }
+      }
+      delayedChanged = true;
+      if (prepared.pendingExitPrevention) {
+        prepared = {
+          ...prepared,
+          pendingDelayedEndPhaseActions: (prepared.pendingDelayedEndPhaseActions ?? []).filter(item => !dueDelayedIds.has(item.id))
+        };
+        return recomputeContinuousEffects(prepared);
+      }
+    }
+  }
+  if (dueDelayedIds.size > 0) {
+    prepared = {
+      ...prepared,
+      pendingDelayedEndPhaseActions: (prepared.pendingDelayedEndPhaseActions ?? []).filter(item => !dueDelayedIds.has(item.id))
+    };
   }
   // "จอย มนุษย์ดาว R18" (BT06-016): Servants summoned from Magic Zone return
   // to their controller's Magic Zone during the End Phase of that turn.
@@ -298,6 +397,7 @@ export function finishEndPhaseTurn(state: GameState): GameState {
     });
     if (moved.ok) {
       prepared = moved.state;
+      delayedChanged = true;
     }
   }
   prepared = {
@@ -305,6 +405,9 @@ export function finishEndPhaseTurn(state: GameState): GameState {
     pendingMagicZoneReturns: (prepared.pendingMagicZoneReturns ?? []).filter(entry =>
       !(entry.playerId === activePlayerId && entry.turnNumber === state.turnNumber))
   };
+  if (delayedChanged || dueDestructions.length > 0) {
+    prepared = recomputeContinuousEffects(prepared);
+  }
   const transaction = runGameTransaction(prepared, draft => {
     let nextState = clearEndOfTurnModifiers(draft);
     for (const playerId of state.playerOrder) {
@@ -709,6 +812,11 @@ export function eliminatePlayer(
         entry => entry.previousControllerId !== playerId && entry.temporaryControllerId !== playerId
       ),
       pendingDelayedSummons: nextState.pendingDelayedSummons?.filter(entry => entry.playerId !== playerId),
+      pendingDelayedEndPhaseActions: nextState.pendingDelayedEndPhaseActions?.filter(entry => entry.actorId !== playerId),
+      pendingHandReveal:
+        nextState.pendingHandReveal?.viewerId === playerId || nextState.pendingHandReveal?.targetPlayerId === playerId
+          ? undefined
+          : nextState.pendingHandReveal,
       pendingMagicZoneReturns: nextState.pendingMagicZoneReturns?.filter(entry => entry.playerId !== playerId),
       pendingInteractiveTriggers: nextState.pendingInteractiveTriggers?.filter(entry => entry.controllerId !== playerId),
       eliminatedPlayerIds: [...(nextState.eliminatedPlayerIds ?? []), playerId],

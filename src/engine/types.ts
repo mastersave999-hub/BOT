@@ -121,6 +121,8 @@ export interface ContinuousPowerEffect {
   };
   /** Modification Magic conditional host-name POWER override (e.g. BT03-051: +1, or +3 if host is "หุ่นนักรบผู้กล้า"). */
   overridePowerIfHostNamed?: { name: string; powerMod: number };
+  /** ต่อเนื่อง "โจมตีไม่ได้ / ไม่สามารถโจมตีได้": marks target Avatar as unable to declare attacks while active. */
+  cannotAttack?: boolean;
   /** Excludes the aura source itself ("ใบอื่นทุกใบ", e.g. BT11-064 on เซอร์นัท). */
   excludeSelf?: boolean;
   /** Exact name whitelist (e.g. เลอติ๊ก / เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา for BT08-010). */
@@ -145,9 +147,9 @@ export interface PreventionShield {
   /**
    * Printed condition the destruction must satisfy (e.g. "สว นาโนแมชชีน":
    * not destroyed in battle by an Avatar with POWER less than 10, and not
-   * destroyed by Magic-card abilities; or Construct effect-only immunity).
+   * destroyed by Magic-card abilities; or Construct effect-only immunity / combatOnly).
    */
-  condition?: { attackerPowerLessThan?: number; sourceCardType?: 'Magic'; effectOnly?: boolean };
+  condition?: { attackerPowerLessThan?: number; sourceCardType?: 'Magic'; effectOnly?: boolean; combatOnly?: boolean };
 }
 
 export interface CardInstance {
@@ -580,6 +582,8 @@ export interface PendingHellChoice {
   names?: Array<{ value: string; matching: 'DELIMITED_WORD_SEQUENCE' | 'EXACT_CARD_NAME' }>;
   /** Optional exact card name exclusion (e.g. BT11-002 excluding "ไอ้นัท คนข้ามเวลา"). */
   excludeExactName?: string;
+  /** Optional Text Box substring filter ("ที่มี ... อยู่ใน Text Box", e.g. ค่ายบางระจัน). */
+  textBoxIncludes?: string;
   /** Optional Magic subtype filter ("นำ Normal Magic … จากนรก"). */
   magicSubtype?: 'Normal' | 'Modification' | 'React' | 'Land';
   color?: string;
@@ -669,6 +673,34 @@ export interface PendingTopDeckGuess {
   commandId?: string;
 }
 
+export type DelayedEndPhaseActionKind =
+  | 'DESTROY_AVATAR'
+  | 'BOUNCE_TO_HAND'
+  | 'BANISH'
+  | 'RETURN_TO_DECK_SHUFFLE';
+
+export interface DelayedEndPhaseAction {
+  id: string;
+  instanceId: string;
+  triggerPlayerId: string | 'ANY';
+  dueTurnNumber: number;
+  action: DelayedEndPhaseActionKind;
+  expectedZone?: 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'attached' | 'any_field';
+  actorId: string;
+  sourceCardName?: string;
+}
+
+export interface PendingHandReveal {
+  id: string;
+  viewerId: string;
+  targetPlayerId: string;
+  sourceCardName: string;
+  cards: CardInstance[];
+  totalHandCount: number;
+  turnNumber: number;
+  expectedRevision: number;
+}
+
 export type InteractiveTriggerPromptKind = 'TARGET' | 'COST' | 'MODAL' | 'DICE';
 
 /**
@@ -716,6 +748,8 @@ export interface GameState {
   pendingModalChoice?: PendingModalChoice;
   /** Zero-leak top-deck guess prompt ("ประกาศประเภทของการ์ดใบบนสุด..."). */
   pendingTopDeckGuess?: PendingTopDeckGuess;
+  /** Private read-only reveal of opponent's hand scoped strictly to `viewerId`. */
+  pendingHandReveal?: PendingHandReveal;
   /** Chained follow-up after an intermediate Hell/Deck selection resolves (e.g. "ทำทั้ง 1) และ 2)" or Limbo cleanup). */
   pendingChoiceContinuation?: PendingChoiceContinuation;
   /** Public confirmation required by Rule Book 3.2 p.3 when a Deck Search finds no target. */
@@ -787,6 +821,11 @@ export interface GameState {
    * next Main Phase.
    */
   pendingDelayedSummons?: Array<{ instanceId: string; playerId: string; registeredTurnNumber: number }>;
+  /**
+   * Delayed End Phase self-exit / destruction / bounce / banish actions bound
+   * to specific field `instanceId`s (Phase 12.3).
+   */
+  pendingDelayedEndPhaseActions?: DelayedEndPhaseAction[];
   /**
    * "จอย มนุษย์ดาว R18" (BT06-016): Avatars summoned from Magic Zone that must
    * return to their controller's Magic Zone during End Phase of that turn.

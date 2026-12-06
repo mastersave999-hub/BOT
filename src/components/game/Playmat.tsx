@@ -82,7 +82,7 @@ import {
 import { resolveDeckChoice, type DeckOperationResult } from '../../engine/deckOperations';
 import { resolveHellChoice } from '../../engine/hellChoice';
 import { resolveModalChoice, type ModalChoiceResolution } from '../../engine/modalChoice';
-import { resolveTopDeckGuess } from '../../engine/effectResolver';
+import { dismissPendingHandReveal, resolveTopDeckGuess } from '../../engine/effectResolver';
 import {
   approveManualOverride,
   autoApproveManualOverride,
@@ -136,6 +136,7 @@ import {
 import {
   ActivateAbilityModal,
   DeckChoiceModal,
+  HandRevealModal,
   HellChoiceModal,
   ModalChoiceModal,
   TopDeckGuessModal,
@@ -843,6 +844,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [leftTick, setLeftTick] = useState<number>(0);
   // Phase 5: Deck/Hell choice submission guard and Hybrid manual resolution tracking.
   const [submittedChoiceRevision, setSubmittedChoiceRevision] = useState<number | null>(null);
+  const [dismissedHandRevealId, setDismissedHandRevealId] = useState<string | null>(null);
   const [manualResolution, setManualResolution] = useState<{ instanceId: string; card: Card; status: 'UNSUPPORTED' | 'AMBIGUOUS' | 'VERIFIED_WORKING'; fallbackReason?: string } | null>(null);
   const [manualControlsOpen, setManualControlsOpen] = useState<boolean>(false);
   const handledAiDestroyEventsRef = useRef<Set<string>>(new Set());
@@ -6916,6 +6918,23 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           state={gameState}
           submitted={submittedChoiceRevision === gameState.pendingTopDeckGuess.expectedRevision}
           onConfirm={submitTopDeckGuess}
+        />
+      )}
+
+      {/* Zero-leak Private Opponent Hand Reveal modal (PRE0-003) */}
+      {!winnerName &&
+        !gameState.winnerId &&
+        gameState.pendingHandReveal &&
+        gameState.pendingHandReveal.viewerId === meId &&
+        dismissedHandRevealId !== gameState.pendingHandReveal.id && (
+        <HandRevealModal
+          pending={gameState.pendingHandReveal}
+          state={gameState}
+          onDismiss={() => {
+            const revealId = gameState.pendingHandReveal?.id ?? null;
+            setDismissedHandRevealId(revealId);
+            setGameState(prev => dismissPendingHandReveal(prev, meId));
+          }}
         />
       )}
 

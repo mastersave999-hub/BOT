@@ -1170,7 +1170,9 @@ export function resolveReactionCard(
   const combatAborted = hadBattle && !guardedState.battleContext;
   const { reactionWindow: _reactionWindow, ...closedState } = guardedState;
   const isStaleBattleAction = combatAborted &&
-    (window.pendingAction?.type === 'START_ATTACK' || window.pendingAction?.type === 'RESOLVE_COMBAT');
+    (window.pendingAction?.type === 'START_ATTACK' ||
+      window.pendingAction?.type === 'RESOLVE_COMBAT' ||
+      window.pendingAction?.type === 'RESOLVE_LIFE_ATTACK');
   return {
     ok: true,
     state: closedState,
@@ -1264,7 +1266,9 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
   const remainingChain = [...baseChain, ...additions];
   const rawPendingAction = 'pendingAction' in resolved ? resolved.pendingAction : window.pendingAction;
   const pendingAction = combatAborted &&
-    (rawPendingAction?.type === 'START_ATTACK' || rawPendingAction?.type === 'RESOLVE_COMBAT')
+    (rawPendingAction?.type === 'START_ATTACK' ||
+      rawPendingAction?.type === 'RESOLVE_COMBAT' ||
+      rawPendingAction?.type === 'RESOLVE_LIFE_ATTACK')
     ? undefined
     : rawPendingAction;
   const logs = resolved.logs;

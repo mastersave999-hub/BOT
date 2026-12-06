@@ -132,6 +132,9 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
     pendingTopDeckGuess: state.pendingTopDeckGuess && state.pendingTopDeckGuess.casterPlayerId !== viewerId
       ? { ...state.pendingTopDeckGuess, onMatchEffects: [], onMissEffects: [] }
       : state.pendingTopDeckGuess,
+    pendingHandReveal: state.pendingHandReveal && state.pendingHandReveal.viewerId !== viewerId
+      ? undefined
+      : state.pendingHandReveal,
     pendingChoiceContinuation: state.pendingChoiceContinuation && state.pendingChoiceContinuation.actorId !== viewerId
       ? undefined
       : state.pendingChoiceContinuation,
@@ -206,9 +209,9 @@ export function areAiContinuousEffectsWellFormed(effects: unknown): boolean {
     const candidate = effect as Record<string, unknown>;
     if ((candidate.layer !== 1 && candidate.layer !== 2) ||
       !Number.isSafeInteger(candidate.powerMod) || Math.abs(candidate.powerMod as number) > 999) return false;
-    const selfTargeted = candidate.targetSelf === true;
-    if (selfTargeted && candidate.layer !== 1) return false;
-    if (!selfTargeted && candidate.layer !== 2) return false;
+    const directLayer1 = candidate.targetSelf === true || candidate.onlyAttachedHost === true;
+    if (directLayer1 && candidate.layer !== 1) return false;
+    if (!directLayer1 && candidate.layer !== 2) return false;
     if (candidate.targetSelf !== undefined && typeof candidate.targetSelf !== 'boolean') return false;
     for (const field of AI_CONTINUOUS_STRING_FIELDS) {
       if (candidate[field] !== undefined && (typeof candidate[field] !== 'string' || (candidate[field] as string).length > 120)) return false;

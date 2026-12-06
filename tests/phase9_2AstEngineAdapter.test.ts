@@ -633,7 +633,7 @@ describe('Phase 9.2 regression guard', () => {
       'mill_self', 'mill_cards', 'discard_cards', 'set_avatar_rest',
       'blank_avatar_abilities', 'cancel_pending_magic',
       'search_deck_to_hand', 'search_deck_or_hell_to_hand',
-      'recover_from_hell', 'summon_from_hell', 'summon_from_hand',
+      'recover_from_hell', 'summon_from_hell', 'summon_from_hand', 'summon_from_deck',
       'grant_keyword', 'change_control',
       'banish_from_hell', 'search_deck', 'return_to_hand',
       'send_to_dark_dimension', 'create_token',
@@ -641,6 +641,7 @@ describe('Phase 9.2 regression guard', () => {
       'swap_cost_power', 'destroy_magic_or_land_card',
       'bounce_from_magic_zone', 'suppress_ready_after_attack',
       'grant_destruction_shield', 'grant_control_change_immunity',
+      'schedule_delayed_removal', 'cancel_attack', 'cancel_chain_ability', 'reveal_opponent_hand',
       'if_condition', 'roll_dice', 'declare_alternative_win', 'guess_top_deck', 'equip_modification', 'modal_choice'
     ]);
   });
