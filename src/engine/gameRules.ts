@@ -679,6 +679,15 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   let card: CardInstance | undefined;
   let sourcePlayerId: string | undefined;
   let sourceZone: PlayerZone | undefined;
+  let attachedHost: { playerId: string; avatarId: string } | undefined;
+  const findInAttachments = (attachments: CardInstance[], targetId: string): CardInstance | undefined => {
+    for (const item of attachments) {
+      if (item.instanceId === targetId) return item;
+      const nested = findInAttachments(item.attachedInstances, targetId);
+      if (nested) return nested;
+    }
+    return undefined;
+  };
   for (const playerId of state.playerOrder) {
     const player = state.players[playerId];
     if (!player) continue;
@@ -687,10 +696,19 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       if (found) { card = found; sourcePlayerId = playerId; sourceZone = zone; break; }
     }
     if (card) break;
+    for (const avatar of player.avatarZone) {
+      const foundAttached = findInAttachments(avatar.attachedInstances, request.instanceId);
+      if (foundAttached) {
+        card = foundAttached;
+        attachedHost = { playerId, avatarId: avatar.instanceId };
+        break;
+      }
+    }
+    if (card) break;
   }
   const isLand = state.landMagicZone?.instanceId === request.instanceId;
   if (isLand) card = state.landMagicZone ?? undefined;
-  if (!card || (!isLand && !sourcePlayerId) || (!request.effectMove && card.controllerId !== request.actorId)) {
+  if (!card || (!isLand && !sourcePlayerId && !attachedHost) || (!request.effectMove && card.controllerId !== request.actorId)) {
     return { ok: false, state, reason: 'Card not found or actor is not its controller' };
   }
   if (request.deckPosition && (!request.effectMove || request.destination !== 'deck')) return { ok: false, state, reason: 'Only an explicit effect may set Deck position' };
@@ -780,7 +798,16 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   const detachedAttachments: CardInstance[] = [];
   const collectAttachments = (attachments: CardInstance[]) => {
     for (const attached of attachments) {
-      detachedAttachments.push({ ...attached, attachedInstances: [] });
+      detachedAttachments.push({
+        ...attached,
+        ...(attached.originalCardBeforeTransform ? {
+          card: attached.originalCardBeforeTransform,
+          originalCardBeforeTransform: undefined
+        } : {}),
+        controllerId: getOriginalOwnerId(attached),
+        isRested: false,
+        attachedInstances: []
+      });
       collectAttachments(attached.attachedInstances);
     }
   };
@@ -835,8 +862,22 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     ...(sourceZone === 'avatarZone' && request.destination !== 'avatarZone' && card.duoWithInstanceId ? { duoWithInstanceId: undefined, controlChangeImmune: false } : {}),
     ...(attachmentsLeaveWithAvatar && card.attachedInstances.length > 0 ? { attachedInstances: [] } : {})
   };
+  const removeFromAttachments = (attachments: CardInstance[], targetId: string): CardInstance[] =>
+    attachments
+      .filter(item => item.instanceId !== targetId)
+      .map(item => item.attachedInstances.length > 0
+        ? { ...item, attachedInstances: removeFromAttachments(item.attachedInstances, targetId) }
+        : item);
   if (sourcePlayerId && sourceZone) {
     players[sourcePlayerId] = { ...players[sourcePlayerId], [sourceZone]: players[sourcePlayerId][sourceZone].filter(item => item.instanceId !== card!.instanceId) };
+  } else if (attachedHost) {
+    const hostPlayer = players[attachedHost.playerId];
+    players[attachedHost.playerId] = {
+      ...hostPlayer,
+      avatarZone: hostPlayer.avatarZone.map(av => av.instanceId === attachedHost!.avatarId
+        ? { ...av, attachedInstances: removeFromAttachments(av.attachedInstances, card!.instanceId) }
+        : av)
+    };
   }
   let landMagicZone = isLand ? null : state.landMagicZone;
   const replacedLand = request.destination === 'landMagicZone' && landMagicZone?.instanceId !== card.instanceId ? landMagicZone : null;
@@ -923,10 +964,10 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     ...(exposeIdentity ? { instanceId: card.instanceId } : {}),
     ownerId: destinationCard.ownerId,
     controllerId: destinationCard.controllerId,
-    from: isLand ? 'landMagicZone' : `${sourcePlayerId}:${sourceZone}`,
+    from: isLand ? 'landMagicZone' : attachedHost ? `${attachedHost.playerId}:attached:${attachedHost.avatarId}` : `${sourcePlayerId}:${sourceZone}`,
     to: request.destination === 'landMagicZone' ? 'landMagicZone' : request.destination === 'removedFromGame' ? 'removedFromGame' : `${destinationPlayerId}:${request.destination}`,
     actorId: request.actorId,
-    eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:CARD_MOVED:${exposeIdentity ? card.instanceId : 'hidden'}:${sourcePlayerId ?? 'shared'}:${sourceZone ?? 'landMagicZone'}:${destinationPlayerId ?? 'shared'}:${request.destination}:${request.actorId}`
+    eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:CARD_MOVED:${exposeIdentity ? card.instanceId : 'hidden'}:${sourcePlayerId ?? attachedHost?.playerId ?? 'shared'}:${sourceZone ?? (attachedHost ? 'attached' : 'landMagicZone')}:${destinationPlayerId ?? 'shared'}:${request.destination}:${request.actorId}`
   });
   detachedAttachments.forEach((attached, index) => {
     events.push({
@@ -975,7 +1016,8 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   });
   const leavesAvatarField = sourceZone === 'avatarZone' && request.destination !== 'avatarZone' && request.destination !== 'magicZone';
   const leavesOtherFieldZone = (sourceZone === 'constructZone' || sourceZone === 'magicZone') && request.destination !== sourceZone;
-  if (leavesAvatarField || leavesOtherFieldZone) events.push({
+  const leavesAttachedField = Boolean(attachedHost && leavingFieldCompletely);
+  if (leavesAvatarField || leavesOtherFieldZone || leavesAttachedField) events.push({
     type: 'CARD_LEFT_FIELD', instanceId: card.instanceId, ownerId: originalOwnerId,
     controllerId: card.controllerId, actorId: request.actorId,
     eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-left-field:${card.instanceId}:${request.destination}`
@@ -1008,6 +1050,27 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         skipExitPrevention: true
       });
       if (sent.ok) finalState = sent.state;
+    }
+  }
+  // BT01-042 ริกกี้ นักปลอมแปลง: when this attached Modification Magic is destroyed, return its host Avatar to its owner's hand.
+  if (attachedHost && request.destination === 'hell' &&
+    (exitCause === 'EFFECT' || exitCause === 'COMBAT') &&
+    !isCardAbilitiesBlanked(card, state.turnNumber) &&
+    /ถ้าการ์ดใบนี้ถูกทำลาย\s*ส่ง\s*Avatar\s*กลับขึ้นมือเจ้าของ/.test(card.card.mainEffect ?? '')) {
+    const hostStillOnField = finalState.players[attachedHost.playerId]?.avatarZone.find(
+      av => av.instanceId === attachedHost!.avatarId
+    );
+    if (hostStillOnField) {
+      const bounced = moveCardBetweenZones(finalState, {
+        instanceId: hostStillOnField.instanceId,
+        actorId: request.actorId,
+        destination: 'hand',
+        destinationPlayerId: getOriginalOwnerId(hostStillOnField),
+        effectMove: true,
+        skipExitPrevention: true,
+        skipReplacement: true
+      });
+      if (bounced.ok) finalState = bounced.state;
     }
   }
   return { ok: true, state: finalState };

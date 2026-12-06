@@ -126,6 +126,14 @@ export function describeReactionTrigger(
           : 'Avatar ถูกทำลายออกจากสนาม',
         tone: 'danger'
       };
+    case 'AVATAR_DESTROYED_IN_BATTLE':
+      return {
+        badge: 'Avatar ถูกทำลายจากการต่อสู้',
+        headline: targetName
+          ? `"${targetName}" ถูกทำลายจากการต่อสู้`
+          : 'Avatar ถูกทำลายจากการต่อสู้',
+        tone: 'danger'
+      };
     case 'BEFORE_PHASE_CHANGE':
       return {
         badge: 'ก่อนเปลี่ยนช่วง',

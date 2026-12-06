@@ -461,6 +461,7 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'cc03_019_mammoth_last_words': return `${source.name}: คำสั่งเสีย นำ "เครื่องบิน Super Air" จากมิติมืดกลับเข้าใต้ Deck`;
     case 'cc03_020_tony_juti': return `${source.name}: นำ Magic Card "เครื่องบิน Super Air" จากมิติมืดขึ้นมือ`;
     case 'cc03_044_bkk_moon': return `${source.name}: ทำลาย "เครื่องบิน Super Air" ฝ่ายเรา ส่ง Avatar ฝ่ายตรงข้ามไว้บนสุดของ Deck และอัญเชิญ Avatar "Super Air" จากมือ`;
+    case 'bt01_042_ricky_counterfeiter': return `${source.name}: เปลี่ยนการควบคุม Avatar ในสภาพนอนของฝ่ายตรงข้ามมาฝ่ายเรา และนำการ์ดใบนี้ไปเป็น Modification Magic`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }

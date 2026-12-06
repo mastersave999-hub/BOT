@@ -457,7 +457,7 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
       incoming.reactionWindow.pendingAction.sourceCard.instanceId === card.instanceId;
     if (printedType === 'Land' && !enteredLandZone && !stagedForResolveMagic) return false;
     if (printedType === 'Modification' && !becameAttached && !stagedForResolveMagic) return false;
-    if (printedType !== 'Land' && printedType !== 'Modification' && !enteredMagicZone) return false;
+    if (printedType !== 'Land' && printedType !== 'Modification' && !enteredMagicZone && !becameAttached) return false;
     if (enteredLandZone && card.card.subtype !== 'Land') return false;
     if (!enteredLandZone && !activeInstances.some(item => item.instanceId === card.instanceId)) return false;
   }

@@ -1271,7 +1271,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
 
   next = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(next)), 'END_OF_BATTLE');
   const { battleContext: _battleContext, ...closedState } = next;
-  const finalState = appendGameEvents(closedState, [{
+  let finalState = appendGameEvents(closedState, [{
     type: 'BATTLE_ENDED',
     attackerId: currentAttacker.instanceId,
     targetId: redirected.target.type === 'LIFE' ? `${targetPlayerId}:LIFE` : redirected.target.instanceId,
@@ -1286,5 +1286,24 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     destroyedAttacker,
     eventId: `${eventIdBase}:ended`
   }]);
+  if (redirected.target.type === 'AVATAR' && (destroyedAttacker || destroyedDefender)) {
+    const destroyedControllerIds: string[] = [];
+    if (destroyedAttacker) destroyedControllerIds.push(attackerPlayerId);
+    if (destroyedDefender && !destroyedControllerIds.includes(targetPlayerId)) {
+      destroyedControllerIds.push(targetPlayerId);
+    }
+    const primaryDestroyed = destroyedDefender && resolvedTarget
+      ? { instanceId: resolvedTarget.instanceId, name: resolvedTarget.card.name }
+      : { instanceId: currentAttacker.instanceId, name: currentAttacker.card.name };
+    finalState = openReactionWindow(finalState, {
+      type: 'AVATAR_DESTROYED_IN_BATTLE',
+      actorId: attackerPlayerId,
+      sourceInstanceId: currentAttacker.instanceId,
+      sourceCardName: currentAttacker.card.name,
+      targetInstanceId: primaryDestroyed.instanceId,
+      targetCardName: primaryDestroyed.name,
+      destroyedControllerIds
+    });
+  }
   return { ok: true, state: finalState, events: logs };
 }

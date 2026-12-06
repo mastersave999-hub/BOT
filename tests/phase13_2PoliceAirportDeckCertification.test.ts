@@ -6,13 +6,14 @@ import type { Card, CardInstance, GameState, PlayerState } from '../src/engine/t
 import { classifyCard } from '../src/engine/hybridMode';
 import { activateRegisteredCardTextAbility } from '../src/engine/cardTextAdapter';
 import { recomputeContinuousEffects } from '../src/engine/continuousEffects';
-import { declareAttack } from '../src/engine/combatKeywords';
+import { confirmAttackTarget, declareAttack, resolveDeclaredBattle } from '../src/engine/combatKeywords';
 import { resolveTopDeckGuess } from '../src/engine/effectResolver';
 import { getEffectiveGemValue, validateGemPayment } from '../src/engine/gemPayment';
-import { isHospitalRestrictedThisTurn, payGemAndPlayFromHand } from '../src/engine/gameRules';
+import { isHospitalRestrictedThisTurn, moveCardBetweenZones, payGemAndPlayFromHand } from '../src/engine/gameRules';
 import { deriveLegalActivatedAbilities } from '../src/engine/legalActions';
 import { resolveModalChoice } from '../src/engine/modalChoice';
 import { redactLifeCardsForViewer } from '../src/engine/multiplayer';
+import { getReactionEligibility, passReactionPriority, queueReactionCard } from '../src/engine/reactionEngine';
 import { findDestructionReplacementCandidates, resolveDestructionReplacement } from '../src/engine/replacement';
 import { resolvePendingInteractiveTrigger } from '../src/engine/triggerEngine';
 import { executeDrawPhase } from '../src/engine/turnEngine';
@@ -159,8 +160,8 @@ const POLICE_AIRPORT_V2_ENGINE_VERIFIED_IDS = [
   'B2SA-008', 'BT01-041', 'BT02-054', 'BT05-054', 'BT07-035', 'CC01-048', 'CC01-052', 'CC02-040',
   'CC03-019', 'CC03-020', 'CC03-044', 'CC03-051', 'CC03-058', 'PRMO-049', 'KD02-023', 'KD02-024',
   'SD02-021', 'SD02-022',
-  // Upgraded to Tier 1 in Phase 13.2:
-  'BT07-034', 'BT10-045'
+  // Upgraded to Tier 1 in Phase 13.2 & Phase 13.2b:
+  'BT07-034', 'BT10-045', 'BT01-042'
 ] as const;
 
 const CERTIFIED_IN_PHASE_13_2 = [
@@ -171,7 +172,7 @@ const CERTIFIED_IN_PHASE_13_2 = [
   'BT05-038'
 ] as const;
 
-const MANUAL_DECK_IDS = ['BT01-042'] as const;
+const MANUAL_DECK_IDS: readonly string[] = [] as const;
 
 const throwingFetchCompile = async (printId: string) => {
   throw new Error(`Zero-API violation: unexpected network fetch for ${printId}`);
@@ -189,7 +190,7 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
   // 1. Full 26-Card Deck Readiness & 81-Card 1-to-1 Registry Consistency
   // =========================================================================
   describe('1. Full 26-Card Deck Readiness & Registry Integrity', () => {
-    it('confirms 25/26 unique cards (96.2%) execute synchronously at 0ms / Zero-API and 1 stays MANUAL', () => {
+    it('confirms 26/26 unique cards (100%) execute synchronously at 0ms / Zero-API with 0 MANUAL cards', () => {
       let autoCount = 0;
       let manualCount = 0;
 
@@ -223,8 +224,8 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
         manualCount += 1;
       }
 
-      expect(autoCount).toBe(25);
-      expect(manualCount).toBe(1);
+      expect(autoCount).toBe(26);
+      expect(manualCount).toBe(0);
       expect(autoCount + manualCount).toBe(26);
     });
 
@@ -729,6 +730,234 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       );
       expect(inspectedModHtml).toContain('← กลับไปดู Avatar ที่สวมใส่');
       expect(inspectedModHtml).toContain('มังกรอีกฝ่าย');
+    });
+  });
+
+  // =========================================================================
+  // 5. Phase 13.2b — Tier 1 Deterministic Support for BT01-042 ริกกี้ นักปลอมแปลง
+  // =========================================================================
+  describe('5. Phase 13.2b — BT01-042 ริกกี้ นักปลอมแปลง (100% Auto Police Deck)', () => {
+    it('opens AVATAR_DESTROYED_IN_BATTLE only when an own Avatar is destroyed in combat, opponent has a rested Avatar, and Avatar Zone has room', () => {
+      const rickyHand = makeInstance(realCard('BT01-042'), 'bt01-042-hand', 'p2');
+      const p1Attacker = makeFillerAvatar('p1-atk', 'p1', { name: 'ผู้โจมตี 5', power: 5 }, { isRested: false });
+      const p1Rested = makeFillerAvatar('p1-rested', 'p1', { name: 'ตัวนอน 4', power: 4 }, { isRested: true });
+      const p2Defender = makeFillerAvatar('p2-def', 'p2', { name: 'ผู้ตั้งรับ 2', power: 2 }, { isRested: false });
+
+      // Note: attacker rests AFTER combat resolves, so p1Attacker itself becomes rested when battle ends!
+      // Case A: p2Defender is destroyed by battle -> AVATAR_DESTROYED_IN_BATTLE opens for p2
+      const baseState = makeState(
+        { avatarZone: [p1Attacker, p1Rested] },
+        { hand: [rickyHand], avatarZone: [p2Defender] },
+        { currentTurnPlayerIndex: 0, currentPhase: 'BATTLE' }
+      );
+      const declared = declareAttack(baseState, p1Attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p2',
+        instanceId: p2Defender.instanceId
+      });
+      expect(declared).not.toBeNull();
+      const battled = resolveDeclaredBattle(declared!);
+      expect(battled.ok).toBe(true);
+      expect(battled.state.reactionWindow).toBeDefined();
+      expect(battled.state.reactionWindow?.trigger.type).toBe('AVATAR_DESTROYED_IN_BATTLE');
+      expect(battled.state.reactionWindow?.priorityPlayerId).toBe('p2');
+      expect(getReactionEligibility(battled.state, 'p2', rickyHand.card).eligible).toBe(true);
+
+      // Case B: When Avatar Zone is initially 4/4 (max capacity) and 1 defender dies in battle, 1 slot frees up (3/4),
+      // leaving legal room for BT01-042 to steal the rested attacker:
+      const fullZoneAvatars = Array.from({ length: 4 }, (_, idx) =>
+        makeFillerAvatar(`p2-slot-${idx}`, 'p2', { name: `เต็ม-${idx}`, power: 2 })
+      );
+      const fullDeclared = declareAttack(
+        makeState(
+          { avatarZone: [p1Attacker, p1Rested] },
+          { hand: [rickyHand], avatarZone: fullZoneAvatars },
+          { currentTurnPlayerIndex: 0, currentPhase: 'BATTLE' }
+        ),
+        p1Attacker.instanceId,
+        { type: 'AVATAR', playerId: 'p2', instanceId: fullZoneAvatars[0].instanceId }
+      );
+      expect(fullDeclared).not.toBeNull();
+      const fullBattled = resolveDeclaredBattle(fullDeclared!);
+      expect(fullBattled.ok).toBe(true);
+      expect(fullBattled.state.players.p2.avatarZone).toHaveLength(3);
+
+      // Case C: Non-rested opponent only -> BT01-042 not eligible
+      const uprightOnlyState = makeState(
+        { avatarZone: [makeFillerAvatar('p1-up', 'p1', { name: 'ตั้งอยู่', power: 4 }, { isRested: false })] },
+        { hand: [rickyHand], avatarZone: [] },
+        {
+          currentTurnPlayerIndex: 0,
+          currentPhase: 'BATTLE',
+          reactionWindow: {
+            id: 'w-no-rested',
+            trigger: { type: 'AVATAR_DESTROYED_IN_BATTLE', actorId: 'p1', destroyedControllerIds: ['p2'] },
+            turnOwnerId: 'p1',
+            priorityPlayerId: 'p2',
+            passedPlayerIds: [],
+            chain: [],
+            revision: 1
+          }
+        }
+      );
+      expect(getReactionEligibility(uprightOnlyState, 'p2', rickyHand.card).eligible).toBe(false);
+
+      // Case D: Full 4/4 Avatar Zone after destruction blocks BT01-042 eligibility
+      const fullAfterDestructionState = makeState(
+        { avatarZone: [p1Rested] },
+        {
+          hand: [rickyHand],
+          avatarZone: Array.from({ length: 4 }, (_, idx) => makeFillerAvatar(`p2-f-${idx}`, 'p2'))
+        },
+        {
+          currentTurnPlayerIndex: 0,
+          currentPhase: 'BATTLE',
+          reactionWindow: uprightOnlyState.reactionWindow
+        }
+      );
+      expect(getReactionEligibility(fullAfterDestructionState, 'p2', rickyHand.card).eligible).toBe(false);
+    });
+
+    it('steals 1 rested opponent Avatar (auto on 1 target, selective on 2+), attaches self as Modification Magic without Hell duplication, and inspects in CardDetailModal', () => {
+      const rickyHand = makeInstance(realCard('BT01-042'), 'bt01-042-play', 'p2');
+      const p1Attacker = makeFillerAvatar('p1-atk-steal', 'p1', { name: 'ขุนศึก 5', power: 5 }, { isRested: false });
+      const p1RestedTarget = makeFillerAvatar('p1-rested-target', 'p1', { name: 'เป้าหมายนอน', power: 4 }, { isRested: true });
+      const p2Defender = makeFillerAvatar('p2-def-steal', 'p2', { name: 'เหยื่อ 1', power: 1 }, { isRested: false });
+
+      // Scenario 1: Two rested opponent Avatars (p1Attacker rested after attack + p1RestedTarget) -> rejects without target, succeeds with selected target
+      const multiState = makeState(
+        { avatarZone: [p1Attacker, p1RestedTarget] },
+        { hand: [rickyHand], avatarZone: [p2Defender] },
+        { currentTurnPlayerIndex: 0, currentPhase: 'BATTLE' }
+      );
+      const declaredMulti = declareAttack(multiState, p1Attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p2',
+        instanceId: p2Defender.instanceId
+      })!;
+      const battledMulti = resolveDeclaredBattle(declaredMulti);
+      expect(battledMulti.ok).toBe(true);
+      expect(battledMulti.state.players.p1.avatarZone.every(a => a.isRested)).toBe(true);
+
+      const missingTarget = queueReactionCard(battledMulti.state, 'p2', rickyHand.instanceId);
+      expect('reason' in missingTarget).toBe(true);
+
+      const queuedMulti = queueReactionCard(battledMulti.state, 'p2', rickyHand.instanceId, p1RestedTarget.instanceId);
+      expect('reason' in queuedMulti).toBe(false);
+      if ('reason' in queuedMulti) return;
+
+      // Both players pass priority to resolve the chain entry
+      const pass1 = passReactionPriority(queuedMulti.state, 'p1');
+      expect(pass1.ok).toBe(true);
+      const pass2 = passReactionPriority(pass1.state, 'p2');
+      expect(pass2.ok).toBe(true);
+
+      const resolvedState = pass2.state;
+      // Target moved to p2's avatarZone preserving originalOwnerId === 'p1'
+      const stolenOnP2 = resolvedState.players.p2.avatarZone.find(a => a.instanceId === p1RestedTarget.instanceId);
+      expect(stolenOnP2).toBeDefined();
+      expect(stolenOnP2?.ownerId).toBe('p1');
+      expect(stolenOnP2?.originalOwnerId).toBe('p1');
+      expect(stolenOnP2?.controllerId).toBe('p2');
+      expect(resolvedState.players.p1.avatarZone.some(a => a.instanceId === p1RestedTarget.instanceId)).toBe(false);
+
+      // BT01-042 is attached onto stolenOnP2 as Modification Magic and NOT duplicated to Hell/MagicZone
+      expect(stolenOnP2?.attachedInstances).toHaveLength(1);
+      const attachedRicky = stolenOnP2!.attachedInstances[0];
+      expect(attachedRicky.instanceId).toBe(rickyHand.instanceId);
+      expect(attachedRicky.card.type).toBe('Magic');
+      expect(attachedRicky.card.subtype).toBe('Modification');
+      expect(attachedRicky.originalCardBeforeTransform?.subtype).toBe('React');
+      expect(resolvedState.players.p2.magicZone.some(c => c.instanceId === rickyHand.instanceId)).toBe(false);
+      expect(resolvedState.players.p2.hell.some(c => c.instanceId === rickyHand.instanceId)).toBe(false);
+
+      // Renders cleanly inside CardDetailModal Equipped Cards + host-return banner
+      const hostHtml = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: stolenOnP2!,
+          onClose: () => {},
+          onSelectCard: () => {}
+        })
+      );
+      expect(hostHtml).toContain('การ์ดที่สวมใส่อยู่ (Equipped Cards)');
+      expect(hostHtml).toContain('ริกกี้ นักปลอมแปลง');
+
+      // Scenario 2: Only 1 rested opponent Avatar (attacker itself after combat) -> auto-picks target with undefined targetInstanceId
+      const singleRestedState = makeState(
+        { avatarZone: [p1Attacker] },
+        { hand: [makeInstance(realCard('BT01-042'), 'bt01-042-single', 'p2')], avatarZone: [p2Defender] },
+        { currentTurnPlayerIndex: 0, currentPhase: 'BATTLE' }
+      );
+      const declaredSingle = declareAttack(singleRestedState, p1Attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p2',
+        instanceId: p2Defender.instanceId
+      })!;
+      const battledSingle = resolveDeclaredBattle(declaredSingle);
+      const queuedSingle = queueReactionCard(battledSingle.state, 'p2', 'bt01-042-single');
+      expect('reason' in queuedSingle).toBe(false);
+      if ('reason' in queuedSingle) return;
+      const singlePass1 = passReactionPriority(queuedSingle.state, 'p1');
+      const singlePass2 = passReactionPriority(singlePass1.state, 'p2');
+      const stolenSingle = singlePass2.state.players.p2.avatarZone.find(a => a.instanceId === p1Attacker.instanceId);
+      expect(stolenSingle).toBeDefined();
+      expect(stolenSingle?.attachedInstances.map(a => a.instanceId)).toEqual(['bt01-042-single']);
+    });
+
+    it('bounces host Avatar to original owner hand when attached BT01-042 is destroyed, and detaches cleanly with zero double-bounce if host leaves first', () => {
+      const rickyHand = makeInstance(realCard('BT01-042'), 'bt01-042-destroy', 'p2');
+      const p1Attacker = makeFillerAvatar('p1-atk-d', 'p1', { name: 'ตัวโดนแย่ง', power: 5 }, { isRested: false });
+      const p2Defender = makeFillerAvatar('p2-def-d', 'p2', { name: 'เหยื่อ', power: 1 }, { isRested: false });
+
+      const base = makeState(
+        { avatarZone: [p1Attacker] },
+        { hand: [rickyHand], avatarZone: [p2Defender] },
+        { currentTurnPlayerIndex: 0, currentPhase: 'BATTLE' }
+      );
+      const declared = declareAttack(base, p1Attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p2',
+        instanceId: p2Defender.instanceId
+      })!;
+      const battled = resolveDeclaredBattle(declared);
+      const queued = queueReactionCard(battled.state, 'p2', rickyHand.instanceId);
+      if ('reason' in queued) throw new Error(queued.reason);
+      const pPass1 = passReactionPriority(queued.state, 'p1');
+      const stolenState = passReactionPriority(pPass1.state, 'p2').state;
+
+      // Branch A: Destroying attached BT01-042 sends BT01-042 to p2's Hell (restored to React) and bounces host Avatar to original owner (p1)'s hand
+      const destroyMod = moveCardBetweenZones(stolenState, {
+        instanceId: rickyHand.instanceId,
+        actorId: 'p1',
+        destination: 'hell',
+        destinationPlayerId: 'p2',
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      expect(destroyMod.ok).toBe(true);
+      expect(destroyMod.state.players.p2.avatarZone.some(a => a.instanceId === p1Attacker.instanceId)).toBe(false);
+      const returnedToP1Hand = destroyMod.state.players.p1.hand.find(c => c.instanceId === p1Attacker.instanceId);
+      expect(returnedToP1Hand).toBeDefined();
+      expect(returnedToP1Hand?.controllerId).toBe('p1');
+      const rickyInP2Hell = destroyMod.state.players.p2.hell.find(c => c.instanceId === rickyHand.instanceId);
+      expect(rickyInP2Hell).toBeDefined();
+      expect(rickyInP2Hell?.card.subtype).toBe('React');
+
+      // Branch B: Destroying the stolen host Avatar FIRST sends host to p1's Hell and detaches BT01-042 cleanly to p2's Hell (NO bounce to hand!)
+      const destroyHostFirst = moveCardBetweenZones(stolenState, {
+        instanceId: p1Attacker.instanceId,
+        actorId: 'p1',
+        destination: 'hell',
+        destinationPlayerId: 'p1',
+        effectMove: true,
+        cause: 'EFFECT'
+      });
+      expect(destroyHostFirst.ok).toBe(true);
+      expect(destroyHostFirst.state.players.p1.hell.some(c => c.instanceId === p1Attacker.instanceId)).toBe(true);
+      expect(destroyHostFirst.state.players.p1.hand.some(c => c.instanceId === p1Attacker.instanceId)).toBe(false);
+      const detachedRicky = destroyHostFirst.state.players.p2.hell.find(c => c.instanceId === rickyHand.instanceId);
+      expect(detachedRicky).toBeDefined();
+      expect(detachedRicky?.card.subtype).toBe('React');
     });
   });
 });

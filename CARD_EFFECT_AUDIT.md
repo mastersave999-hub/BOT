@@ -43,6 +43,16 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.2b — Tier 1 Deterministic Support for `BT01-042 ริกกี้ นักปลอมแปลง` (26 / 26 = 100% Auto Police Deck)
+
+- **Deck Readiness Update ("ตำรวจลาดตระเวนสนามบิน (ตำรวจ V.2)"):**
+  - **26 / 26 unique cards (100%)** now execute synchronously at **0ms / Zero-API** (`21 ENGINE_VERIFIED` + `5 AUTO_VERIFIED`; `0 MANUAL`).
+  - **Tier 1 Upgrade (`+1` -> `21 ENGINE_VERIFIED` in deck; also covers identical printings `CC01-058` & `ODY1-070`):**
+    - Added `'AVATAR_DESTROYED_IN_BATTLE'` (`ReactionTriggerType` + `combatKeywords.ts` `resolveDeclaredBattle` post-battle window with `destroyedControllerIds` + `reactionPresentation.ts` + `aiDriver.ts` + `Playmat.tsx`) opening cleanly when an own Avatar is destroyed in combat, opponent controls `>= 1` rested stealable Avatar, and reacting player has `>= 1` open Avatar slot.
+    - Added `'bt01_042_ricky_counterfeiter'` (`cardTextAdapter.ts`, `effectResolver.ts`, `reactionEngine.ts`, `abilityEngine.ts`, `gameEvents.ts`) stealing 1 rested opponent Avatar (`changeAvatarControl` preserving `originalOwnerId`, auto-picking if 1 target / prompting if 2+) and re-typing `BT01-042` onto `stolenAvatar.attachedInstances` as `subtype: 'Modification'` with `originalCardBeforeTransform` (preventing Hell duplication inside `sendResolvedMagicToHell`).
+    - Extended `moveCardBetweenZones` (`gameRules.ts`) and `findAnyCardInState` (`effectResolver.ts`) to resolve attached Modification cards directly, restore `originalCardBeforeTransform` upon detachment, and return the host Avatar to `originalOwnerId`'s hand when attached `BT01-042` is destroyed (`EFFECT`/`COMBAT`, non-blanked), while preventing double-bounce if the host leaves first.
+- Verified in `tests/phase13_2PoliceAirportDeckCertification.test.ts` alongside `npx tsc --noEmit`, 13 targeted Vitest suites, and `npm run build`.
+
 ## Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาดตระเวนสนามบิน V.2") & Equipped Card Inspection UX Fix (`AUTO_VERIFIED`: 81 total)
 
 - **Deck Readiness ("ตำรวจลาดตระเวนสนามบิน (ตำรวจ V.2)" — 26 unique printIds: 21 Main + 5 LIFE):**

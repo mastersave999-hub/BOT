@@ -264,7 +264,8 @@ export type EffectDefinition =
   | { kind: 'cc03_020_tony_juti'; playerId: string; sourceInstanceId?: string; darkPlaneId?: string }
   | { kind: 'cc03_044_bkk_moon'; playerId: string; targetId: string; sourceInstanceId?: string; planeInstanceId?: string; handSummonId?: string }
   | { kind: 'summon_from_deck'; playerId: string; instanceId?: string; nameIncludes?: string; banishTypeFromDeck?: Card['type']; banishInstanceId?: string; summonedByCardName?: string }
-  | { kind: 'equip_modification'; playerId: string; sourceInstanceId: string; targetAvatarId: string; countsAsModificationMagic?: boolean };
+  | { kind: 'equip_modification'; playerId: string; sourceInstanceId: string; targetAvatarId: string; countsAsModificationMagic?: boolean }
+  | { kind: 'bt01_042_ricky_counterfeiter'; playerId: string; sourceInstanceId?: string; targetId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -4748,6 +4749,88 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       players: nextPlayers
     });
   },
+  bt01_042_ricky_counterfeiter: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt01_042_ricky_counterfeiter') return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+
+    const sourceInstanceId = effect.sourceInstanceId ?? plan.sourceInstanceId;
+    if (!sourceInstanceId) return null;
+    let sourceCard: CardInstance | undefined;
+    let sourceZone: 'magicZone' | 'hand' | 'hell' | undefined;
+    for (const z of ['magicZone', 'hand', 'hell'] as const) {
+      const found = player[z].find(card => card.instanceId === sourceInstanceId);
+      if (found) {
+        sourceCard = found;
+        sourceZone = z;
+        break;
+      }
+    }
+    if (!sourceCard || !sourceZone) return null;
+
+    const stealableTargets: CardInstance[] = [];
+    for (const oppId of state.playerOrder) {
+      if (oppId === effect.playerId) continue;
+      const opp = state.players[oppId];
+      if (!opp) continue;
+      for (const av of opp.avatarZone) {
+        const hasDuoPartner = Boolean(av.duoWithInstanceId) || opp.avatarZone.some(other => other.duoWithInstanceId === av.instanceId);
+        if (av.card.type === 'Avatar' && av.isRested && !av.controlChangeImmune && !hasDuoPartner) {
+          stealableTargets.push(av);
+        }
+      }
+    }
+
+    const targetAvatar = effect.targetId
+      ? stealableTargets.find(av => av.instanceId === effect.targetId)
+      : stealableTargets.length === 1
+        ? stealableTargets[0]
+        : undefined;
+    if (!targetAvatar) return null;
+
+    const targeting = preventTargeting(state, plan.actorId, targetAvatar.instanceId);
+    if (targeting.prevented) return targeting.state;
+
+    const stolen = changeAvatarControl(state, plan.actorId, targetAvatar.instanceId, effect.playerId);
+    if (!stolen.ok) return null;
+
+    const afterStealPlayer = stolen.state.players[effect.playerId];
+    if (!afterStealPlayer) return null;
+    const attachedRicky: CardInstance = {
+      ...sourceCard,
+      originalOwnerId: getOriginalOwnerId(sourceCard),
+      controllerId: effect.playerId,
+      isFaceUp: true,
+      isRested: false,
+      attachedInstances: [],
+      layerModifiers: [],
+      originalCardBeforeTransform: sourceCard.originalCardBeforeTransform ?? sourceCard.card,
+      card: { ...sourceCard.card, subtype: 'Modification' }
+    };
+
+    const nextPlayers: GameState['players'] = {
+      ...stolen.state.players,
+      [effect.playerId]: {
+        ...afterStealPlayer,
+        [sourceZone]: afterStealPlayer[sourceZone].filter(card => card.instanceId !== sourceCard!.instanceId),
+        avatarZone: afterStealPlayer.avatarZone.map(av =>
+          av.instanceId === targetAvatar.instanceId
+            ? { ...av, attachedInstances: [...av.attachedInstances, attachedRicky] }
+            : av
+        )
+      }
+    };
+    const recomputed = recomputeContinuousEffects({
+      ...stolen.state,
+      players: nextPlayers
+    });
+    return appendGameEvents(recomputed, [{
+      type: 'EFFECT_RESOLVED',
+      actorId: plan.actorId,
+      effectKind: 'bt01_042_ricky_counterfeiter',
+      eventId: `${recomputed.id}:${recomputed.gameEvents?.length ?? 0}:bt01-042:${sourceCard.instanceId}:${targetAvatar.instanceId}`
+    }]);
+  },
   summon_from_deck: ({ state, plan, effect }) => {
     if (effect.kind !== 'summon_from_deck') return null;
     const player = state.players[effect.playerId];
@@ -5294,10 +5377,22 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
 
 function findAnyCardInState(state: GameState, instanceId: string): CardInstance | undefined {
   if (state.landMagicZone?.instanceId === instanceId) return state.landMagicZone;
+  const findInAttachments = (attachments: CardInstance[]): CardInstance | undefined => {
+    for (const item of attachments) {
+      if (item.instanceId === instanceId) return item;
+      const nested = findInAttachments(item.attachedInstances);
+      if (nested) return nested;
+    }
+    return undefined;
+  };
   for (const player of Object.values(state.players)) {
     for (const zone of [player.avatarZone, player.constructZone, player.magicZone, player.hand, player.hell, player.deck, player.lifeDeck, player.darkDimension]) {
       const found = zone.find(card => card.instanceId === instanceId);
       if (found) return found;
+    }
+    for (const avatar of player.avatarZone) {
+      const attached = findInAttachments(avatar.attachedInstances);
+      if (attached) return attached;
     }
   }
   return undefined;

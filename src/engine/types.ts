@@ -272,6 +272,7 @@ export type ReactionTriggerType =
   | 'LIFE_ATTACK'
   | 'AVATAR_WOULD_BE_DESTROYED'
   | 'AVATAR_DESTROYED'
+  | 'AVATAR_DESTROYED_IN_BATTLE'
   | 'BEFORE_PHASE_CHANGE';
 
 export interface ReactionTrigger {
@@ -282,6 +283,7 @@ export interface ReactionTrigger {
   sourceCardName?: string;
   sourceInstanceId?: string;
   nextPhase?: Phase;
+  destroyedControllerIds?: string[];
 }
 
 export type DeferredReactionAction =

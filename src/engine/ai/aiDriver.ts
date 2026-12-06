@@ -30,6 +30,7 @@ import {
   canCancelMagicCard,
   effectiveMagicSubtype,
   finalizeResolvedMagic,
+  findStealableRestedOpponentAvatars,
   getEligibleReactionCards,
   isRuleTextProtected,
   openAvatarSummonedWindowForNewAvatars,
@@ -592,6 +593,21 @@ export function chooseAiReaction(state: GameState, aiPlayerId: string): Reaction
     const blankReact = eligible.find(card => /เมื่อฝ่ายตรงข้ามใช้ความสามารถของ Avatar/.test(card.card.mainEffect ?? ''));
     if (blankReact) {
       return { play: blankReact, targetAvatarId: trigger.sourceInstanceId, reason: 'ปิดความสามารถของ Avatar ฝ่ายตรงข้ามจนจบเทิร์น' };
+    }
+    return null;
+  }
+
+  // AVATAR_DESTROYED_IN_BATTLE: BT01-042 (ริกกี้ นักปลอมแปลง) steals highest-POWER rested opponent Avatar.
+  if (trigger.type === 'AVATAR_DESTROYED_IN_BATTLE') {
+    const ricky = eligible.find(card => /เปลี่ยนการควบคุม\s*Avatar\s*ที่อยู่ในสภาพนอน\s*จากบนสนามอีกฝ่ายมาบนสนามฝ่ายเรา/.test(card.card.mainEffect ?? ''));
+    const stealable = findStealableRestedOpponentAvatars(state, aiPlayerId)
+      .sort((a, b) => calculateNetPower(b) - calculateNetPower(a));
+    if (ricky && stealable[0]) {
+      return {
+        play: ricky,
+        targetAvatarId: stealable[0].instanceId,
+        reason: `ตอบโต้ด้วย ${ricky.card.name} เปลี่ยนการควบคุม "${stealable[0].card.name}" และสวมใส่เป็น Modification Magic`
+      };
     }
     return null;
   }

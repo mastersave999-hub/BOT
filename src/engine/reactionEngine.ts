@@ -3,7 +3,7 @@ import { parseCardText } from './cardTextAdapter';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { battlePower } from './combatKeywords';
 import { registerEffectDestructionReactionOpener, resolveEffectPlan } from './effectResolver';
-import { canUseMagicTypeThisTurn, isHospitalRestrictedThisTurn, resolveExitPreventionChainEntry } from './gameRules';
+import { canUseMagicTypeThisTurn, getRemainingAvatarSlots, isHospitalRestrictedThisTurn, resolveExitPreventionChainEntry } from './gameRules';
 import { calculateNetPower } from './layers';
 import type {
   Card,
@@ -59,12 +59,29 @@ function getBattleAvatars(state: GameState): { attacker?: CardInstance; defender
   };
 }
 
+export function findStealableRestedOpponentAvatars(state: GameState, playerId: string): CardInstance[] {
+  const result: CardInstance[] = [];
+  for (const oppId of state.playerOrder) {
+    if (oppId === playerId) continue;
+    const opp = state.players[oppId];
+    if (!opp) continue;
+    for (const av of opp.avatarZone) {
+      const hasDuoPartner = Boolean(av.duoWithInstanceId) || opp.avatarZone.some(other => other.duoWithInstanceId === av.instanceId);
+      if (av.card.type === 'Avatar' && av.isRested && !av.controlChangeImmune && !hasDuoPartner) {
+        result.push(av);
+      }
+    }
+  }
+  return result;
+}
+
 function getReactionTargetRequirement(card: Card): {
   requiresAvatarTarget: boolean;
   targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'NONE';
   defaultSourceTarget?: boolean;
   autoPickOwnBattlePower8?: boolean;
   autoPickOwnBattleAvatar?: boolean;
+  autoPickSingleRestedOpponentAvatar?: boolean;
 } {
   const effect = card.mainEffect ?? '';
   const textParsed = parseCardText(card);
@@ -72,6 +89,9 @@ function getReactionTargetRequirement(card: Card): {
     const effects = textParsed.clauses
       .filter(clause => clause.timing.mode !== 'ACTIVATED')
       .flatMap(clause => clause.effects);
+    if (effects.some(effect => effect.kind === 'bt01_042_ricky_counterfeiter')) {
+      return { requiresAvatarTarget: true, targetScope: 'OPPONENT_AVATAR', autoPickSingleRestedOpponentAvatar: true };
+    }
     if (effects.some(effect => effect.kind === 'bt09_061_watch_battle_win')) {
       return { requiresAvatarTarget: true, targetScope: 'OWN_AVATAR', autoPickOwnBattlePower8: true };
     }
@@ -145,13 +165,15 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
           ? 'MAGIC_PLAYED'
           : /ใช้ความสามารถ/.test(normalized)
             ? 'ABILITY_USED'
-            : /Avatar.*(?:จะถูกทำลาย|ถูกทำลาย)|Avatar.*ทำลาย/.test(normalized)
-              ? /จะถูกทำลาย/.test(normalized)
-                ? 'AVATAR_WOULD_BE_DESTROYED'
-                : 'AVATAR_DESTROYED'
-              : /อัญเชิญ/.test(normalized) && /Avatar/.test(normalized)
-                ? 'AVATAR_SUMMONED'
-                : null;
+            : /Avatar\s*บนสนามของเรา\s*ถูกทำลายจากการต่อสู้/.test(normalized)
+              ? 'AVATAR_DESTROYED_IN_BATTLE'
+              : /Avatar.*(?:จะถูกทำลาย|ถูกทำลาย)|Avatar.*ทำลาย/.test(normalized)
+                ? /จะถูกทำลาย/.test(normalized)
+                  ? 'AVATAR_WOULD_BE_DESTROYED'
+                  : 'AVATAR_DESTROYED'
+                : /อัญเชิญ/.test(normalized) && /Avatar/.test(normalized)
+                  ? 'AVATAR_SUMMONED'
+                  : null;
 
   if (specificType === null) {
     // Only untimed React effects use the Rule Book's general response window; unknown explicit timings stay blocked.
@@ -161,6 +183,11 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
     return true;
   }
   if (specificType !== trigger.type) return false;
+  if (specificType === 'AVATAR_DESTROYED_IN_BATTLE') {
+    return trigger.destroyedControllerIds
+      ? trigger.destroyedControllerIds.includes(playerId)
+      : trigger.actorId === playerId;
+  }
   if (/ฝ่ายตรงข้าม|อีกฝ่าย/.test(normalized) && trigger.actorId === playerId) return false;
   if (specificType === 'MAGIC_PLAYED' && /ใช้\s*(?:การ์ด\s*)?\{react\}/.test(normalized)) {
     if (!state) return false;
@@ -249,6 +276,11 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
         rickyOnField.every(fieldAvatar => fieldAvatar.card.name !== avatar.card.name)
     );
     if (rickyOnField.length === 0 || !rickyInDeck) return false;
+  }
+
+  if (/เปลี่ยนการควบคุม\s*Avatar\s*ที่อยู่ในสภาพนอน\s*จากบนสนามอีกฝ่ายมาบนสนามฝ่ายเรา/.test(effect)) {
+    if (getRemainingAvatarSlots(player) <= 0) return false;
+    if (findStealableRestedOpponentAvatars(state, playerId).length === 0) return false;
   }
 
   return true;
@@ -615,6 +647,7 @@ export function openReactionWindow(
   if (
     trigger.type !== 'AVATAR_WOULD_BE_DESTROYED' &&
     trigger.type !== 'AVATAR_SUMMONED' &&
+    trigger.type !== 'AVATAR_DESTROYED_IN_BATTLE' &&
     turnOwnerId !== trigger.actorId
   ) return state;
 
@@ -714,9 +747,27 @@ export function queueReactionCard(
   const req = getReactionTargetRequirement(sourceCard.card);
   let selectedTargetId = req.defaultSourceTarget
     ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
-    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar)
+    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar)
       ? targetAvatarId
       : (targetAvatarId ?? window.trigger.targetInstanceId);
+  if (req.autoPickSingleRestedOpponentAvatar) {
+    if (getRemainingAvatarSlots(player) <= 0) {
+      return { ok: false, state, reason: 'Avatar Zone เต็ม ไม่สามารถเปลี่ยนการควบคุม Avatar มาได้' };
+    }
+    const stealable = findStealableRestedOpponentAvatars(state, playerId);
+    if (stealable.length === 0) {
+      return { ok: false, state, reason: 'ไม่มี Avatar ในสภาพนอนของฝ่ายตรงข้ามที่สามารถเปลี่ยนการควบคุมได้' };
+    }
+    if (!selectedTargetId) {
+      if (stealable.length === 1) {
+        selectedTargetId = stealable[0].instanceId;
+      } else {
+        return { ok: false, state, reason: 'กรุณาเลือก Avatar ในสภาพนอนของฝ่ายตรงข้าม 1 ใบ' };
+      }
+    } else if (!stealable.some(avatar => avatar.instanceId === selectedTargetId)) {
+      return { ok: false, state, reason: 'ต้องเลือก Avatar ในสภาพนอนของฝ่ายตรงข้ามที่สามารถเปลี่ยนการควบคุมได้' };
+    }
+  }
   if (req.autoPickOwnBattlePower8 && !selectedTargetId && state.battleContext) {
     const { attacker, defender } = getBattleAvatars(state);
     if (attacker?.controllerId === playerId && battlePower(state.battleContext.snapshotPower, attacker) >= 8) {
@@ -827,13 +878,15 @@ export function sendResolvedMagicToHell(state: GameState, playerId: string, inst
   const player = state.players[playerId];
   if (!player) return state;
   // Never duplicate a card that already moved to another zone during resolution
-  // (e.g. "เครื่องบิน Super Air" transforming and moving into Avatar Zone).
+  // (e.g. "เครื่องบิน Super Air" transforming into Avatar Zone, or BT01-042 attaching to an Avatar).
+  const hasNestedAttachment = (attachments: CardInstance[], targetId: string): boolean =>
+    attachments.some(item => item.instanceId === targetId || hasNestedAttachment(item.attachedInstances, targetId));
   const inAnotherZone = state.playerOrder.some(pid => {
     const p = state.players[pid];
     if (!p) return false;
     return [p.avatarZone, p.constructZone, p.hand, p.deck, p.lifeDeck, p.hell, p.darkDimension].some(zone =>
       zone.some(card => card.instanceId === instance.instanceId)
-    );
+    ) || p.avatarZone.some(avatar => hasNestedAttachment(avatar.attachedInstances, instance.instanceId));
   }) || state.landMagicZone?.instanceId === instance.instanceId;
   if (inAnotherZone) {
     if (!player.magicZone.some(card => card.instanceId === instance.instanceId)) return state;
@@ -1114,9 +1167,28 @@ export function resolveReactionCard(
   const req = getReactionTargetRequirement(pendingReaction.sourceCard.card);
   let targetId = req.defaultSourceTarget
     ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
-    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar)
+    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar)
       ? targetAvatarId
       : (targetAvatarId ?? window.trigger.targetInstanceId);
+  if (req.autoPickSingleRestedOpponentAvatar) {
+    const reactPlayer = state.players[pendingReaction.playerId];
+    if (!reactPlayer || getRemainingAvatarSlots(reactPlayer) <= 0) {
+      return { ok: false, state, reason: 'Avatar Zone เต็ม ไม่สามารถเปลี่ยนการควบคุม Avatar มาได้' };
+    }
+    const stealable = findStealableRestedOpponentAvatars(state, pendingReaction.playerId);
+    if (stealable.length === 0) {
+      return { ok: false, state, reason: 'ไม่มี Avatar ในสภาพนอนของฝ่ายตรงข้ามที่สามารถเปลี่ยนการควบคุมได้' };
+    }
+    if (!targetId) {
+      if (stealable.length === 1) {
+        targetId = stealable[0].instanceId;
+      } else {
+        return { ok: false, state, reason: 'กรุณาเลือก Avatar ในสภาพนอนของฝ่ายตรงข้าม 1 ใบ' };
+      }
+    } else if (!stealable.some(avatar => avatar.instanceId === targetId)) {
+      return { ok: false, state, reason: 'ต้องเลือก Avatar ในสภาพนอนของฝ่ายตรงข้ามที่สามารถเปลี่ยนการควบคุมได้' };
+    }
+  }
   if (req.autoPickOwnBattlePower8 && !targetId && state.battleContext) {
     const { attacker, defender } = getBattleAvatars(state);
     if (attacker?.controllerId === pendingReaction.playerId && battlePower(state.battleContext.snapshotPower, attacker) >= 8) {

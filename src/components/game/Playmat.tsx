@@ -22,6 +22,7 @@ import {
   canUseNormalMagicAsReactOnOwnBattle,
   effectiveMagicSubtype,
   queueReactionCard,
+  findStealableRestedOpponentAvatars,
   getEligibleReactionCards,
   getReactionEligibility,
   isReactionWindowStructurallyValid,
@@ -3139,6 +3140,55 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
     const window = gameState.reactionWindow;
     if (!window) return;
+
+    const isBt01042 = /เปลี่ยนการควบคุม\s*Avatar\s*ที่อยู่ในสภาพนอน\s*จากบนสนามอีกฝ่ายมาบนสนามฝ่ายเรา/.test(handCard.card.mainEffect ?? '');
+    if (isBt01042) {
+      const candidates = findStealableRestedOpponentAvatars(gameState, meId);
+      if (candidates.length === 0) {
+        showNotification('ไม่มี Avatar ในสภาพนอนของฝ่ายตรงข้ามที่สามารถเปลี่ยนการควบคุมได้');
+        return;
+      }
+      if (candidates.length > 1) {
+        setPendingAbility({
+          sourceCard: handCard,
+          triggerType: 'MAGIC_CAST',
+          targetScope: 'OPPONENT_AVATAR',
+          prompt: `ตอบโต้ด้วย "${handCard.card.name}": คลิกเลือก Avatar ในสภาพนอนของฝ่ายตรงข้าม 1 ใบ`,
+          reaction: true
+        });
+        setSelectedHandCardId(null);
+        return;
+      }
+      const singleTargetId = candidates[0].instanceId;
+      if (!isHost && link) {
+        link.send({
+          type: 'REACTION_COMMAND',
+          command: {
+            kind: 'PLAY',
+            playerId: meId,
+            windowId: window.id,
+            expectedRevision: window.revision,
+            cardInstanceId: handCard.instanceId,
+            targetInstanceId: singleTargetId
+          }
+        });
+        setSelectedHandCardId(null);
+        return;
+      }
+      const queued = queueReactionCard(gameState, meId, handCard.instanceId, singleTargetId);
+      if ('reason' in queued) {
+        showNotification(queued.reason);
+        return;
+      }
+      setSelectedHandCardId(null);
+      setGameState(appendLogs(
+        queued.state,
+        [`${handCard.card.name} วางลงบน Chain — รอการตอบโต้หรือผ่านสิทธิ์`],
+        'REACTION',
+        meId
+      ));
+      return;
+    }
 
     const parsed = parseCardAbility(handCard.card);
     const triggerTargetId = window.trigger.targetInstanceId ?? window.trigger.sourceInstanceId;

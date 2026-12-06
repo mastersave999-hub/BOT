@@ -103,7 +103,8 @@ export type CardTextEffect =
   | { kind: 'cc03_020_tony_juti' }
   | { kind: 'cc03_044_bkk_moon'; target: 'opponent_avatar' }
   | { kind: 'declare_alternative_win'; reason: string; conditionKind: 'DARK_DIMENSION_EVIL_SPIRITS' | 'SHINING_JOURNEY_TRIPTIKA' }
-  | { kind: 'guess_top_deck_police'; variant: 'BT07_034' | 'BT07_035' };
+  | { kind: 'guess_top_deck_police'; variant: 'BT07_034' | 'BT07_035' }
+  | { kind: 'bt01_042_ricky_counterfeiter'; target: 'selected_avatar' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -739,6 +740,7 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactCc03020Juti = /^จุติ\s*:\s*นำ\s+Magic Card\s+"เครื่องบิน Super Air"\s+จากในมิติมืดเรา\s*1\s*ใบขึ้นมือ$/.test(source);
   const exactCc03020Cont = /^ต่อเนื่อง\s+เราสามารถใช้\s*\{magic\}\s*"เครื่องบิน Super Air"\s+เพิ่มได้อีก\s*1\s*ใบนอกเหนือจากการใช้\s*\{magic\}\s*ปกติ$/.test(source);
   const exactCc03044 = /^ทำลาย\s+"เครื่องบิน Super Air"\s+บน\s*Avatar Zone\s*เรา\s*1\s*ใบ\s*:\s*เลือก\s*Avatar\s*บน\s*Avatar Zone\s*ฝ่ายตรงข้าม\s*1\s*ใบไปวางไว้บนสุดของ\s*Deck\s*ฝ่ายตรงข้ามและ\s+สามารถอัญเชิญ\s*Avatar\s*"Super Air"\s*จากบนมือ\s*1\s*ใบลง\s*Avatar Zone\s*เรา$/.test(source);
+  const exactBt01042 = /^เมื่อ\s*Avatar\s*บนสนามของเราถูกทำลายจากการต่อสู้\s*สามารถใช้การ์ดใบนี้ได้\s*:\s*เปลี่ยนการควบคุม\s*Avatar\s*ที่อยู่ในสภาพนอน\s*จากบนสนามอีกฝ่ายมาบนสนามฝ่ายเรา\s*แล้วนำการ์ดใบนี้ไปเป็น\s*Modification Magic\s*ถ้าการ์ดใบนี้ถูกทำลาย\s*ส่ง\s*Avatar\s*กลับขึ้นมือเจ้าของ$/.test(source);
   const starterInherent = exactKd02001Scout || exactKd02007 || exactKd02008 || exactKd02009 ||
     exactBt06030Mill || exactBt06030Bottom || exactVirusMilledExile || exactBt09031Cont ||
     exactBt04056 || exactBt05042Body || exactBt06056Attack || exactBt08040 || exactCc01019Body || exactOdy1083 || exactPoliceSubRule ||
@@ -749,7 +751,7 @@ function parseClause(source: string): ParsedCardTextClause {
     exactBt11060 || exactBt11069 || exactBt09030 || exactBt09031Act ||
     exactBt06049 || exactBt08039Auto || exactBt08039Act || exactCc01019Act || exactBt05074 ||
     exactBt05059 || exactBt09050Win || exactBt11056Win || exactBt07034 || exactBt07035 ||
-    exactSuperAirPlane || exactCc03019Juti || exactCc03019LastWords || exactCc03020Juti || exactCc03044;
+    exactSuperAirPlane || exactCc03019Juti || exactCc03019LastWords || exactCc03020Juti || exactCc03044 || exactBt01042;
   const natInherent = exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
@@ -795,6 +797,7 @@ function parseClause(source: string): ParsedCardTextClause {
     : exactBt08039Auto ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' }
     : (exactBt02012 || exactCc03019Juti || exactCc03020Juti) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true }
     : exactBt01040 ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
+    : exactBt01042 ? { event: 'AVATAR_DESTROYED_IN_BATTLE', actorRelation: 'SELF' }
     : (exactSd06014 || exactBt11060) ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
     : (exactBt08010BattlePurple || exactBt11019BattlePurple) ? { mode: 'AUTOMATIC', event: 'COMBAT_STARTED', eventSubject: 'SOURCE' }
     : (exactBt11018 || exactBt07035) ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
@@ -956,6 +959,7 @@ function parseClause(source: string): ParsedCardTextClause {
   if (exactCc03019LastWords) effects.push({ kind: 'cc03_019_mammoth_last_words' });
   if (exactCc03020Juti) effects.push({ kind: 'cc03_020_tony_juti' });
   if (exactCc03044) effects.push({ kind: 'cc03_044_bkk_moon', target: 'opponent_avatar' });
+  if (exactBt01042) effects.push({ kind: 'bt01_042_ricky_counterfeiter', target: 'selected_avatar' });
   if (exactBt09050Win) effects.push({ kind: 'declare_alternative_win', reason: 'วิญญาณร้าย 3 ใบในมิติมืด (บลัดดี้แมรี่)', conditionKind: 'DARK_DIMENSION_EVIL_SPIRITS' });
   if (exactBt11056Win) effects.push({ kind: 'declare_alternative_win', reason: 'พระไตรปิฎก 3 ใบ + คณะเดินทางครบทีม', conditionKind: 'SHINING_JOURNEY_TRIPTIKA' });
   if (exactBt07034) effects.push({ kind: 'guess_top_deck_police', variant: 'BT07_034' });
@@ -1153,6 +1157,7 @@ function parseClause(source: string): ParsedCardTextClause {
       : exactHellJuti ? { selector: { controller: 'self' as const, cardTypes: ['Avatar'], zones: ['ในนรก' as const], symbol: 'ยักษ์' } }
         : exactBt06016 ? { selector: { controller: 'self' as const, cardTypes: ['Avatar'], zones: ['Magic Zone' as const, 'บนสนาม' as const],
           name: createNameReference('ข้ารับใช้ของ มนุษย์ดาว R18', true) } }
+        : exactBt01042 ? { selector: { controller: 'opponent' as const, cardTypes: ['Avatar'], zones: ['Avatar Zone' as const, 'บนสนาม' as const], rested: true } }
         : (exactBt09020Juti || exactKd03017) ? { selector: { controller: 'opponent' as const, cardTypes: ['Avatar'], zones: ['Avatar Zone' as const, 'บนสนาม' as const] } }
         : exactBt09061 ? { selector: { controller: 'self' as const, cardTypes: ['Avatar'], zones: ['Avatar Zone' as const, 'บนสนาม' as const] } }
         : grantSelectorOverride ? { selector: { controller: 'either' as const, cardTypes: ['Avatar'], zones: ['บนสนาม' as const] } }
@@ -1616,6 +1621,10 @@ export function toEffectDefinitions(
     if (effect.kind === 'cc03_044_bkk_moon') {
       return { kind: 'cc03_044_bkk_moon', playerId: actorId, targetId: targetInstanceIds[targetIndex++] ?? '', ...(sourceInstanceId ? { sourceInstanceId } : {}) };
     }
+    if (effect.kind === 'bt01_042_ricky_counterfeiter') {
+      const explicitTargetId = targetInstanceIds[targetIndex++];
+      return { kind: 'bt01_042_ricky_counterfeiter', playerId: actorId, ...(sourceInstanceId ? { sourceInstanceId } : {}), ...(explicitTargetId ? { targetId: explicitTargetId } : {}) };
+    }
     if (effect.kind === 'guess_top_deck_police') {
       const opponentId = state?.playerOrder.find(id => id !== actorId && !(state.eliminatedPlayerIds ?? []).includes(id)) ?? actorId;
       const isBt07034 = effect.variant === 'BT07_034';
@@ -1753,13 +1762,13 @@ export function toEffectPlan(
     effect.kind === 'cc03_020_tony_juti' ||
     effect.kind === 'declare_alternative_win' ||
     effect.kind === 'guess_top_deck_police' ||
-    ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react') && targetInstanceIds.length === 0);
+    ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt01_042_ricky_counterfeiter') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
       sourceBound(effect) ? 0 :
       effect.kind === 'destroy_avatar' && effect.target === 'event_subject' && targetInstanceIds.length === 0 ? 0 :
       effect.kind === 'bounce_from_magic_zone' && targetInstanceIds.length === 0 ? 0 :
-      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt11_057_shining_world' || effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'cc01_019_silent_lieutenant_lock' || effect.kind === 'cc03_044_bkk_moon' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
+      effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'sacrifice_avatar' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt11_057_shining_world' || effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'cc01_019_silent_lieutenant_lock' || effect.kind === 'cc03_044_bkk_moon' || effect.kind === 'bt01_042_ricky_counterfeiter' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE') ? 1 : 0), 0);
   const supportsPendingHellChoice = clause.effects.length === 1 &&
     (clause.effects[0].kind === 'recover_from_hell' || clause.effects[0].kind === 'summon_from_hell' || clause.effects[0].kind === 'hospital_recover_from_hell') &&
     targetInstanceIds.length === 0;
@@ -1778,7 +1787,8 @@ export function toEffectPlan(
     effect.kind === 'bt11_022_creeper_attack' || effect.kind === 'bt11_059_install_drive' ||
     effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt09_030_lapine_hell_activate' ||
     effect.kind === 'bt09_031_lucene_copy_magic' || effect.kind === 'bt06_049_generals_secret_plan' ||
-    effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'bt05_074_free_summon_cost4'
+    effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'bt05_074_free_summon_cost4' ||
+    effect.kind === 'bt01_042_ricky_counterfeiter'
   );
   if ((!supportsPendingHellChoice && !allowFlexibleTargets && targetInstanceIds.length !== requiredBindings) || new Set(targetInstanceIds).size !== targetInstanceIds.length) return null;
   if (requiredBindings > 0 && !supportsPendingHellChoice) {
@@ -1789,12 +1799,12 @@ export function toEffectPlan(
       if (sourceBound(effect) ||
         (effect.kind === 'destroy_avatar' && effect.target === 'event_subject' && targetInstanceIds.length === 0) ||
         (effect.kind === 'bounce_from_magic_zone' && targetInstanceIds.length === 0)) continue;
-      if (effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'return_to_deck' || effect.kind === 'sacrifice_avatar' || effect.kind === 'recover_from_hell' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE')) {
+      if (effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' || effect.kind === 'return_to_deck' || effect.kind === 'sacrifice_avatar' || effect.kind === 'recover_from_hell' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'bt01_042_ricky_counterfeiter' || (effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'SINGLE')) {
         const targetCount = effect.kind === 'return_to_deck' || effect.kind === 'recover_from_hell' ? effect.count : 1;
         const targetIds = targetInstanceIds.slice(bindingIndex, bindingIndex + targetCount);
         bindingIndex += targetCount;
         const fieldAndPrivateCards = Object.values(state.players).flatMap(player => [...player.avatarZone, ...player.constructZone, ...player.magicZone, ...player.hand, ...player.hell, ...player.deck, ...player.lifeDeck]);
-        const requiredType = effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' ? 'Construct' : effect.kind === 'recover_from_hell' ? effect.cardType : effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'sacrifice_avatar' || effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'blank_avatar_abilities' ? 'Avatar' : undefined;
+        const requiredType = effect.kind === 'destroy_construct' || effect.kind === 'bounce_construct' || effect.kind === 'banish_construct' ? 'Construct' : effect.kind === 'recover_from_hell' ? effect.cardType : effect.kind === 'destroy_avatar' || effect.kind === 'bounce_avatar' || effect.kind === 'banish_avatar' || effect.kind === 'sacrifice_avatar' || effect.kind === 'modify_power' || effect.kind === 'set_power' || effect.kind === 'change_symbol' || effect.kind === 'change_control' || effect.kind === 'summon_from_hell' || effect.kind === 'grant_keyword' || effect.kind === 'relocate_to_magic_zone' || effect.kind === 'swap_cost_power' || effect.kind === 'bounce_from_magic_zone' || effect.kind === 'gal_capture_opponent_avatar' || effect.kind === 'summon_servant_from_magic_zone' || effect.kind === 'bt09_061_watch_battle_win' || effect.kind === 'blank_avatar_abilities' || effect.kind === 'bt01_042_ricky_counterfeiter' ? 'Avatar' : undefined;
         const targets = targetIds.map(targetId => fieldAndPrivateCards.find(card => card.instanceId === targetId));
         const matchesZoneSelector = (targetId: string) => {
           if (!selector?.zones.length) return true;
