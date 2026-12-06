@@ -6070,7 +6070,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                         onChange={(e) => setCustomEmoteText(e.target.value)}
                         maxLength={80}
                         placeholder="พิมพ์สั้นๆ..."
-                        className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 focus:border-amber-500 focus:outline-none"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 focus:border-amber-500"
                       />
                       <button
                         type="submit"
@@ -6379,11 +6379,27 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                           }}
                           className="w-full text-left disabled:cursor-not-allowed disabled:opacity-50"
                         >
+                          <div className="relative mb-1.5 h-24 w-full overflow-hidden rounded border border-slate-800 bg-slate-950">
+                            {c.card.imageUrl ? (
+                              <img
+                                src={c.card.imageUrl}
+                                alt=""
+                                crossOrigin="anonymous"
+                                referrerPolicy="no-referrer"
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                                onError={event => { event.currentTarget.style.display = 'none'; }}
+                              />
+                            ) : null}
+                            <span className="absolute bottom-1 right-1 rounded bg-slate-950/90 px-1.5 py-0.5 text-[9px] font-black text-emerald-300 border border-emerald-500/40">
+                              GEM {c.card.gem ?? 0}
+                            </span>
+                          </div>
                           <span className="block truncate text-[11px] font-bold text-slate-200">{c.card.name}</span>
                           <span className="block text-[10px] text-emerald-400">
-                            {c.card.type} · GEM {c.card.gem ?? 0} ({gemColorLabel === 'ไร้สี' ? 'ไร้สี' : `สี${gemColorLabel}`})
+                            {c.card.type} · {gemColorLabel === 'ไร้สี' ? 'ไร้สี' : `สี${gemColorLabel}`}
                           </span>
-                          <span className="mt-1 block min-h-[3.1em] line-clamp-3 text-[10px] leading-snug text-slate-400">
+                          <span className="mt-1 block min-h-[2.6em] line-clamp-2 text-[10px] leading-snug text-slate-400">
                             {c.card.mainEffect || 'ไม่มีความสามารถพิเศษ'}
                           </span>
                           {unavailableReason && (
@@ -6863,8 +6879,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           ? disconnectedPlayerNames
           : stripPlayerIds.map(id => gameState.players[id]?.name ?? id);
         return (
-          <div role="alertdialog" aria-label="คู่แข่งหลุดการเชื่อมต่อ" className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="bg-slate-900 border-2 border-red-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
+          <div role="alertdialog" aria-modal="true" aria-label="คู่แข่งหลุดการเชื่อมต่อ" className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 safe-top safe-bottom">
+            <div className="bot-modal-in bg-slate-900 border-2 border-red-500 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
               <h2 className="text-xl font-black text-red-400">คู่แข่งหลุดการเชื่อมต่อ</h2>
               <p className="text-sm text-slate-300">
                 ผู้เล่นที่หลุด: <b className="text-red-300">{leftNames.join(', ') || 'คู่แข่ง'}</b>
@@ -6872,8 +6888,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 ออกจากห้องหรือเครือข่ายขัดข้อง เกมนี้จึงไม่สามารถเล่นต่อได้
               </p>
             <button
+              type="button"
               onClick={leaveMatch}
-              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
+              className="w-full min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition"
             >
               กลับสู่หน้าหลัก
             </button>

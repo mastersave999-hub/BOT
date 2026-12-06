@@ -25,6 +25,7 @@ import {
 } from '../../engine/gemPayment';
 import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { ClassificationBadge, OrnamentDivider } from './botTheme';
+import { useDialogA11y } from '../ui/useDialogA11y';
 
 function findInstances(state: GameState, ownerPlayerId: string, zone: 'deck' | 'hell', ids: string[]): Card[] {
   const player = state.players[ownerPlayerId];
@@ -32,6 +33,30 @@ function findInstances(state: GameState, ownerPlayerId: string, zone: 'deck' | '
   const byId = new Map(player[zone].map(card => [card.instanceId, card.card]));
   return ids.map(id => byId.get(id)).filter((card): card is Card => !!card);
 }
+
+/** Crisp card-face thumbnail for selection modals with graceful fallback. */
+const CardFaceThumb: React.FC<{ card: Card; size?: 'sm' | 'md' }> = ({ card, size = 'md' }) => (
+  <span
+    className={`relative shrink-0 overflow-hidden rounded-md border border-amber-500/35 bg-slate-950 shadow ${
+      size === 'sm' ? 'h-12 w-[2.15rem]' : 'h-14 w-10'
+    }`}
+  >
+    {card.imageUrl ? (
+      <img
+        src={card.imageUrl}
+        alt=""
+        crossOrigin="anonymous"
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        className="h-full w-full object-cover"
+        onError={event => { event.currentTarget.style.display = 'none'; }}
+      />
+    ) : null}
+    <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-slate-950/85 px-0.5 text-center text-[7px] font-bold text-amber-200">
+      {card.cost !== undefined && card.type !== 'Magic' ? `C${card.cost}` : card.type}
+    </span>
+  </span>
+);
 
 interface HandRevealModalProps {
   pending: PendingHandReveal;
@@ -41,9 +66,17 @@ interface HandRevealModalProps {
 
 export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalProps) {
   const targetName = state.players[pending.targetPlayerId]?.name ?? pending.targetPlayerId;
+  const dialogRef = useDialogA11y({ isOpen: true, onClose: onDismiss });
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-amber-400/60 bg-slate-900 p-5 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 safe-top safe-bottom">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${pending.sourceCardName}: การ์ดบนมือของ ${targetName}`}
+        className="bot-modal-in w-full max-w-2xl rounded-2xl border border-amber-400/60 bg-slate-900 p-5 shadow-2xl space-y-4 outline-none"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/30">
@@ -76,27 +109,30 @@ export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalPr
               return (
                 <div
                   key={inst.instanceId}
-                  className="rounded-xl border border-slate-700 bg-slate-950/80 p-3 text-left space-y-1.5"
+                  className="flex items-start gap-2.5 rounded-xl border border-slate-700 bg-slate-950/80 p-2.5 text-left"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-100 truncate">{card.name}</p>
-                      <p className="text-[10px] text-slate-400">
-                        {card.type}
-                        {card.subtype ? ` · ${card.subtype}` : ''}
-                        {card.symbol ? ` · ${card.symbol}` : ''} · {card.color}
-                      </p>
+                  <CardFaceThumb card={card} />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-100 truncate">{card.name}</p>
+                        <p className="text-[10px] text-slate-400">
+                          {card.type}
+                          {card.subtype ? ` · ${card.subtype}` : ''}
+                          {card.symbol ? ` · ${card.symbol}` : ''} · {card.color}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[10px] font-mono text-amber-300">
+                        C:{card.cost ?? 0}
+                        {card.type === 'Avatar' ? ` / P:${card.power ?? 0}` : ''}
+                      </span>
                     </div>
-                    <span className="shrink-0 text-[10px] font-mono text-amber-300">
-                      C:{card.cost ?? 0}
-                      {card.type === 'Avatar' ? ` / P:${card.power ?? 0}` : ''}
-                    </span>
+                    {card.mainEffect && (
+                      <p className="text-[11px] text-slate-300 leading-relaxed whitespace-pre-wrap line-clamp-3">
+                        {card.mainEffect}
+                      </p>
+                    )}
                   </div>
-                  {card.mainEffect && (
-                    <p className="text-[11px] text-slate-300 leading-relaxed whitespace-pre-wrap line-clamp-4">
-                      {card.mainEffect}
-                    </p>
-                  )}
                 </div>
               );
             })}
@@ -106,7 +142,7 @@ export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalPr
         <button
           type="button"
           onClick={onDismiss}
-          className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+          className="w-full min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition"
         >
           <Check className="w-4 h-4" /> ปิด / รับทราบ
         </button>
@@ -127,6 +163,7 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
   const [selected, setSelected] = useState<string[]>([]);
   const [topOrder, setTopOrder] = useState<string[]>([]);
   const [bottomOrder, setBottomOrder] = useState<string[]>([]);
+  const dialogRef = useDialogA11y({ isOpen: true });
   useEffect(() => {
     setSelected([]);
     setTopOrder([]);
@@ -164,13 +201,20 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
   const canConfirm = !submitted && selected.length >= pending.minSelect && selected.length <= pending.maxSelect;
 
   return (
-    <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-labelledby="deck-choice-title" className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85vh] overflow-y-auto shadow-2xl">
+    <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deck-choice-title"
+        className="bot-modal-in rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85dvh] overflow-y-auto shadow-2xl outline-none"
+      >
         <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
           <h3 id="deck-choice-title" className="font-bold text-sm text-amber-400">{label} — เลือก {pending.minSelect === pending.maxSelect ? pending.minSelect : `${pending.minSelect}-${pending.maxSelect}`} ใบ</h3>
         </div>
-        <p className="text-[11px] text-slate-400">{destinationLabel} (ด้านบนสุดของ Deck ก่อน)</p>
-        <div className="grid grid-cols-1 gap-1.5">
+        <p className="text-[11px] text-slate-300">{destinationLabel} (ด้านบนสุดของ Deck ก่อน)</p>
+        <div className="grid grid-cols-1 gap-2">
           {candidates.map((card, index) => {
             const instanceId = pending.candidateInstanceIds[index];
             const isEligible = !selectableSet || selectableSet.has(instanceId);
@@ -186,24 +230,30 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
                   setSelected(prev => isSelected ? prev.filter(id => id !== instanceId) : [...prev, instanceId]);
                   setTopOrder(prev => isSelected ? prev.filter(id => id !== instanceId) : [...prev, instanceId]);
                 }}
-                className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${
+                className={`flex items-center gap-2.5 text-left px-2.5 py-2 rounded-xl border text-[11px] transition ${
                   !isEligible
                     ? 'border-slate-800 bg-slate-950/50 text-slate-500 opacity-60'
                     : isSelected
-                      ? 'border-amber-400 bg-amber-950/50 text-amber-100'
+                      ? 'border-amber-400 bg-amber-950/50 text-amber-100 ring-1 ring-amber-400/50'
                       : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'
                 } disabled:opacity-50`}
               >
-                <span className="flex items-center justify-between gap-1.5">
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <ClassificationBadge card={card} size="sm" />
-                    <span className="font-bold truncate">{card.name}</span>
+                <CardFaceThumb card={card} />
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span className="flex items-center justify-between gap-1.5">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <ClassificationBadge card={card} size="sm" />
+                      <span className="font-bold truncate text-xs">{card.name}</span>
+                    </span>
+                    {!isEligible && (
+                      <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-400">ไม่ตรงเงื่อนไข</span>
+                    )}
                   </span>
-                  {!isEligible && (
-                    <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-400">ไม่ตรงเงื่อนไข</span>
+                  <span className="block text-[10px] text-slate-400">{card.type}{card.subtype ? ` · ${card.subtype}` : ''} · สี{card.color} · Cost {card.cost} · {card.printId}</span>
+                  {card.mainEffect && (
+                    <span className="block truncate text-[10px] text-slate-400/90">{card.mainEffect}</span>
                   )}
                 </span>
-                <span className="text-[9px] text-slate-400">{card.type}{card.subtype ? ` · ${card.subtype}` : ''} · สี{card.color} · Cost {card.cost} · {card.printId}</span>
               </button>
             );
           })}
@@ -259,18 +309,18 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
                         disabled={idx === 0 || submitted}
                         onClick={() => moveUnselected(idx, -1)}
                         aria-label="เลื่อนขึ้น"
-                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
+                        className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
                       >
-                        <ArrowUp className="w-3 h-3" />
+                        <ArrowUp className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
                         disabled={idx === unselectedIds.length - 1 || submitted}
                         onClick={() => moveUnselected(idx, 1)}
                         aria-label="เลื่อนลง"
-                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
+                        className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200"
                       >
-                        <ArrowDown className="w-3 h-3" />
+                        <ArrowDown className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -291,7 +341,7 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
               : undefined;
             onConfirm(selected, opts);
           }}
-          className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+          className="w-full min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition"
         >
           {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องยืนยัน…</> : <><Check className="w-4 h-4" /> ยืนยันการเลือก</>}
         </button>
@@ -385,27 +435,30 @@ interface MulliganModalProps {
  */
 export const MulliganModal: React.FC<MulliganModalProps> = ({ hand, submitted = false, onConfirm }) => {
   const [selected, setSelected] = useState<string[]>([]);
+  const dialogRef = useDialogA11y({ isOpen: true });
   const toggle = (instanceId: string) =>
     setSelected(prev => prev.includes(instanceId) ? prev.filter(id => id !== instanceId) : [...prev, instanceId]);
 
   return (
-    <div className="fixed inset-0 z-[60] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-3">
+    <div className="fixed inset-0 z-[60] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-3 safe-top safe-bottom">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="mulligan-title"
-        className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[90dvh] overflow-y-auto shadow-2xl"
+        className="bot-modal-in rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[90dvh] overflow-y-auto shadow-2xl outline-none"
       >
         <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
           <h3 id="mulligan-title" className="font-bold text-sm text-amber-400 flex items-center gap-1.5">
             <RefreshCw className="w-4 h-4" /> เปลี่ยนมือเทิร์นแรก (Mulligan)
           </h3>
         </div>
-        <p className="text-[11px] leading-relaxed text-slate-400">
+        <p className="text-[11px] leading-relaxed text-slate-300">
           เลือกการ์ดที่ต้องการเปลี่ยน (0 ใบขึ้นไป) — การ์ดที่เลือกจะถูกวางไว้<b className="text-amber-300">ท้าย Main Deck</b>{' '}
           แล้วจั่วการ์ดจำนวนเท่ากันจากด้านบนมาแทน จากนั้นสับ Main Deck ใหม่ (Rule Book 3.2 p.19)
         </p>
-        <div className="grid grid-cols-3 gap-1.5" aria-label="การ์ดตั้งต้นบนมือ">
+        <div className="grid grid-cols-3 gap-2" aria-label="การ์ดตั้งต้นบนมือ">
           {hand.map(card => {
             const isSelected = selected.includes(card.instanceId);
             return (
@@ -422,14 +475,14 @@ export const MulliganModal: React.FC<MulliganModalProps> = ({ hand, submitted = 
                   crossOrigin="anonymous"
                   referrerPolicy="no-referrer"
                   loading="lazy"
-                  className="h-24 w-full object-cover"
+                  className="aspect-[59/82] w-full object-cover"
                   onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
                 />
-                <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[8px] font-semibold text-white">
+                <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/90 px-1 py-0.5 text-[9px] font-semibold text-white">
                   {card.card.name}
                 </span>
                 {isSelected && (
-                  <span className="absolute right-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">เปลี่ยน</span>
+                  <span className="absolute right-1 top-1 rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-slate-950 shadow">เปลี่ยน</span>
                 )}
               </button>
             );
@@ -440,7 +493,7 @@ export const MulliganModal: React.FC<MulliganModalProps> = ({ hand, submitted = 
             type="button"
             disabled={submitted || selected.length === 0}
             onClick={() => onConfirm(selected)}
-            className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+            className="flex-1 min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition"
           >
             {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังส่ง…</> : <><Check className="w-4 h-4" /> เปลี่ยน {selected.length} ใบ</>}
           </button>
@@ -448,7 +501,7 @@ export const MulliganModal: React.FC<MulliganModalProps> = ({ hand, submitted = 
             type="button"
             disabled={submitted}
             onClick={() => onConfirm([])}
-            className="flex-1 py-2.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs"
+            className="flex-1 min-h-11 py-2.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs transition"
           >
             เก็บมือเดิม (ไม่เปลี่ยน)
           </button>
@@ -461,6 +514,7 @@ export const MulliganModal: React.FC<MulliganModalProps> = ({ hand, submitted = 
 /** Hell recovery / summon-from-Hell resolution for the authorized viewer only. */
 export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state, submitted, onConfirm }) => {
   const [selected, setSelected] = useState<string[]>([]);
+  const dialogRef = useDialogA11y({ isOpen: true });
   useEffect(() => setSelected([]), [pending.expectedRevision]);
   const candidateEntries = pending.candidateInstanceIds.map(id => {
     if (pending.allPlayersHell) {
@@ -493,14 +547,21 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
   const canConfirm = !submitted && selected.length >= pending.minSelect && selected.length <= pending.maxSelect && withinCostCap;
 
   return (
-    <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-labelledby="hell-choice-title" className="rounded-2xl border border-red-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85vh] overflow-y-auto shadow-2xl">
+    <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="hell-choice-title"
+        className="bot-modal-in rounded-2xl border border-red-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85dvh] overflow-y-auto shadow-2xl outline-none"
+      >
         <div className="flex items-center justify-between border-b border-red-500/20 pb-2">
           <h3 id="hell-choice-title" className="font-bold text-sm text-red-400">
             เลือกจากนรก ({pending.effectKind === 'summon_from_hell' ? 'อัญเชิญจากนรก' : pending.effectKind === 'banish_from_hell' ? 'เนรเทศจากนรก' : pending.effectKind === 'equip_from_hell_to_self' ? 'สวมใส่จากนรก' : 'นำกลับจากนรก'}) — {pending.minSelect === pending.maxSelect ? `${pending.minSelect} ใบ` : `${pending.minSelect}–${pending.maxSelect} ใบ`}
           </h3>
         </div>
-        <p className="text-[11px] text-slate-400">
+        <p className="text-[11px] text-slate-300">
           {destinationLabel}
           {pending.totalCostAtMost !== undefined && (
             <span className={`ml-2 font-bold ${withinCostCap ? 'text-amber-300' : 'text-red-400'}`}>
@@ -508,7 +569,7 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
             </span>
           )}
         </p>
-        <div className="grid grid-cols-1 gap-1.5">
+        <div className="grid grid-cols-1 gap-2">
           {candidateEntries.map(({ instanceId, card, ownerName }) => {
             const isSelected = selected.includes(instanceId);
             const wouldExceedCost = !isSelected && pending.totalCostAtMost !== undefined && totalSelectedCost + (card.cost ?? 0) > pending.totalCostAtMost;
@@ -520,14 +581,20 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
                 disabled={!canToggle}
                 aria-pressed={isSelected}
                 onClick={() => setSelected(prev => isSelected ? prev.filter(id => id !== instanceId) : [...prev, instanceId])}
-                className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${isSelected ? 'border-red-400 bg-red-950/50 text-red-100' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-red-500/60'} disabled:opacity-50`}
+                className={`flex items-center gap-2.5 text-left px-2.5 py-2 rounded-xl border text-[11px] transition ${isSelected ? 'border-red-400 bg-red-950/50 text-red-100 ring-1 ring-red-400/50' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-red-500/60'} disabled:opacity-50`}
               >
-                <span className="flex items-center gap-1.5">
-                  <ClassificationBadge card={card} size="sm" />
-                  <span className="font-bold truncate">{card.name}</span>
-                </span>
-                <span className="text-[9px] text-slate-400">
-                  {pending.allPlayersHell ? `${ownerName} · ` : ''}{card.type} · Cost {card.cost} · POWER {card.power} · {card.printId}
+                <CardFaceThumb card={card} />
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <ClassificationBadge card={card} size="sm" />
+                    <span className="font-bold truncate text-xs">{card.name}</span>
+                  </span>
+                  <span className="block text-[10px] text-slate-400">
+                    {pending.allPlayersHell ? `${ownerName} · ` : ''}{card.type} · Cost {card.cost} · POWER {card.power} · {card.printId}
+                  </span>
+                  {card.mainEffect && (
+                    <span className="block truncate text-[10px] text-slate-400/90">{card.mainEffect}</span>
+                  )}
                 </span>
               </button>
             );
@@ -538,7 +605,7 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
           type="button"
           disabled={!canConfirm}
           onClick={() => onConfirm(selected)}
-          className="w-full py-2.5 rounded-xl bg-red-500 hover:bg-red-400 disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-2"
+          className="w-full min-h-11 py-2.5 rounded-xl bg-red-500 hover:bg-red-400 disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-2 transition"
         >
           {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องยืนยัน…</> : <><Check className="w-4 h-4" /> ยืนยันการเลือก</>}
         </button>
@@ -557,6 +624,7 @@ interface ModalChoiceModalProps {
 export const ModalChoiceModal: React.FC<ModalChoiceModalProps> = ({ pending, submitted, onConfirm }) => {
   const firstLegalIndex = pending.options.find(opt => opt.legal)?.index ?? null;
   const [selectedIndex, setSelectedIndex] = useState<number | null>(firstLegalIndex);
+  const dialogRef = useDialogA11y({ isOpen: true });
 
   useEffect(() => {
     setSelectedIndex(pending.options.find(opt => opt.legal)?.index ?? null);
@@ -566,12 +634,14 @@ export const ModalChoiceModal: React.FC<ModalChoiceModalProps> = ({ pending, sub
   const canConfirm = !submitted && !!selectedOption;
 
   return (
-    <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-choice-title"
-        className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85vh] overflow-y-auto shadow-2xl"
+        className="bot-modal-in rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85dvh] overflow-y-auto shadow-2xl outline-none"
       >
         <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
           <h3 id="modal-choice-title" className="font-bold text-sm text-amber-300">
@@ -622,7 +692,7 @@ export const ModalChoiceModal: React.FC<ModalChoiceModalProps> = ({ pending, sub
           type="button"
           disabled={!canConfirm}
           onClick={() => selectedOption && onConfirm(selectedOption.index)}
-          className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+          className="w-full min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition"
         >
           {submitted ? <><Loader2 className="w-4 h-4 animate-spin" /> กำลังรอเจ้าของห้องยืนยัน…</> : <><Check className="w-4 h-4" /> ยืนยันการเลือกปฏิบัติ</>}
         </button>
@@ -684,6 +754,7 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
     )
   );
   const [activeTab, setActiveTab] = useState<'deck' | 'field' | 'hand' | 'life' | 'ability'>('deck');
+  const manualDialogRef = useDialogA11y({ isOpen: true, onClose });
   const [steps, setSteps] = useState<ManualOverrideAction[]>([]);
   const [targetId, setTargetId] = useState<string>(manualCard?.instanceId ?? fieldCards[0]?.instanceId ?? '');
   const [lifeTarget, setLifeTarget] = useState<string>(actorId);
@@ -1187,13 +1258,27 @@ export const ManualOverrideControls: React.FC<ManualOverrideControlsProps> = ({ 
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-labelledby="manual-controls-title" className="rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[92vh] overflow-y-auto shadow-2xl">
+    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom">
+      <div
+        ref={manualDialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="manual-controls-title"
+        className="bot-modal-in rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[92dvh] overflow-y-auto shadow-2xl outline-none"
+      >
         <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
           <h3 id="manual-controls-title" className="font-bold text-sm text-amber-300 flex items-center gap-1.5">
             <Wrench className="w-4 h-4" /> Manual Effect Resolution — ช่องทางจัดการด้วยมือ
           </h3>
-          <button type="button" aria-label="ปิดช่องทางจัดการด้วยมือ" onClick={onClose} className="text-slate-400 hover:text-white"><X className="w-4 h-4" /></button>
+          <button
+            type="button"
+            aria-label="ปิดช่องทางจัดการด้วยมือ"
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
         </div>
 
         {/* Pinned card effect header: the exact Thai text both players must verify. */}
@@ -1358,6 +1443,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
 }) => {
   const [selectedCosts, setSelectedCosts] = useState<string[]>([]);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const activateDialogRef = useDialogA11y({ isOpen: true, onClose });
 
   useEffect(() => {
     setSelectedCosts([]);
@@ -1436,15 +1522,17 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom"
       onClick={onClose}
     >
       <div
+        ref={activateDialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="activate-ability-title"
         onClick={e => e.stopPropagation()}
-        className="rounded-2xl border border-amber-400/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[88vh] overflow-y-auto shadow-2xl"
+        className="bot-modal-in rounded-2xl border border-amber-400/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[88dvh] overflow-y-auto shadow-2xl outline-none"
       >
         <div className="flex items-start justify-between gap-2 border-b border-amber-500/20 pb-2">
           <div>
@@ -1467,9 +1555,9 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="ปิดหน้าต่างสั่งใช้ความสามารถ"
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -1490,7 +1578,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                 {avatarZoneFull && ' (Avatar Zone เต็ม — ต้องส่งข้ารับใช้บน Avatar Zone อย่างน้อย 1 ใบ)'}
               </p>
             )}
-            <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
+            <div className="grid grid-cols-1 gap-1.5 max-h-48 overflow-y-auto">
               {ability.costSpec.candidateIds.map(id => {
                 const info = findCardInstanceAnywhere(state, id);
                 if (!info) return null;
@@ -1501,15 +1589,18 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                     type="button"
                     aria-pressed={isSelected}
                     onClick={() => toggleSelection(id, selectedCosts, setSelectedCosts, ability.costSpec!.maxCount)}
-                    className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${
+                    className={`flex items-center gap-2.5 text-left px-2.5 py-2 rounded-xl border text-[11px] transition ${
                       isSelected
-                        ? 'border-amber-400 bg-amber-950/50 text-amber-100'
+                        ? 'border-amber-400 bg-amber-950/50 text-amber-100 ring-1 ring-amber-400/50'
                         : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'
                     }`}
                   >
-                    <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
-                    <span className="text-[9px] text-slate-400">
-                      {info.zoneLabel} · {info.card.card.type} · Cost {info.card.card.cost} · POWER {info.card.card.power}
+                    <CardFaceThumb card={info.card.card} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
+                      <span className="text-[10px] text-slate-400">
+                        {info.zoneLabel} · {info.card.card.type} · Cost {info.card.card.cost} · POWER {info.card.card.power}
+                      </span>
                     </span>
                   </button>
                 );
@@ -1533,7 +1624,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                 พบการ์ดที่เข้าเงื่อนไขในนรก {ability.targetSpec.candidateIds.length} ใบ — หลังกดยืนยันจะเปิดหน้าต่างนรกให้เลือกการ์ดทันที
               </p>
             ) : (
-              <div className="grid grid-cols-1 gap-1.5 max-h-48 overflow-y-auto">
+              <div className="grid grid-cols-1 gap-1.5 max-h-52 overflow-y-auto">
                 {ability.targetSpec.candidateIds.map(id => {
                   const info = findCardInstanceAnywhere(state, id);
                   if (!info) return null;
@@ -1550,18 +1641,21 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                         toggleSelection(id, selectedTargets, setSelectedTargets, ability.targetSpec!.maxCount);
                         if (isSurvivalBook) setSelectedCosts([]);
                       }}
-                      className={`text-left px-3 py-2 rounded-lg border text-[11px] transition ${
+                      className={`flex items-center gap-2.5 text-left px-2.5 py-2 rounded-xl border text-[11px] transition ${
                         isSelected
-                          ? 'border-sky-400 bg-sky-950/50 text-sky-100'
+                          ? 'border-sky-400 bg-sky-950/50 text-sky-100 ring-1 ring-sky-400/50'
                           : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-sky-500/60'
                       }`}
                     >
-                      <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
-                      <span className="text-[9px] text-slate-400">
-                        {info.playerName} · {info.zoneLabel} · Cost {info.card.card.cost}
-                        {discounted !== null && ` → ลดเหลือ ${discounted}`}
-                        {' · '}POWER {info.card.card.power}
-                        {info.card.card.type === 'Avatar' && (info.card.isRested ? ' · นอน' : ' · ตื่น')}
+                      <CardFaceThumb card={info.card.card} size="sm" />
+                      <span className="min-w-0 flex-1">
+                        <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
+                        <span className="text-[10px] text-slate-400">
+                          {info.playerName} · {info.zoneLabel} · Cost {info.card.card.cost}
+                          {discounted !== null && ` → ลดเหลือ ${discounted}`}
+                          {' · '}POWER {info.card.card.power}
+                          {info.card.card.type === 'Avatar' && (info.card.isRested ? ' · นอน' : ' · ตื่น')}
+                        </span>
                       </span>
                     </button>
                   );
@@ -1577,7 +1671,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
             <p className="text-[11px] font-bold text-emerald-200">
               จ่าย GEM สำหรับ &quot;{selectedBlueAvatar.card.name}&quot; — ต้องการ Cost {discountedBlueCost} (สีฟ้า)
             </p>
-            <div className="grid grid-cols-1 gap-1 max-h-40 overflow-y-auto">
+            <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
               {survivalPaymentPool.map(card => {
                 const isSelected = selectedCosts.includes(card.instanceId);
                 const unavailableReason = getGemPaymentCardUnavailableReason(card, selectedBlueAvatar, {
@@ -1600,19 +1694,22 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                       if (!canToggle) return;
                       toggleSelection(card.instanceId, selectedCosts, setSelectedCosts, survivalPaymentPool.length);
                     }}
-                    className={`text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`flex items-center gap-2 text-left px-2.5 py-1.5 rounded-xl border text-[11px] transition disabled:cursor-not-allowed disabled:opacity-50 ${
                       isSelected
-                        ? 'border-emerald-400 bg-emerald-950/60 text-emerald-100'
+                        ? 'border-emerald-400 bg-emerald-950/60 text-emerald-100 ring-1 ring-emerald-400/50'
                         : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-500/60'
                     }`}
                   >
-                    <span className="font-bold">{card.card.name}</span>
-                    <span className="text-[9px] text-slate-400 block">
-                      {card.card.type} · GEM {card.card.gem ?? 0} ({gemColorLabel})
+                    <CardFaceThumb card={card.card} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-bold block truncate">{card.card.name}</span>
+                      <span className="text-[10px] text-slate-400 block">
+                        {card.card.type} · GEM {card.card.gem ?? 0} ({gemColorLabel})
+                      </span>
+                      {unavailableReason && (
+                        <span className="text-[10px] text-rose-300 block">{unavailableReason}</span>
+                      )}
                     </span>
-                    {unavailableReason && (
-                      <span className="text-[9px] text-rose-300 block">{unavailableReason}</span>
-                    )}
                   </button>
                 );
               })}
@@ -1629,7 +1726,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs"
+            className="flex-1 min-h-11 py-2.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition"
           >
             ยกเลิก
           </button>
@@ -1637,7 +1734,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
             type="button"
             disabled={!canConfirm}
             onClick={handleSubmit}
-            className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+            className="flex-1 min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition"
           >
             <Check className="w-4 h-4" /> ยืนยันสั่งใช้ความสามารถ
           </button>

@@ -29,6 +29,7 @@ import {
 import { validateGenericGemPayment } from '../../engine/gemPayment';
 import { calculateNetPower } from '../../engine/layers';
 import type { AiTriggerEvent } from '../../engine/ai/runtimeFallback';
+import { useDialogA11y } from '../ui/useDialogA11y';
 
 const DICE_FACES = [Dice1, Dice2, Dice3, Dice4, Dice5, Dice6] as const;
 
@@ -218,14 +219,20 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
     [actorId, prompt.baseState, targetPrompt]
   );
 
+  const dialogRef = useDialogA11y({ isOpen: true, onClose: onCancel });
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`เลือก Cost และเป้าหมายสำหรับ ${prompt.sourceCard.card.name}`}
-      className="fixed inset-0 z-[55] flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-[55] flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-3 sm:p-4 safe-top safe-bottom"
     >
-      <div className="bot-modal-in w-full max-w-lg rounded-2xl border border-amber-500/60 bg-slate-900 p-4 shadow-2xl space-y-3 max-h-[90vh] overflow-y-auto">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="bot-modal-in w-full max-w-lg rounded-2xl border border-amber-500/60 bg-slate-900 p-4 shadow-2xl space-y-3 max-h-[90dvh] overflow-y-auto outline-none"
+      >
         <div className="flex items-start justify-between gap-2 border-b border-amber-500/20 pb-2">
           <div className="min-w-0">
             <h3 className="text-sm font-black text-amber-300 flex items-center gap-1.5">
@@ -240,9 +247,9 @@ export const AiInteractivePromptModal: React.FC<AiInteractivePromptModalProps> =
             type="button"
             onClick={onCancel}
             aria-label="ยกเลิกการใช้ความสามารถ"
-            className="shrink-0 rounded-full p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-slate-800 hover:text-white transition"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 

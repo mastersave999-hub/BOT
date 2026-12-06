@@ -453,7 +453,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                 placeholder="ค้นหาชื่อการ์ด, รหัสพิมพ์, ความสามารถ..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 placeholder:text-slate-400 focus:border-amber-500"
               />
             </div>
 

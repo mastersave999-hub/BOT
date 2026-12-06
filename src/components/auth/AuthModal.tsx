@@ -3,6 +3,7 @@
 import React, { useState } from 'react'
 import { useClerk, useSignIn, useSignUp } from '@clerk/nextjs'
 import { ArrowLeft, ArrowRight, LoaderCircle, User, X } from 'lucide-react'
+import { useDialogA11y } from '../ui/useDialogA11y'
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -41,6 +42,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
   const [verificationCode, setVerificationCode] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const dialogRef = useDialogA11y<HTMLElement>({ isOpen, onClose })
 
   if (!isOpen) return null
 
@@ -246,13 +248,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm font-kanit">
-      <section role="dialog" aria-modal="true" aria-labelledby="auth-title" className="relative w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 safe-top safe-bottom backdrop-blur-sm font-kanit">
+      <section
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-title"
+        className="bot-modal-in relative w-full max-w-sm rounded-2xl border border-amber-500/35 bg-slate-900 p-6 shadow-2xl outline-none"
+      >
         <button
           type="button"
           onClick={onClose}
           aria-label="ปิดหน้าต่าง"
-          className="absolute right-4 top-4 rounded-full bg-slate-800 p-1 text-slate-400 transition hover:bg-slate-700 hover:text-white"
+          className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white"
         >
           <X aria-hidden="true" className="h-4 w-4" />
         </button>
@@ -284,12 +293,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
               value={verificationCode}
               onChange={(event) => setVerificationCode(event.target.value)}
               required
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-center text-lg tracking-[0.3em] text-slate-100 outline-none transition focus:border-amber-500"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-center text-lg tracking-[0.3em] text-slate-100 transition focus:border-amber-500"
             />
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {isSubmitting && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
               ยืนยันรหัส
@@ -330,7 +339,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
                     value={username}
                     onChange={(event) => setUsername(event.target.value)}
                     required
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 outline-none transition focus:border-amber-500"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 transition focus:border-amber-500"
                   />
                 </div>
                 <div>
@@ -342,7 +351,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                     required
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 outline-none transition focus:border-amber-500"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 transition focus:border-amber-500"
                   />
                 </div>
               </>
@@ -356,14 +365,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
                   value={loginIdentifier}
                   onChange={(event) => setLoginIdentifier(event.target.value)}
                   required
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 outline-none transition focus:border-amber-500"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 transition focus:border-amber-500"
                 />
               </div>
             )}
             <div>
               <div className="mb-1.5 flex items-center justify-between">
                 <label htmlFor="auth-password" className="text-xs font-semibold text-slate-300">รหัสผ่าน</label>
-                {isRegisterMode && <span className="text-[11px] text-slate-500">อย่างน้อย 8 ตัวอักษร</span>}
+                {isRegisterMode && <span className="text-[11px] text-slate-400">อย่างน้อย 8 ตัวอักษร</span>}
               </div>
               <input
                 id="auth-password"
@@ -373,7 +382,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthent
                 onChange={(event) => setPassword(event.target.value)}
                 required
                 minLength={isRegisterMode ? 8 : undefined}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 outline-none transition focus:border-amber-500"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 transition focus:border-amber-500"
               />
             </div>
             <button

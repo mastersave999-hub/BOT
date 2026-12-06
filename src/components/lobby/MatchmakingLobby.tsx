@@ -240,7 +240,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                   if (found) onSelectDeck(found);
                 }}
                 defaultValue=""
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-200 focus:border-amber-500 focus:outline-none"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-200 focus:border-amber-500"
               >
                 <option value="" disabled>สลับเด็คที่บันทึกไว้…</option>
                 {deckOptions.map((deck) => (
@@ -419,7 +419,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
                     }
                   }}
                   disabled={busy === 'JOIN'}
-                  className="flex-1 px-4 py-2 bg-slate-950 border border-slate-700 rounded-xl text-sm font-mono tracking-wider focus:outline-none focus:border-amber-500 uppercase"
+                  className="flex-1 px-4 py-2 bg-slate-950 border border-slate-700 rounded-xl text-sm font-mono tracking-wider focus:border-amber-500 uppercase"
                 />
                 <button
                   disabled={!roomCodeInput.trim() || busy !== null}
