@@ -2549,7 +2549,7 @@ export function analyzeAstClauseRequirements(
           reason: 'การ์ดต้องอยู่บนสนามจึงจะสั่งใช้ความสามารถได้'
         };
       }
-      if (activeFieldSource.instance.controllerId !== actorId) {
+      if (activeFieldSource.zone !== 'landMagicZone' && activeFieldSource.instance.controllerId !== actorId) {
         return {
           clauseIndex,
           sourceText: clause.sourceText,
@@ -2588,7 +2588,7 @@ export function analyzeAstClauseRequirements(
         reason: 'ความสามารถของการ์ดนี้ถูกทำให้ไร้ผลในเทิร์นนี้'
       };
     }
-    if (activeSourceInstance && isHospitalRestrictedThisTurn(state, actorId, activeSourceInstance.card.name)) {
+    if (activeSourceInstance && activeFieldSource?.zone !== 'landMagicZone' && isHospitalRestrictedThisTurn(state, actorId, activeSourceInstance.card.name)) {
       return {
         clauseIndex,
         sourceText: clause.sourceText,

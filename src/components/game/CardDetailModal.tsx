@@ -258,123 +258,142 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
             </div>
           )}
 
-          {/* Native Engine Activated Abilities ("สั่งใช้" / "เทิร์นละครั้ง สั่งใช้") */}
-          {engineActivatedAbilities && engineActivatedAbilities.length > 0 && (
-            <div className="rounded-lg border border-amber-400/50 bg-amber-950/25 p-2.5 space-y-2 text-[11px]">
-              <p className="font-bold text-amber-200 flex items-center gap-1.5">
-                <Zap className="w-3.5 h-3.5 text-amber-400" />
-                ความสามารถสั่งใช้ (Activated Abilities)
-              </p>
-              <div className="space-y-2">
-                {engineActivatedAbilities.map(ability => (
-                  <div
-                    key={`${ability.sourceInstanceId}:${ability.abilityIndex}`}
-                    className="rounded-lg border border-slate-700/80 bg-slate-950/75 p-2 space-y-1.5"
-                  >
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="rounded border border-emerald-400/60 bg-emerald-950/60 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
-                        {ability.label}
-                      </span>
-                      {ability.isOncePerTurn && (
-                        <span className="rounded border border-amber-400/60 bg-amber-950/60 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
-                          เทิร์นละครั้ง
-                        </span>
-                      )}
-                      {ability.usedThisTurn && (
-                        <span className="rounded border border-red-400/60 bg-red-950/70 px-1.5 py-0.5 text-[9px] font-bold text-red-200">
-                          ใช้แล้วเทิร์นนี้
-                        </span>
-                      )}
+          {(() => {
+            const hasOnlyUnsupportedEngineStubs =
+              Boolean(engineActivatedAbilities && engineActivatedAbilities.length > 0) &&
+              engineActivatedAbilities!.every(
+                ab => !ab.canActivate && ab.executionTier !== 'AI_AST' && ab.blockedReason === 'ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ'
+              );
+            const hasAiFallbackUi =
+              Boolean(aiCompiling || (activatedClauses && activatedClauses.length > 0) || aiActivationMessage);
+            const showEngineActivatedSection =
+              Boolean(engineActivatedAbilities && engineActivatedAbilities.length > 0) &&
+              !(hasOnlyUnsupportedEngineStubs && (aiCompiling || (activatedClauses && activatedClauses.length > 0)));
+            const showAiActivatedSection =
+              (!engineActivatedAbilities || engineActivatedAbilities.length === 0 || hasOnlyUnsupportedEngineStubs) &&
+              hasAiFallbackUi &&
+              !showEngineActivatedSection;
+            return (
+              <>
+                {/* Native Engine / Verified AST Activated Abilities ("สั่งใช้" / "เทิร์นละครั้ง สั่งใช้") */}
+                {showEngineActivatedSection && engineActivatedAbilities && (
+                  <div className="rounded-lg border border-amber-400/50 bg-amber-950/25 p-2.5 space-y-2 text-[11px]">
+                    <p className="font-bold text-amber-200 flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-amber-400" />
+                      ความสามารถสั่งใช้ (Activated Abilities)
+                    </p>
+                    <div className="space-y-2">
+                      {engineActivatedAbilities.map(ability => (
+                        <div
+                          key={`${ability.sourceInstanceId}:${ability.abilityIndex}`}
+                          className="rounded-lg border border-slate-700/80 bg-slate-950/75 p-2 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="rounded border border-emerald-400/60 bg-emerald-950/60 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
+                              {ability.label}
+                            </span>
+                            {ability.isOncePerTurn && (
+                              <span className="rounded border border-amber-400/60 bg-amber-950/60 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                                เทิร์นละครั้ง
+                              </span>
+                            )}
+                            {ability.usedThisTurn && (
+                              <span className="rounded border border-red-400/60 bg-red-950/70 px-1.5 py-0.5 text-[9px] font-bold text-red-200">
+                                ใช้แล้วเทิร์นนี้
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-200 leading-relaxed whitespace-pre-line">{ability.sourceText}</p>
+                          <button
+                            type="button"
+                            disabled={!ability.canActivate || !onActivateEngineAbility}
+                            onClick={() => onActivateEngineAbility?.(ability)}
+                            className="w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-400 disabled:border disabled:border-slate-700 px-3 py-2 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            {ability.usedThisTurn
+                              ? 'ใช้ความสามารถไปแล้วเทิร์นนี้'
+                              : `สั่งใช้ความสามารถ (${ability.label})`}
+                          </button>
+                          {!ability.canActivate && ability.blockedReason && !ability.usedThisTurn && (
+                            <p className="text-[10px] text-amber-300/90">{ability.blockedReason}</p>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                    <p className="text-[10px] text-slate-200 leading-relaxed whitespace-pre-line">{ability.sourceText}</p>
-                    <button
-                      type="button"
-                      disabled={!ability.canActivate || !onActivateEngineAbility}
-                      onClick={() => onActivateEngineAbility?.(ability)}
-                      className="w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-400 disabled:border disabled:border-slate-700 px-3 py-2 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      {ability.usedThisTurn
-                        ? 'ใช้ความสามารถไปแล้วเทิร์นนี้'
-                        : `สั่งใช้ความสามารถ (${ability.label})`}
-                    </button>
-                    {!ability.canActivate && ability.blockedReason && !ability.usedThisTurn && (
-                      <p className="text-[10px] text-amber-300/90">{ability.blockedReason}</p>
-                    )}
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
+                )}
 
-          {/* Phase 10: AI Activated Abilities ("สั่งใช้" / "เทิร์นละครั้ง") on Field Cards */}
-          {(!engineActivatedAbilities || engineActivatedAbilities.length === 0) &&
-            (aiCompiling || (activatedClauses && activatedClauses.length > 0) || aiActivationMessage) && (
-            <div className="rounded-lg border border-sky-500/40 bg-sky-950/30 p-2.5 space-y-2 text-[11px]">
-              <p className="font-bold text-sky-200 flex items-center gap-1.5">
-                <Zap className="w-3.5 h-3.5 text-amber-400" />
-                ความสามารถสั่งใช้บนสนาม (Activated Abilities)
-              </p>
-              {aiCompiling && (
-                <p className="flex items-center gap-1.5 text-[11px] text-sky-300">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  กำลังวิเคราะห์ความสามารถสั่งใช้ด้วย AI...
-                </p>
-              )}
-              {aiActivationMessage && !aiCompiling && (
-                <div className="space-y-1.5">
-                  <p className="text-[10px] text-amber-200">{aiActivationMessage}</p>
-                  {onRetryAiCompile && (
-                    <button
-                      type="button"
-                      onClick={onRetryAiCompile}
-                      className="rounded-lg border border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/70 px-2.5 py-1 text-[10px] font-bold text-sky-100 transition"
-                    >
-                      ลองให้ AI แปลอีกครั้ง
-                    </button>
-                  )}
-                </div>
-              )}
-              {activatedClauses && activatedClauses.length > 0 && (
-                <div className="space-y-2">
-                  {activatedClauses.map(entry => (
-                    <div
-                      key={entry.clauseIndex}
-                      className="rounded-lg border border-slate-700/80 bg-slate-950/70 p-2 space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center gap-1">
-                        {entry.isOncePerTurn && (
-                          <span className="rounded border border-amber-400/60 bg-amber-950/60 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
-                            เทิร์นละครั้ง
-                          </span>
-                        )}
-                        {entry.usedThisTurn && (
-                          <span className="rounded border border-red-400/60 bg-red-950/70 px-1.5 py-0.5 text-[9px] font-bold text-red-200">
-                            ใช้แล้วเทิร์นนี้
-                          </span>
+                {/* Phase 10: AI Activated Abilities ("สั่งใช้" / "เทิร์นละครั้ง") on Field Cards */}
+                {showAiActivatedSection && (
+                  <div className="rounded-lg border border-sky-500/40 bg-sky-950/30 p-2.5 space-y-2 text-[11px]">
+                    <p className="font-bold text-sky-200 flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-amber-400" />
+                      ความสามารถสั่งใช้บนสนาม (Activated Abilities)
+                    </p>
+                    {aiCompiling && (
+                      <p className="flex items-center gap-1.5 text-[11px] text-sky-300">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        กำลังวิเคราะห์ความสามารถสั่งใช้ด้วย AI...
+                      </p>
+                    )}
+                    {aiActivationMessage && !aiCompiling && (
+                      <div className="space-y-1.5">
+                        <p className="text-[10px] text-amber-200">{aiActivationMessage}</p>
+                        {onRetryAiCompile && (
+                          <button
+                            type="button"
+                            onClick={onRetryAiCompile}
+                            className="rounded-lg border border-sky-400/50 bg-sky-900/50 hover:bg-sky-800/70 px-2.5 py-1 text-[10px] font-bold text-sky-100 transition"
+                          >
+                            ลองให้ AI แปลอีกครั้ง
+                          </button>
                         )}
                       </div>
-                      <p className="text-[10px] text-slate-200 leading-relaxed">{entry.sourceText}</p>
-                      <button
-                        type="button"
-                        disabled={!entry.canActivate || !onActivateAiClause}
-                        onClick={() => onActivateAiClause?.(entry.clauseIndex)}
-                        className="w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-400 disabled:border disabled:border-slate-700 px-3 py-1.5 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        {entry.usedThisTurn
-                          ? 'สั่งใช้ความสามารถ (ใช้แล้วเทิร์นนี้)'
-                          : 'สั่งใช้ความสามารถ'}
-                      </button>
-                      {!entry.canActivate && entry.disabledReason && !entry.usedThisTurn && (
-                        <p className="text-[10px] text-amber-300/90">{entry.disabledReason}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                    )}
+                    {activatedClauses && activatedClauses.length > 0 && (
+                      <div className="space-y-2">
+                        {activatedClauses.map(entry => (
+                          <div
+                            key={entry.clauseIndex}
+                            className="rounded-lg border border-slate-700/80 bg-slate-950/70 p-2 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-1">
+                              {entry.isOncePerTurn && (
+                                <span className="rounded border border-amber-400/60 bg-amber-950/60 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                                  เทิร์นละครั้ง
+                                </span>
+                              )}
+                              {entry.usedThisTurn && (
+                                <span className="rounded border border-red-400/60 bg-red-950/70 px-1.5 py-0.5 text-[9px] font-bold text-red-200">
+                                  ใช้แล้วเทิร์นนี้
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-200 leading-relaxed">{entry.sourceText}</p>
+                            <button
+                              type="button"
+                              disabled={!entry.canActivate || !onActivateAiClause}
+                              onClick={() => onActivateAiClause?.(entry.clauseIndex)}
+                              className="w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-400 disabled:border disabled:border-slate-700 px-3 py-1.5 text-xs font-black text-slate-950 flex items-center justify-center gap-1.5 transition"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              {entry.usedThisTurn
+                                ? 'สั่งใช้ความสามารถ (ใช้แล้วเทิร์นนี้)'
+                                : 'สั่งใช้ความสามารถ'}
+                            </button>
+                            {!entry.canActivate && entry.disabledReason && !entry.usedThisTurn && (
+                              <p className="text-[10px] text-amber-300/90">{entry.disabledReason}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {/* Phase 11.2b: Duo Status declaration (Rulebook Ver. 3.2 pp. 20–21) */}
           {duoPartners && duoPartners.length > 0 && onDeclareDuo && (

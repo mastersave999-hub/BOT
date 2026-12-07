@@ -16,7 +16,7 @@ import { redactLifeCardsForViewer } from '../src/engine/multiplayer';
 import { getReactionEligibility, passReactionPriority, queueReactionCard } from '../src/engine/reactionEngine';
 import { findDestructionReplacementCandidates, resolveDestructionReplacement } from '../src/engine/replacement';
 import { resolvePendingInteractiveTrigger } from '../src/engine/triggerEngine';
-import { executeDrawPhase } from '../src/engine/turnEngine';
+import { executeDrawPhase, finishEndPhaseTurn } from '../src/engine/turnEngine';
 import { normalizeCardText, validateCompiledAst } from '../src/engine/ai/effectAst';
 import { EffectCache, InMemoryLruEffectCacheStore } from '../src/engine/ai/effectCache';
 import { analyzeAstClauseRequirements, isActivatedAstClause } from '../src/engine/ai/astEngineAdapter';
@@ -958,6 +958,219 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       const detachedRicky = destroyHostFirst.state.players.p2.hell.find(c => c.instanceId === rickyHand.instanceId);
       expect(detachedRicky).toBeDefined();
       expect(detachedRicky?.card.subtype).toBe('React');
+    });
+  });
+
+  // =========================================================================
+  // 6. Hotfix — UI Activated Ability Button Wiring for Tier 2 Static / Verified ASTs
+  // =========================================================================
+  describe('6. Hotfix — UI Activated Ability Button Wiring for Tier 2 Static / Verified ASTs', () => {
+    it('BT07-008 (ตำรวจไซบอร์ค จ่านิ่ง): enables "สั่งใช้ความสามารถ" button in CardDetailModal, resolves OPPONENT_HAND_REVEAL_TO_DECK_TOP, enforces once-per-turn / blanking / hospital / hand rules', async () => {
+      const janin = makeInstance(realCard('BT07-008'), 'bt07-008-ui', 'p1');
+      const oppHidden = makeFillerAvatar('opp-h1', 'p2', { name: 'การ์ดซ่อน' });
+      const oppDeckTop = makeFillerAvatar('opp-d1', 'p2', { name: 'จั่วจากเด็ค' });
+
+      const state = makeState(
+        { avatarZone: [janin] },
+        { hand: [oppHidden], deck: [oppDeckTop] }
+      );
+
+      // 1) In Main Phase on avatarZone: deriveLegalActivatedAbilities marks BT07-008 ready via AI_AST
+      const abilities = deriveLegalActivatedAbilities(state, 'p1', janin, 'avatarZone');
+      expect(abilities).toHaveLength(1);
+      expect(abilities[0].executionTier).toBe('AI_AST');
+      expect(abilities[0].aiClauseIndex).toBe(0);
+      expect(abilities[0].isOncePerTurn).toBe(true);
+      expect(abilities[0].usedThisTurn).toBe(false);
+      expect(abilities[0].canActivate).toBe(true);
+      expect(abilities[0].blockedReason).toBeUndefined();
+
+      // 2) CardDetailModal renders enabled clickable button WITHOUT disabled warning
+      const modalHtmlBefore = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: janin,
+          onClose: () => {},
+          engineActivatedAbilities: abilities,
+          onActivateEngineAbility: () => {}
+        })
+      );
+      expect(modalHtmlBefore).toContain('ความสามารถสั่งใช้ (Activated Abilities)');
+      expect(modalHtmlBefore).toContain('สั่งใช้ความสามารถ (เทิร์นละครั้ง สั่งใช้)');
+      expect(modalHtmlBefore).not.toContain('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
+      expect(modalHtmlBefore).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?สั่งใช้ความสามารถ/);
+
+      // 3) Clicking/executing via Playmat's Tier 2 Static AST path resolves effect and marks once-per-turn used
+      const staticAst = getVerifiedStaticAst(janin.card)!;
+      expect(staticAst).not.toBeNull();
+      const exec = await attemptActivatedClauseExecution(state, janin, abilities[0].aiClauseIndex!, {
+        actorId: 'p1',
+        ast: toRawAiEffectAst(staticAst),
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(exec.outcome).toBe('EXECUTED');
+      if (exec.outcome !== 'EXECUTED') return;
+      expect(exec.state.pendingModalChoice?.kind).toBe('OPPONENT_HAND_REVEAL_TO_DECK_TOP');
+      const liveJaninAfter = exec.state.players.p1.avatarZone.find(c => c.instanceId === janin.instanceId)!;
+      expect(liveJaninAfter.aiActivatedClausesThisTurn).toEqual([0]);
+
+      // Modal settled cleanly after opponent finishes choice; once-per-turn remains locked this turn
+      const afterChoice = resolveModalChoice(
+        exec.state,
+        'p2',
+        1,
+        exec.state.pendingModalChoice!.expectedRevision
+      );
+      expect(afterChoice.ok).toBe(true);
+      const abilitiesUsed = deriveLegalActivatedAbilities(afterChoice.state, 'p1', liveJaninAfter, 'avatarZone');
+      expect(abilitiesUsed[0].usedThisTurn).toBe(true);
+      expect(abilitiesUsed[0].canActivate).toBe(false);
+
+      const modalHtmlAfter = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: liveJaninAfter,
+          onClose: () => {},
+          engineActivatedAbilities: abilitiesUsed,
+          onActivateEngineAbility: () => {}
+        })
+      );
+      expect(modalHtmlAfter).toContain('ใช้แล้วเทิร์นนี้');
+      expect(modalHtmlAfter).toContain('ใช้ความสามารถไปแล้วเทิร์นนี้');
+
+      // 4) In hand: deriveLegalActivatedAbilities returns [] (never turns field abilities into ACTIVATE_HAND)
+      const inHandState = makeState({ hand: [janin] });
+      expect(deriveLegalActivatedAbilities(inHandState, 'p1', janin, 'hand')).toEqual([]);
+
+      // 5) When blanked or under hospitalRestrict: disabled with rule reason (NOT unsupported warning)
+      const blankedState = makeState({
+        avatarZone: [{ ...janin, abilitiesBlankedUntilTurnNumber: 3 }]
+      });
+      const blankedAbilities = deriveLegalActivatedAbilities(blankedState, 'p1', blankedState.players.p1.avatarZone[0], 'avatarZone');
+      expect(blankedAbilities[0].canActivate).toBe(false);
+      expect(blankedAbilities[0].blockedReason).toBeTruthy();
+      expect(blankedAbilities[0].blockedReason).not.toBe('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
+
+      const hospitalRestrictedState = makeState({
+        avatarZone: [janin],
+        hospitalRestrictedCardNamesThisTurn: {
+          [realCard('BT07-008').name]: 3
+        }
+      });
+      const restrictedAbilities = deriveLegalActivatedAbilities(hospitalRestrictedState, 'p1', janin, 'avatarZone');
+      expect(restrictedAbilities[0].canActivate).toBe(false);
+      expect(restrictedAbilities[0].blockedReason).toContain('โรงบาล');
+      expect(restrictedAbilities[0].blockedReason).not.toBe('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
+    });
+
+    it('PRMO-050 (โรงบาล): enables Land Magic button for both players on their own Main Phase, handles Cost NEEDS_INPUT & execution, and blocks when hand is empty', async () => {
+      const hospital = makeInstance(realCard('PRMO-050'), 'prmo-050-ui', 'p1');
+      const p1Cost = makeFillerAvatar('p1-cost', 'p1', { name: 'การ์ดทิ้ง' });
+      const p1HellLow = makeFillerAvatar('p1-hell-low', 'p1', { name: 'ตำรวจในนรก', cost: 2 });
+      const p2Cost = makeFillerAvatar('p2-cost', 'p2', { name: 'การ์ดทิ้ง P2' });
+      const p2HellLow = makeFillerAvatar('p2-hell-low', 'p2', { name: 'ตำรวจ P2', cost: 2 });
+
+      const readyState = makeState(
+        { hand: [p1Cost], hell: [p1HellLow] },
+        { hand: [p2Cost], hell: [p2HellLow] },
+        { landMagicZone: hospital }
+      );
+
+      const abilities = deriveLegalActivatedAbilities(readyState, 'p1', hospital, 'landMagicZone');
+      expect(abilities).toHaveLength(1);
+      expect(abilities[0].executionTier).toBe('AI_AST');
+      expect(abilities[0].aiClauseIndex).toBe(0);
+      expect(abilities[0].canActivate).toBe(true);
+      expect(abilities[0].blockedReason).toBeUndefined();
+
+      const modalHtml = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: hospital,
+          onClose: () => {},
+          engineActivatedAbilities: abilities,
+          onActivateEngineAbility: () => {}
+        })
+      );
+      expect(modalHtml).toContain('สั่งใช้ความสามารถ (เทิร์นละครั้ง สั่งใช้)');
+      expect(modalHtml).not.toContain('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
+      expect(modalHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?สั่งใช้ความสามารถ/);
+
+      const staticAst = toRawAiEffectAst(getVerifiedStaticAst(hospital.card)!);
+
+      // Step A: Clicking without Cost yet yields NEEDS_INPUT for discard_from_hand
+      const needsInput = await attemptActivatedClauseExecution(readyState, hospital, abilities[0].aiClauseIndex!, {
+        actorId: 'p1',
+        ast: staticAst,
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(needsInput.outcome).toBe('NEEDS_INPUT');
+      if (needsInput.outcome !== 'NEEDS_INPUT') return;
+      expect(needsInput.requirements.costPrompt?.kind).toBe('discard_from_hand');
+
+      // Step B: Submitting Cost executes recovery & marks once-per-turn used on Land Magic
+      const executed = await attemptActivatedClauseExecution(readyState, hospital, abilities[0].aiClauseIndex!, {
+        actorId: 'p1',
+        ast: staticAst,
+        costInstanceIds: [p1Cost.instanceId],
+        cache: emptyCache,
+        fetchCompile: throwingFetchCompile
+      });
+      expect(executed.outcome).toBe('EXECUTED');
+      if (executed.outcome !== 'EXECUTED') return;
+      expect(executed.state.landMagicZone?.aiActivatedClausesThisTurn).toEqual([0]);
+      expect(executed.state.players.p1.hand.map(c => c.instanceId)).toContain(p1HellLow.instanceId);
+
+      const abilitiesAfter = deriveLegalActivatedAbilities(executed.state, 'p1', executed.state.landMagicZone!, 'landMagicZone');
+      expect(abilitiesAfter[0].usedThisTurn).toBe(true);
+      expect(abilitiesAfter[0].canActivate).toBe(false);
+
+      // Step C: Shared Land Magic on p2's Main Phase after turn advance -> enabled for p2 too
+      const p2TurnState = executeDrawPhase(finishEndPhaseTurn({ ...executed.state, currentPhase: 'END' }));
+      expect(p2TurnState.currentTurnPlayerIndex).toBe(1);
+      expect(p2TurnState.currentPhase).toBe('MAIN');
+      const p2Abilities = deriveLegalActivatedAbilities(p2TurnState, 'p2', p2TurnState.landMagicZone!, 'landMagicZone');
+      expect(p2Abilities).toHaveLength(1);
+      expect(p2Abilities[0].executionTier).toBe('AI_AST');
+      expect(p2Abilities[0].canActivate).toBe(true);
+
+      // Step D: Insufficient hand Cost disables button with specific Cost reason (not unsupported warning)
+      const emptyHandState = makeState(
+        { hand: [], hell: [p1HellLow] },
+        {},
+        { landMagicZone: hospital }
+      );
+      const noCostAbilities = deriveLegalActivatedAbilities(emptyHandState, 'p1', hospital, 'landMagicZone');
+      expect(noCostAbilities[0].canActivate).toBe(false);
+      expect(noCostAbilities[0].blockedReason).toContain('Cost');
+      expect(noCostAbilities[0].blockedReason).not.toBe('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
+    });
+
+    it('keeps genuinely unsupported MANUAL activated cards disabled with "ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ"', () => {
+      const manualCard: Card = {
+        ...realCard('BT01-007'),
+        printId: 'TEST-MANUAL-ACTIVATED',
+        name: 'การ์ด Manual ทดสอบ',
+        mainEffect: 'สั่งใช้ : ดำเนินการพิเศษที่เอนจินยังไม่รองรับ'
+      };
+      const manualInst = makeInstance(manualCard, 'manual-act-1', 'p1');
+      const state = makeState({ avatarZone: [manualInst] });
+
+      const abilities = deriveLegalActivatedAbilities(state, 'p1', manualInst, 'avatarZone');
+      expect(abilities).toHaveLength(1);
+      expect(abilities[0].executionTier).toBeUndefined();
+      expect(abilities[0].canActivate).toBe(false);
+      expect(abilities[0].blockedReason).toBe('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
+
+      const modalHtml = renderToStaticMarkup(
+        React.createElement(CardDetailModal, {
+          cardInstance: manualInst,
+          onClose: () => {},
+          engineActivatedAbilities: abilities,
+          onActivateEngineAbility: () => {}
+        })
+      );
+      expect(modalHtml).toContain('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
+      expect(modalHtml).toMatch(/<button[^>]*disabled=""[^>]*>/);
     });
   });
 });

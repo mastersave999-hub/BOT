@@ -6,6 +6,10 @@ import { classifyCard } from './hybridMode';
 import { matchesCardName, parseCardNameRules, parseCardText, type CardTextCondition, type CardTextEffect, type CardTextSelector, type CardTextZone, type ParsedCardTextClause } from './cardTextAdapter';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
 import { getLegalDuoPartnerIds } from './combatKeywords';
+import type { AiEffectAst } from './ai/effectAst';
+import { analyzeAstClauseRequirements, isActivatedAstClause } from './ai/astEngineAdapter';
+import { getRuntimeExecutionMode, modeAllowsAutoExecution, peekRuntimeCompileStatus } from './ai/runtimeFallback';
+import { getVerifiedStaticAst, toRawAiEffectAst } from './ai/verifiedStaticAsts';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -58,6 +62,8 @@ export interface LegalActivatedAbility {
   blockedReason?: string;
   costSpec: ActivatedAbilityCostSpec | null;
   targetSpec: ActivatedAbilityTargetSpec | null;
+  executionTier?: 'ENGINE' | 'AI_AST';
+  aiClauseIndex?: number;
 }
 
 const HAND_ACTION_LABELS: Record<HandActionKind, string> = {
@@ -516,13 +522,86 @@ export function deriveLegalActivatedAbilities(
   const sourceCard = liveCard ?? sourceCardInput;
   if (!isLandMagic && sourceCard.controllerId !== playerId) return [];
 
+  const isVerified = classifyCard(sourceCard.card).status === 'VERIFIED_WORKING';
+  if (!isVerified && state.ruleMode !== 'AUTO_STRICT') {
+    const modeAllowed = modeAllowsAutoExecution(getRuntimeExecutionMode(sourceCard.card.printId));
+    const staticAst = modeAllowed ? getVerifiedStaticAst(sourceCard.card) : null;
+    const peek = modeAllowed && !staticAst ? peekRuntimeCompileStatus(sourceCard.card) : null;
+    const tier2Ast: AiEffectAst | null = staticAst
+      ? toRawAiEffectAst(staticAst)
+      : (peek?.status === 'COMPILE_CANDIDATE' && peek.ast ? peek.ast : null);
+    if (tier2Ast) {
+      const aiResults: LegalActivatedAbility[] = [];
+      for (let clauseIndex = 0; clauseIndex < tier2Ast.clauses.length; clauseIndex += 1) {
+        const aiClause = tier2Ast.clauses[clauseIndex];
+        if (!isActivatedAstClause(aiClause)) continue;
+        const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(aiClause.sourceText);
+        const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(aiClause.sourceText);
+        const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(aiClause.sourceText);
+        const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก\s*Magic Zone/.test(aiClause.sourceText);
+        if (sourceZone === 'hand' && !isHandActivation) continue;
+        if (sourceZone !== 'hand' && isHandActivation) continue;
+        if (sourceZone === 'hell' && !isHellActivation) continue;
+        if (sourceZone !== 'hell' && isHellActivation) continue;
+        if (sourceZone === 'darkDimension' && !isDarkDimensionActivation) continue;
+        if (sourceZone !== 'darkDimension' && isDarkDimensionActivation) continue;
+        if (isMagicZoneActivation && sourceZone !== 'magicZone') continue;
+
+        const req = analyzeAstClauseRequirements(state, tier2Ast, clauseIndex, {
+          actorId: playerId,
+          sourceInstanceId: sourceCard.instanceId,
+          sourceCardType: sourceCard.card.type
+        });
+        const label = req.isOncePerTurn
+          ? 'เทิร์นละครั้ง สั่งใช้'
+          : isHellActivation
+            ? 'สั่งใช้จากนรก'
+            : isHandActivation
+              ? 'สั่งใช้จากมือ'
+              : isDarkDimensionActivation
+                ? 'สั่งใช้จากมิติมืด'
+                : isMagicZoneActivation
+                  ? 'สั่งใช้จาก Magic Zone'
+                  : 'สั่งใช้';
+        let canActivate = false;
+        let blockedReason: string | undefined;
+        if (blockedByPendingChoice(state)) {
+          blockedReason = 'รอแก้ผลหรือเลือกการ์ดอื่นอยู่';
+        } else if (req.status === 'UNSUPPORTED') {
+          blockedReason = 'ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ';
+        } else if (req.status === 'UNAVAILABLE') {
+          blockedReason = req.usedThisTurn
+            ? 'ใช้ความสามารถนี้ไปแล้วในเทิร์นนี้ (เทิร์นละครั้ง)'
+            : (req.reason ?? 'ยังไม่สามารถสั่งใช้ความสามารถนี้ได้');
+        } else {
+          canActivate = true;
+        }
+        aiResults.push({
+          abilityIndex: clauseIndex,
+          aiClauseIndex: clauseIndex,
+          executionTier: 'AI_AST',
+          sourceInstanceId: sourceCard.instanceId,
+          sourceZone,
+          label,
+          sourceText: aiClause.sourceText,
+          isOncePerTurn: req.isOncePerTurn,
+          usedThisTurn: req.usedThisTurn,
+          canActivate,
+          ...(canActivate ? {} : { blockedReason }),
+          costSpec: null,
+          targetSpec: null
+        });
+      }
+      return aiResults;
+    }
+  }
+
   const parsed = parseCardText(sourceCard.card);
   const activatedClauses = sourceCard.registeredActivatedAbilities?.length
     ? sourceCard.registeredActivatedAbilities
     : parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED');
   if (activatedClauses.length === 0) return [];
 
-  const isVerified = classifyCard(sourceCard.card).status === 'VERIFIED_WORKING';
   const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
   const results: LegalActivatedAbility[] = [];
 

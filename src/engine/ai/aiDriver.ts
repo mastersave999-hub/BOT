@@ -1390,7 +1390,7 @@ export function applyHandAction(
   const aiName = ai.name;
 
   if (handCard.card.type === 'Avatar' && kind === 'ACTIVATE_HAND') {
-    const abilities = deriveLegalActivatedAbilities(state, aiPlayerId, handCard, 'hand').filter(a => a.canActivate);
+    const abilities = deriveLegalActivatedAbilities(state, aiPlayerId, handCard, 'hand').filter(a => a.canActivate && a.executionTier !== 'AI_AST');
     const ability = abilities[0];
     if (!ability) return null;
     const sacrificeIds = ability.costSpec?.kind === 'optional_servant_sacrifice'
@@ -1708,9 +1708,9 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
     ...ai.magicZone.map(card => ({ card, zone: 'magicZone' as const })),
     ...(state.landMagicZone ? [{ card: state.landMagicZone, zone: 'landMagicZone' as const }] : [])
   ];
-  for (const { card, zone } of sources) {
+    for (const { card, zone } of sources) {
     const abilities: LegalActivatedAbility[] = deriveLegalActivatedAbilities(state, aiPlayerId, card, zone)
-      .filter(ability => ability.canActivate);
+      .filter(ability => ability.canActivate && ability.executionTier !== 'AI_AST');
     for (const ability of abilities) {
       let costInstanceIds: string[] = [];
       let targetInstanceIds: string[] = [];

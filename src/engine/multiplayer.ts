@@ -469,7 +469,21 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
   const topGuessPending = incoming.pendingTopDeckGuess;
   if (deckChoicePending && (deckChoicePending.actorId !== senderPlayerId || deckChoicePending.authorizedViewerId !== senderPlayerId)) return false;
   if (hellChoicePending && (hellChoicePending.actorId !== senderPlayerId || hellChoicePending.authorizedViewerId !== senderPlayerId)) return false;
-  if (modalChoicePending && (modalChoicePending.actorId !== senderPlayerId || modalChoicePending.authorizedViewerId !== senderPlayerId || modalChoicePending.playerId !== senderPlayerId || !modalChoicePending.options.some(opt => opt.legal))) return false;
+  const isOpponentHandRevealModal =
+    modalChoicePending?.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP' &&
+    modalChoicePending.actorId === senderPlayerId &&
+    modalChoicePending.playerId !== senderPlayerId &&
+    modalChoicePending.authorizedViewerId === modalChoicePending.playerId;
+  if (
+    modalChoicePending &&
+    (
+      (!isOpponentHandRevealModal &&
+        (modalChoicePending.actorId !== senderPlayerId ||
+          modalChoicePending.authorizedViewerId !== senderPlayerId ||
+          modalChoicePending.playerId !== senderPlayerId)) ||
+      !modalChoicePending.options.some(opt => opt.legal)
+    )
+  ) return false;
   if (topGuessPending && (topGuessPending.actorId !== senderPlayerId || topGuessPending.casterPlayerId !== senderPlayerId || !Number.isSafeInteger(topGuessPending.expectedRevision) || !Array.isArray(topGuessPending.allowedGuesses) || topGuessPending.allowedGuesses.length === 0)) return false;
   const needsPlayedSource = (deckChoicePending && deckChoicePending.deckOwnerId !== senderPlayerId) ||
     (hellChoicePending && hellChoicePending.playerId !== senderPlayerId);

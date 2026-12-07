@@ -110,6 +110,7 @@ import {
   type AiTriggerEvent,
   type AiAvatarTriggerEvent
 } from '../../engine/ai/runtimeFallback';
+import { getVerifiedStaticAst, toRawAiEffectAst } from '../../engine/ai/verifiedStaticAsts';
 import type { AiEffectAst } from '../../engine/ai/effectAst';
 import { analyzeAstClauseRequirements, executeAstClause, findActiveFieldSource } from '../../engine/ai/astEngineAdapter';
 import { AiInteractivePromptModal, type PendingAiInteractivePrompt } from './AiInteractivePromptModal';
@@ -955,7 +956,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       found.zone === 'avatarZone' ||
       found.zone === 'constructZone' ||
       found.zone === 'landMagicZone';
-    if (!isFieldCard || found.instance.controllerId !== meId) return undefined;
+    if (!isFieldCard || (found.zone !== 'landMagicZone' && found.instance.controllerId !== meId)) return undefined;
     return found;
   }, [gameState, liveInspectedCard, meId]);
 
@@ -977,7 +978,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     const zone = findCardZoneForActivation(gameState, liveInspectedCard.instanceId);
     if (!zone) return [];
     return deriveLegalActivatedAbilities(gameState, meId, liveInspectedCard, zone);
-  }, [gameState, liveInspectedCard, meId]);
+  }, [gameState, inspectedAiAst, liveInspectedCard, meId]);
 
   useEffect(() => {
     if (!liveInspectedCard || !inspectedFieldSource || activeRuleMode !== 'HYBRID' || !shouldAttemptAiResolution(liveInspectedCard.card)) {
@@ -2135,7 +2136,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     selection?: { costInstanceIds: string[]; selectedTargetIds: string[]; selectedModalOptionIndex?: number; diceRollResults?: number[] }
   ) => {
     const logType = source.card.type === 'Construct' ? 'CONSTRUCT' : source.card.type === 'Magic' ? 'MAGIC_LAND' : 'ABILITY';
-    void attemptActivatedClauseExecution(gameState, source, clauseIndex, {
+    const liveBase = latestGameStateRef.current;
+    void attemptActivatedClauseExecution(liveBase, source, clauseIndex, {
       actorId: meId,
       ast,
       ...(selection?.costInstanceIds.length ? { costInstanceIds: selection.costInstanceIds } : {}),
@@ -2178,8 +2180,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         return;
       }
       if (outcome.outcome === 'EXECUTED') {
+        const currentLive = latestGameStateRef.current.id === liveBase.id ? latestGameStateRef.current : liveBase;
         const abilityWindow = openReactionWindow(
-          gameState,
+          currentLive,
           {
             type: 'ABILITY_USED',
             actorId: meId,
@@ -2199,17 +2202,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               : {})
           }
         );
-        if (abilityWindow !== gameState) {
+        if (abilityWindow !== currentLive) {
           setInspectedCard(null);
           setGameState(abilityWindow);
           showNotification(`สั่งใช้ความสามารถ "${source.card.name}" — เปิด Reaction Window`);
           return;
         }
+        setInspectedCard(null);
         const diceLog = selection?.diceRollResults?.length
           ? [`🎲 ${me.name} ทอยลูกเต๋าได้ [${selection.diceRollResults.join(', ')}]`]
           : [];
-        const logged = appendLogs(outcome.state, [...diceLog, ...outcome.logs], logType);
-        setGameState(openAvatarSummonedWindowForNewAvatars(gameState, logged));
+        const logged = appendLogs(outcome.state, [...diceLog, ...outcome.logs], logType, meId);
+        setGameState(openAvatarSummonedWindowForNewAvatars(currentLive, logged));
         showNotification(`สั่งใช้ความสามารถ "${source.card.name}" สำเร็จ`);
       }
     });
@@ -2310,6 +2314,21 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const startActivateEngineAbility = (sourceCard: CardInstance, ability: LegalActivatedAbility) => {
     if (!ability.canActivate) {
       showNotification(ability.blockedReason ?? 'ยังไม่สามารถสั่งใช้ความสามารถนี้ได้');
+      return;
+    }
+    if (ability.executionTier === 'AI_AST') {
+      const clauseIndex = ability.aiClauseIndex ?? ability.abilityIndex;
+      const staticAst = getVerifiedStaticAst(sourceCard.card);
+      const ast = staticAst
+        ? toRawAiEffectAst(staticAst)
+        : (inspectedAiAst?.instanceId === sourceCard.instanceId
+          ? inspectedAiAst.ast
+          : peekRuntimeCompileStatus(sourceCard.card).ast);
+      if (!ast) {
+        showNotification('ไม่พบข้อมูลความสามารถที่ผ่านการตรวจสอบของการ์ดนี้');
+        return;
+      }
+      executeAiActivatedAction(sourceCard, ast, clauseIndex);
       return;
     }
     const needsModal =
