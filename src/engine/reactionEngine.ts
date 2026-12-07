@@ -1055,20 +1055,25 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
       canceledTarget = { instanceId: target.sourceCardId, kind: 'CHAIN_ENTRY' };
     }
   }
-  if (cancelsPlayedMagic && entry.respondedTo.type === 'MAGIC_PLAYED' && entry.respondedTo.sourceInstanceId) {
-    const targetId = entry.respondedTo.sourceInstanceId;
-    const chainIndex = chain.findIndex(item => item.entryType === 'REACT_MAGIC' && item.sourceCard.instanceId === targetId &&
-      canCancelMagicCard(entry.sourceCard.card.mainEffect ?? '', item.sourceCard.card));
-    const canceledEntry = chain[chainIndex];
-    if (canceledEntry?.entryType === 'REACT_MAGIC' && !isRuleTextProtected(canceledEntry.sourceCard.card)) {
-      chain = chain.filter((_, index) => index !== chainIndex);
-      nextState = sendResolvedMagicToHell(nextState, canceledEntry.playerId, canceledEntry.sourceCard);
-      canceledTarget = { instanceId: targetId, kind: 'CHAIN_ENTRY' };
-    } else if (pendingAction?.type === 'RESOLVE_MAGIC' && pendingAction.sourceCard.instanceId === targetId &&
-      canCancelMagicCard(entry.sourceCard.card.mainEffect ?? '', pendingAction.sourceCard.card) && !isRuleTextProtected(pendingAction.sourceCard.card)) {
-      nextState = sendResolvedMagicToHell(nextState, pendingAction.actorId, pendingAction.sourceCard);
-      pendingAction = undefined;
-      canceledTarget = { instanceId: targetId, kind: 'MAGIC_PLAY' };
+  if (cancelsPlayedMagic && entry.respondedTo.type === 'MAGIC_PLAYED') {
+    const fallbackChainMagic = [...chain].reverse().find(item => item.entryType === 'REACT_MAGIC');
+    const targetId = entry.respondedTo.sourceInstanceId ??
+      (fallbackChainMagic?.entryType === 'REACT_MAGIC' ? fallbackChainMagic.sourceCard.instanceId : undefined) ??
+      (pendingAction?.type === 'RESOLVE_MAGIC' ? pendingAction.sourceCard.instanceId : undefined);
+    if (targetId) {
+      const chainIndex = chain.findIndex(item => item.entryType === 'REACT_MAGIC' && item.sourceCard.instanceId === targetId &&
+        canCancelMagicCard(entry.sourceCard.card.mainEffect ?? '', item.sourceCard.card));
+      const canceledEntry = chain[chainIndex];
+      if (canceledEntry?.entryType === 'REACT_MAGIC' && !isRuleTextProtected(canceledEntry.sourceCard.card)) {
+        chain = chain.filter((_, index) => index !== chainIndex);
+        nextState = sendResolvedMagicToHell(nextState, canceledEntry.playerId, canceledEntry.sourceCard);
+        canceledTarget = { instanceId: targetId, kind: 'CHAIN_ENTRY' };
+      } else if (pendingAction?.type === 'RESOLVE_MAGIC' && pendingAction.sourceCard.instanceId === targetId &&
+        canCancelMagicCard(entry.sourceCard.card.mainEffect ?? '', pendingAction.sourceCard.card) && !isRuleTextProtected(pendingAction.sourceCard.card)) {
+        nextState = sendResolvedMagicToHell(nextState, pendingAction.actorId, pendingAction.sourceCard);
+        pendingAction = undefined;
+        canceledTarget = { instanceId: targetId, kind: 'MAGIC_PLAY' };
+      }
     }
   }
 
@@ -1354,13 +1359,15 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
           ? item.sourceCard.instanceId === top.respondedTo.sourceInstanceId
           : item.sourceCardId === top.respondedTo.sourceInstanceId
       );
-    const nextTrigger: ReactionTrigger = (!respondedStillInChain && nextTop?.entryType === 'REACT_MAGIC')
-      ? {
-          type: 'MAGIC_PLAYED',
-          actorId: nextTop.playerId,
-          sourceCardName: nextTop.sourceCard.card.name,
-          sourceInstanceId: nextTop.sourceCard.instanceId
-        }
+    const nextTrigger: ReactionTrigger = !respondedStillInChain
+      ? (nextTop?.entryType === 'REACT_MAGIC'
+          ? {
+              type: 'MAGIC_PLAYED',
+              actorId: nextTop.playerId,
+              sourceCardName: nextTop.sourceCard.card.name,
+              sourceInstanceId: nextTop.sourceCard.instanceId
+            }
+          : (window.rootTrigger ?? window.trigger))
       : top.respondedTo;
     return {
       ok: true,
@@ -1370,6 +1377,7 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
         ...guardedResolvedState,
         reactionWindow: {
           ...window,
+          pendingAction,
           rootTrigger: window.rootTrigger ?? window.trigger,
           rootTimingPassedPlayerIds,
           trigger: nextTrigger,

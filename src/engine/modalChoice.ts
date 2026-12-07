@@ -360,6 +360,17 @@ export function resolveModalChoice(
         }
         next = {
           ...recomputeContinuousEffects(next),
+          pendingHandReveal: {
+            id: `card-reveal-top-${opp.id}-${next.turnNumber}-${next.eventLog.length}-${chosenCard.instanceId}`,
+            kind: 'CARD_REVEAL',
+            viewerId: pending.actorId,
+            targetPlayerId: opp.id,
+            sourceCardName: pending.sourceCardName,
+            cards: [{ ...chosenCard, isFaceUp: true }],
+            totalHandCount: 1,
+            turnNumber: next.turnNumber,
+            expectedRevision: next.stateRevision ?? 0
+          },
           eventLog: [
             ...next.eventLog,
             {

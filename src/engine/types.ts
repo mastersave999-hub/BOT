@@ -702,9 +702,11 @@ export interface DelayedEndPhaseAction {
 
 export interface PendingHandReveal {
   id: string;
+  kind?: 'HAND_REVEAL' | 'DECK_SCOUT' | 'CARD_REVEAL';
   viewerId: string;
   targetPlayerId: string;
   sourceCardName: string;
+  subtitle?: string;
   cards: CardInstance[];
   totalHandCount: number;
   turnNumber: number;

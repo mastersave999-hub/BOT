@@ -51,6 +51,8 @@ import { resolveHellChoice } from '../hellChoice';
 import { resolveModalChoice } from '../modalChoice';
 import { isKd01015EligibleAvatar } from '../modalContinuation';
 import { autoApproveManualOverride, classifyCard } from '../hybridMode';
+import { executeAstClause } from './astEngineAdapter';
+import { peekRuntimeCompileStatus } from './runtimeFallback';
 import { eliminateDeckedOutPlayers, eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, nextPhaseAfterMain, transitionGamePhase } from '../turnEngine';
 import { applyMulligan } from '../mulligan';
 
@@ -963,6 +965,11 @@ function chooseBestCombatTarget(
     const readyShieldAvatars = shieldAvatars.filter(avatar => !avatar.isRested);
 
     for (const defender of opponent.avatarZone) {
+      if (validateAttackTarget(state, attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: opponentId,
+        instanceId: defender.instanceId
+      })) continue;
       const mustHitShield = shieldAvatars.length > 0 && !avatarHasKeyword(defender, 'โล่มนุษย์', state.turnNumber) && !canBypassShield;
       if (mustHitShield) continue;
       const defenderPower = calculateNetPower(defender);
@@ -1048,9 +1055,15 @@ function chooseFallbackAttackTarget(state: GameState, aiPlayerId: string, attack
     if (legalConstruct) {
       return { targetPlayerId: opponentId, targetType: 'CONSTRUCT', targetInstanceId: legalConstruct.instanceId };
     }
-    const weakest = [...opponent.avatarZone].sort((a, b) => calculateNetPower(a) - calculateNetPower(b))[0];
-    if (weakest && !validateAttackTarget(state, attacker.instanceId, { type: 'AVATAR', playerId: opponentId, instanceId: weakest.instanceId })) {
-      return { targetPlayerId: opponentId, targetType: 'AVATAR', targetInstanceId: weakest.instanceId };
+    const weakestLegal = [...opponent.avatarZone]
+      .sort((a, b) => calculateNetPower(a) - calculateNetPower(b))
+      .find(avatar => !validateAttackTarget(state, attacker.instanceId, {
+        type: 'AVATAR',
+        playerId: opponentId,
+        instanceId: avatar.instanceId
+      }));
+    if (weakestLegal) {
+      return { targetPlayerId: opponentId, targetType: 'AVATAR', targetInstanceId: weakestLegal.instanceId };
     }
   }
   return null;
@@ -1072,6 +1085,49 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
       const result = executeCardAbility(nextState, aiPlayerId, action.sourceCard, 'SUMMON_JUTI', targetId);
       nextState = appendEventLog(result.state, result.logs, 'ABILITY', aiPlayerId);
       logs.push(...result.logs);
+      break;
+    }
+    case 'RESOLVE_ABILITY': {
+      if (action.abilityTrigger === 'AI_ACTIVATE') {
+        const peek = peekRuntimeCompileStatus(action.sourceCard.card);
+        if (peek.ast) {
+          const exec = executeAstClause(nextState, peek.ast, action.abilityIndex ?? 0, {
+            actorId: aiPlayerId,
+            sourceInstanceId: action.sourceCard.instanceId,
+            sourceCardType: action.sourceCard.card.type,
+            ...(action.costInstanceIds?.length ? { costInstanceIds: action.costInstanceIds } : {}),
+            ...(action.targetInstanceIds?.length ? { selectedTargetIds: action.targetInstanceIds } : {}),
+            ...(action.selectedModalOptionIndex !== undefined
+              ? { selectedModalOptionIndex: action.selectedModalOptionIndex }
+              : {})
+          });
+          if (exec.ok) {
+            const msg = `AI สั่งใช้ความสามารถของ "${action.sourceCard.card.name}" สำเร็จตาม Rule Book 3.2`;
+            nextState = appendEventLog(exec.state, [msg], 'ABILITY', aiPlayerId);
+            logs.push(msg);
+          } else {
+            logs.push(exec.reason ?? `ไม่สามารถสั่งใช้ความสามารถของ "${action.sourceCard.card.name}" ได้`);
+          }
+        }
+      } else if (action.abilityTrigger === 'CARD_TEXT_ACTIVATE') {
+        const res = activateRegisteredCardTextAbility(nextState, action.sourceCard.instanceId, action.abilityIndex ?? 0, {
+          actorId: aiPlayerId,
+          ...(action.costInstanceIds?.length ? { costInstanceIds: action.costInstanceIds } : {}),
+          ...(action.targetInstanceIds?.length ? { targetInstanceIds: action.targetInstanceIds } : {})
+        });
+        if (res.ok) {
+          const cardLabel = action.sourceCard.nameOverride ?? action.sourceCard.card.name;
+          const msg = `⚡ ${ai.name} สั่งใช้ความสามารถของ "${cardLabel}"`;
+          nextState = appendEventLog(recomputeContinuousAuras(res.state), [msg], 'ABILITY', aiPlayerId);
+          logs.push(msg);
+        } else if (res.reason) {
+          logs.push(res.reason);
+        }
+      } else {
+        const result = executeCardAbility(nextState, aiPlayerId, action.sourceCard, action.abilityTrigger);
+        nextState = appendEventLog(result.state, result.logs, 'ABILITY', aiPlayerId);
+        logs.push(...result.logs);
+      }
       break;
     }
     case 'RESOLVE_MAGIC': {

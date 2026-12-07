@@ -6,20 +6,21 @@ import type { Card, CardInstance, GameState, PlayerState } from '../src/engine/t
 import { classifyCard } from '../src/engine/hybridMode';
 import { activateRegisteredCardTextAbility } from '../src/engine/cardTextAdapter';
 import { recomputeContinuousEffects } from '../src/engine/continuousEffects';
-import { confirmAttackTarget, declareAttack, resolveDeclaredBattle } from '../src/engine/combatKeywords';
+import { confirmAttackTarget, declareAttack, resolveDeclaredBattle, validateAttackTarget } from '../src/engine/combatKeywords';
 import { resolveTopDeckGuess } from '../src/engine/effectResolver';
 import { getEffectiveGemValue, validateGemPayment } from '../src/engine/gemPayment';
-import { isHospitalRestrictedThisTurn, moveCardBetweenZones, payGemAndPlayFromHand } from '../src/engine/gameRules';
+import { applySummonCostHooks, isHospitalRestrictedThisTurn, moveCardBetweenZones, payGemAndPlayFromHand } from '../src/engine/gameRules';
 import { deriveLegalActivatedAbilities } from '../src/engine/legalActions';
 import { resolveModalChoice } from '../src/engine/modalChoice';
-import { redactLifeCardsForViewer } from '../src/engine/multiplayer';
-import { getReactionEligibility, passReactionPriority, queueReactionCard } from '../src/engine/reactionEngine';
+import { redactLifeCardsForViewer, restoreHiddenZonesFromCanonical } from '../src/engine/multiplayer';
+import { getReactionEligibility, openReactionWindow, passReactionPriority, queueReactionCard } from '../src/engine/reactionEngine';
 import { findDestructionReplacementCandidates, resolveDestructionReplacement } from '../src/engine/replacement';
 import { resolvePendingInteractiveTrigger } from '../src/engine/triggerEngine';
 import { executeDrawPhase, finishEndPhaseTurn } from '../src/engine/turnEngine';
 import { normalizeCardText, validateCompiledAst } from '../src/engine/ai/effectAst';
 import { EffectCache, InMemoryLruEffectCacheStore } from '../src/engine/ai/effectCache';
-import { analyzeAstClauseRequirements, isActivatedAstClause } from '../src/engine/ai/astEngineAdapter';
+import { analyzeAstClauseRequirements, executeAstClause, isActivatedAstClause } from '../src/engine/ai/astEngineAdapter';
+import { chooseCombatTarget } from '../src/engine/ai/aiDriver';
 import {
   VERIFIED_AI_CARD_REGISTRY,
   listAutoVerifiedPrintIds,
@@ -38,6 +39,7 @@ import {
   toRawAiEffectAst
 } from '../src/engine/ai/verifiedStaticAsts';
 import { CardDetailModal } from '../src/components/game/CardDetailModal';
+import { HandRevealModal } from '../src/components/game/Phase5Modals';
 
 const REAL_CARD_DB = JSON.parse(
   readFileSync(new URL('../cards_clean.json', import.meta.url), 'utf8')
@@ -1171,6 +1173,275 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       );
       expect(modalHtml).toContain('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
       expect(modalHtml).toMatch(/<button[^>]*disabled=""[^>]*>/);
+    });
+  });
+
+  describe('Live Playtest Hotfix: BT10-045 Scout/Aura & BT01-041 vs เชาว์ปัญญาลิง on BT07-008', () => {
+    it('BT10-045 summon-cost for "ตำรวจ" populates private DECK_SCOUT reveal modal, does not leak identity, redacts for opponent, and restores from host canonical', () => {
+      const dayOne = makeInstance(realCard('BT10-045'), 'p1-dayone-cost', 'p1');
+      const policeAvatar = makeInstance(realCard('BT07-008'), 'p1-police', 'p1');
+      const secretOppTop = makeInstance(realCard('BT01-041'), 'p2-secret-top', 'p2', { isFaceUp: false });
+      const secretOppSecond = makeInstance(realCard('BT04-050'), 'p2-secret-next', 'p2', { isFaceUp: false });
+
+      const base = makeState(
+        { avatarZone: [policeAvatar], hell: [dayOne] },
+        { deck: [secretOppTop, secretOppSecond] }
+      );
+
+      const hooked = applySummonCostHooks(base, 'p1', [dayOne], policeAvatar);
+      expect(hooked.state.gameEvents?.some(e =>
+        e.event.type === 'DECK_SCOUTED' &&
+        e.event.viewerId === 'p1' &&
+        e.event.deckOwnerId === 'p2' &&
+        e.event.cardInstanceIds.includes(secretOppTop.instanceId)
+      )).toBe(true);
+
+      // Private Scout payload is created for the summoning player only, and public logs do not leak card identity
+      expect(hooked.logs.join(' ')).not.toContain(secretOppTop.card.name);
+      expect(hooked.state.pendingHandReveal?.kind).toBe('DECK_SCOUT');
+      expect(hooked.state.pendingHandReveal?.viewerId).toBe('p1');
+      expect(hooked.state.pendingHandReveal?.targetPlayerId).toBe('p2');
+      expect(hooked.state.pendingHandReveal?.cards.map(c => c.instanceId)).toEqual([secretOppTop.instanceId]);
+
+      // Zero-leak multiplayer redaction: p1 sees the scouted card, p2 gets undefined
+      const p1View = redactLifeCardsForViewer(hooked.state, 'p1');
+      const p2View = redactLifeCardsForViewer(hooked.state, 'p2');
+      expect(p1View.pendingHandReveal?.cards[0]?.card.name).toBe(secretOppTop.card.name);
+      expect(p2View.pendingHandReveal).toBeUndefined();
+
+      // Host canonical restoration: if Guest ('p2') sent a sync containing a placeholder inside pendingHandReveal,
+      // Host restores real identity from canonical deck
+      const guestTriggeredReveal: GameState = {
+        ...base,
+        pendingHandReveal: {
+          id: 'guest-scout-1',
+          kind: 'DECK_SCOUT',
+          viewerId: 'p2',
+          targetPlayerId: 'p1',
+          sourceCardName: dayOne.card.name,
+          cards: [{ ...makeFillerAvatar('p1-top-card', 'p1'), card: { ...realCard('BT01-007'), printId: 'hidden-private-card', name: 'Hidden card' } }],
+          totalHandCount: 1,
+          turnNumber: 3,
+          expectedRevision: 1
+        }
+      };
+      const p1RealTop = makeInstance(realCard('BT07-034'), 'p1-top-card', 'p1', { isFaceUp: false });
+      const hostCanonical = makeState({ deck: [p1RealTop] }, {});
+      const restored = restoreHiddenZonesFromCanonical(guestTriggeredReveal, hostCanonical, 'p2');
+      expect(restored.pendingHandReveal?.cards[0]?.card.name).toBe(realCard('BT07-034').name);
+
+      // HandRevealModal renders Scout heading and revealed top card details cleanly
+      const modalHtml = renderToStaticMarkup(
+        React.createElement(HandRevealModal, {
+          pending: p1View.pendingHandReveal!,
+          state: p1View,
+          onDismiss: () => {}
+        })
+      );
+      expect(modalHtml).toContain('สอดแนมใบบนสุดของ Deck');
+      expect(modalHtml).toContain(secretOppTop.card.name);
+      expect(modalHtml).toContain('Scout · Private');
+    });
+
+    it('BT10-045 Continuous Aura keeps opp deck[0] face-up across Draw Phase, reverts when Police/DayOne leaves or is blanked, and blocks attacks in engine + AI', () => {
+      const dayOne = makeInstance(realCard('BT10-045'), 'p1-dayone', 'p1');
+      const policeAvatar = makeInstance(realCard('BT07-008'), 'p1-police', 'p1');
+      const oppDeck0 = makeInstance(realCard('BT01-041'), 'p2-d0', 'p2', { isFaceUp: false });
+      const oppDeck1 = makeInstance(realCard('BT04-050'), 'p2-d1', 'p2', { isFaceUp: false });
+      const oppDeck2 = makeInstance(realCard('CC01-042'), 'p2-d2', 'p2', { isFaceUp: false });
+      const oppHand = [0, 1, 2].map(idx => makeFillerAvatar(`p2-h-${idx}`, 'p2'));
+      const oppAttacker = makeFillerAvatar('p2-atk', 'p2', { power: 5, name: 'ผู้โจมตีทดสอบ' }, { isRested: false });
+
+      let state = recomputeContinuousEffects(makeState(
+        { avatarZone: [dayOne, policeAvatar] },
+        { hand: oppHand, deck: [oppDeck0, oppDeck1, oppDeck2], avatarZone: [oppAttacker] },
+        { currentTurnPlayerIndex: 1, currentPhase: 'DRAW', turnNumber: 4 }
+      ));
+
+      // Top deck face-up active and visible to controller in multiplayer view, while deck[1] stays hidden
+      expect(state.players.p2.topDeckFaceUp).toBe(true);
+      expect(state.players.p2.deck[0].isFaceUp).toBe(true);
+      expect(state.players.p2.deck[1].isFaceUp).toBe(false);
+      const p1ViewBefore = redactLifeCardsForViewer(state, 'p1');
+      expect(p1ViewBefore.players.p2.deck[0].card.name).toBe(oppDeck0.card.name);
+      expect(p1ViewBefore.players.p2.deck[1].card.printId).toBe('hidden-private-card');
+
+      // Opponent executes Draw Phase: old deck[0] is drawn, NEW deck[0] (oppDeck1) flips face-up immediately
+      state = executeDrawPhase(state);
+      expect(state.players.p2.hand.some(c => c.instanceId === oppDeck0.instanceId)).toBe(true);
+      expect(state.players.p2.topDeckFaceUp).toBe(true);
+      expect(state.players.p2.deck[0].instanceId).toBe(oppDeck1.instanceId);
+      expect(state.players.p2.deck[0].isFaceUp).toBe(true);
+      expect(redactLifeCardsForViewer(state, 'p1').players.p2.deck[0].card.name).toBe(oppDeck1.card.name);
+
+      // Engine & AI combat targeting both refuse to target BT10-045 while active
+      expect(validateAttackTarget(state, oppAttacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p1',
+        instanceId: dayOne.instanceId
+      })).toMatch(/ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้/);
+      const aiTarget = chooseCombatTarget(state, 'p2', oppAttacker);
+      expect(aiTarget).toEqual({
+        targetPlayerId: 'p1',
+        targetType: 'AVATAR',
+        targetInstanceId: policeAvatar.instanceId
+      });
+
+      // Blanking BT10-045 reverts topDeckFaceUp and removes cannotBeAttackTarget
+      const blankedState = recomputeContinuousEffects({
+        ...state,
+        players: {
+          ...state.players,
+          p1: {
+            ...state.players.p1,
+            avatarZone: state.players.p1.avatarZone.map(av =>
+              av.instanceId === dayOne.instanceId
+                ? { ...av, abilitiesBlankedUntilTurnNumber: state.turnNumber }
+                : av
+            )
+          }
+        }
+      });
+      expect(blankedState.players.p2.topDeckFaceUp).toBeUndefined();
+      expect(blankedState.players.p2.deck[0].isFaceUp).toBe(false);
+      expect(redactLifeCardsForViewer(blankedState, 'p1').players.p2.deck[0].card.printId).toBe('hidden-private-card');
+      expect(validateAttackTarget(blankedState, oppAttacker.instanceId, {
+        type: 'AVATAR',
+        playerId: 'p1',
+        instanceId: dayOne.instanceId
+      })).toBeNull();
+
+      // Leaving field of "ตำรวจ" reverts topDeckFaceUp as well
+      const withoutPolice = recomputeContinuousEffects({
+        ...state,
+        players: {
+          ...state.players,
+          p1: {
+            ...state.players.p1,
+            avatarZone: [dayOne]
+          }
+        }
+      });
+      expect(withoutPolice.players.p2.topDeckFaceUp).toBeUndefined();
+      expect(withoutPolice.players.p2.deck[0].isFaceUp).toBe(false);
+    });
+
+    it('BT01-041 ชายจากอนาคต cancels เชาว์ปัญญาลิง on BT07-008, leaves BT07-008 unblanked & activatable, and surfaces CARD_REVEAL modal on resolution', () => {
+      const janin = makeInstance(realCard('BT07-008'), 'p1-janin', 'p1');
+      const futureMan = makeInstance(realCard('BT01-041'), 'p1-future', 'p1');
+      const monkey = makeInstance(realCard('BT04-050'), 'p2-monkey', 'p2');
+      const oppHandCard = makeFillerAvatar('p2-hand-1', 'p2', { name: 'การ์ดบนมือคู่แข่ง' });
+      const oppDeckDraw = makeFillerAvatar('p2-deck-draw', 'p2', { name: 'การ์ดที่จั่วได้' }, { isFaceUp: false });
+
+      const initialState = makeState(
+        { avatarZone: [janin], hand: [futureMan] },
+        { hand: [monkey, oppHandCard], deck: [oppDeckDraw] },
+        { ruleMode: 'HYBRID' }
+      );
+
+      // 1. p1 activates BT07-008 -> opens ABILITY_USED Reaction Window
+      const opened = openReactionWindow(
+        initialState,
+        { type: 'ABILITY_USED', actorId: 'p1', sourceCardName: janin.card.name, sourceInstanceId: janin.instanceId },
+        { type: 'RESOLVE_ABILITY', actorId: 'p1', sourceCard: janin, abilityTrigger: 'AI_ACTIVATE', abilityIndex: 0 }
+      );
+      expect(opened.reactionWindow?.priorityPlayerId).toBe('p2');
+
+      // 2. p2 responds with เชาว์ปัญญาลิง - ชิงปัญญาเรา targeting janin
+      const queuedMonkey = queueReactionCard(opened, 'p2', monkey.instanceId, janin.instanceId);
+      expect(queuedMonkey.ok).toBe(true);
+      if (!queuedMonkey.ok) return;
+      expect(queuedMonkey.state.reactionWindow?.priorityPlayerId).toBe('p1');
+
+      // 3. p1 counters with BT01-041 ชายจากอนาคต
+      const queuedFuture = queueReactionCard(queuedMonkey.state, 'p1', futureMan.instanceId);
+      expect(queuedFuture.ok).toBe(true);
+      if (!queuedFuture.ok) return;
+
+      // 4. Both players pass priority to resolve the chain LIFO
+      const passP2 = passReactionPriority(queuedFuture.state, 'p2');
+      expect(passP2.ok).toBe(true);
+      if (!passP2.ok) return;
+      const passP1 = passReactionPriority(passP2.state, 'p1');
+      expect(passP1.ok).toBe(true);
+      if (!passP1.ok) return;
+
+      expect(passP1.state.reactionWindow).toBeUndefined();
+      expect(passP1.pendingAction?.type).toBe('RESOLVE_ABILITY');
+      expect(passP1.state.gameEvents?.some(e =>
+        e.event.type === 'ACTION_CANCELLED' && e.event.targetInstanceId === monkey.instanceId
+      )).toBe(true);
+      expect(passP1.state.players.p2.hell.some(c => c.instanceId === monkey.instanceId)).toBe(true);
+      expect(passP1.state.players.p1.hell.some(c => c.instanceId === futureMan.instanceId)).toBe(true);
+
+      const postChainJanin = passP1.state.players.p1.avatarZone[0];
+      expect(postChainJanin.abilitiesBlankedUntilTurnNumber).toBeUndefined();
+
+      // Still activatable (canActivate: true) while pending deferred execution hasn't resolved yet
+      const legalBeforeExec = deriveLegalActivatedAbilities(passP1.state, 'p1', postChainJanin, 'avatarZone');
+      expect(legalBeforeExec[0]?.canActivate).toBe(true);
+
+      // 5. Execute deferred BT07-008 AST clause -> p2 draws 1 and chooses 1 hand card to reveal & put on deck top
+      const janinAst = toRawAiEffectAst(getVerifiedStaticAst(janin.card)!);
+      const executed = executeAstClause(passP1.state, janinAst, 0, {
+        actorId: 'p1',
+        sourceInstanceId: janin.instanceId,
+        sourceCardType: 'Avatar'
+      });
+      expect(executed.ok).toBe(true);
+      expect(executed.state.pendingModalChoice?.kind).toBe('OPPONENT_HAND_REVEAL_TO_DECK_TOP');
+      expect(executed.state.players.p2.hand).toHaveLength(2);
+
+      const chosenOption = executed.state.pendingModalChoice!.options[0];
+      const expectedChosenId = executed.state.pendingModalChoice!.optionCardIds![chosenOption.index];
+      const afterChoice = resolveModalChoice(
+        executed.state,
+        'p2',
+        chosenOption.index,
+        executed.state.pendingModalChoice!.expectedRevision,
+        'test-janin-modal'
+      );
+      expect(afterChoice.ok).toBe(true);
+      if (!afterChoice.ok) return;
+
+      // Chosen card moved to top of p2 deck AND visible CARD_REVEAL payload created for p1
+      expect(afterChoice.state.players.p2.deck[0].instanceId).toBe(expectedChosenId);
+      expect(afterChoice.state.pendingHandReveal?.kind).toBe('CARD_REVEAL');
+      expect(afterChoice.state.pendingHandReveal?.viewerId).toBe('p1');
+      expect(afterChoice.state.pendingHandReveal?.cards[0]?.instanceId).toBe(expectedChosenId);
+
+      const revealHtml = renderToStaticMarkup(
+        React.createElement(HandRevealModal, {
+          pending: afterChoice.state.pendingHandReveal!,
+          state: afterChoice.state,
+          onDismiss: () => {}
+        })
+      );
+      expect(revealHtml).toContain('แสดงและวางบนสุดของ Deck');
+      expect(revealHtml).toContain('Card Reveal');
+
+      const janinAfterExec = afterChoice.state.players.p1.avatarZone[0];
+      const legalAfterExec = deriveLegalActivatedAbilities(afterChoice.state, 'p1', janinAfterExec, 'avatarZone');
+      expect(legalAfterExec[0]?.usedThisTurn).toBe(true);
+      expect(legalAfterExec[0]?.canActivate).toBe(false);
+
+      // 6. Auto-resolve 1-card branch when opponent starts empty-handed before BT07-008 draws 1
+      const emptyHandBase = makeState(
+        { avatarZone: [janin] },
+        { hand: [], deck: [oppDeckDraw] },
+        { ruleMode: 'HYBRID' }
+      );
+      const autoExec = executeAstClause(emptyHandBase, janinAst, 0, {
+        actorId: 'p1',
+        sourceInstanceId: janin.instanceId,
+        sourceCardType: 'Avatar'
+      });
+      expect(autoExec.ok).toBe(true);
+      expect(autoExec.state.pendingModalChoice).toBeUndefined();
+      expect(autoExec.state.players.p2.deck[0].instanceId).toBe(oppDeckDraw.instanceId);
+      expect(autoExec.state.pendingHandReveal?.kind).toBe('CARD_REVEAL');
+      expect(autoExec.state.pendingHandReveal?.viewerId).toBe('p1');
+      expect(autoExec.state.pendingHandReveal?.cards[0]?.instanceId).toBe(oppDeckDraw.instanceId);
     });
   });
 });

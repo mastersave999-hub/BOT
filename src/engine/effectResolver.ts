@@ -535,7 +535,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         ...recipient, hand: recipient.hand.map(item => item.instanceId === card.instanceId ? { ...item, isFaceUp: true } : item)
       } } };
     }
-    return next;
+    return recomputeContinuousEffects(next);
   },
   schedule_avatar_destruction: ({ state, plan, effect }) => {
     if (effect.kind !== 'schedule_avatar_destruction' || !effect.targetId) return null;
@@ -698,7 +698,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       next = appendGameEvents(next, [{ type: 'DECK_SHUFFLED', playerId: effect.playerId, cardCount: deck.length,
         eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-search-shuffle:${effect.instanceIds.join(',')}` }]);
     }
-    return next;
+    return recomputeContinuousEffects(next);
   },
   reset_power: ({ state, plan, effect }) => {
     if (effect.kind !== 'reset_power') return null;
@@ -837,6 +837,17 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         next = recomputeContinuousEffects(next);
         return {
           ...next,
+          pendingHandReveal: {
+            id: `card-reveal-top-${opp.id}-${next.turnNumber}-${next.eventLog.length}-${chosen.instanceId}`,
+            kind: 'CARD_REVEAL',
+            viewerId: plan.actorId,
+            targetPlayerId: opp.id,
+            sourceCardName: effect.opponentHandReveal!.sourceCardName,
+            cards: [{ ...chosen, isFaceUp: true }],
+            totalHandCount: 1,
+            turnNumber: next.turnNumber,
+            expectedRevision: next.stateRevision ?? 0
+          },
           eventLog: [
             ...next.eventLog,
             {
@@ -907,7 +918,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       if (!moved.ok) return null;
       next = moved.state;
     }
-    if (effect.position !== 'shuffle') return next;
+    if (effect.position !== 'shuffle') return recomputeContinuousEffects(next);
     const player = next.players[ownerId];
     const deck = [...player.deck];
     const random = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:return:${effect.instanceIds.join(',')}`);
@@ -916,8 +927,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
     }
     const shuffled = { ...next, players: { ...next.players, [player.id]: { ...player, deck } } };
-    return appendGameEvents(shuffled, [{ type: 'DECK_SHUFFLED', playerId: player.id, cardCount: deck.length,
-      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-return-shuffle:${effect.instanceIds.join(',')}` }]);
+    return recomputeContinuousEffects(appendGameEvents(shuffled, [{ type: 'DECK_SHUFFLED', playerId: player.id, cardCount: deck.length,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:card-text-return-shuffle:${effect.instanceIds.join(',')}` }]));
   },
   sacrifice_avatar: ({ state, plan, effect }) => {
     if (effect.kind !== 'sacrifice_avatar') return null;

@@ -188,7 +188,31 @@ export function restoreHiddenZonesFromCanonical(
       })
     };
   }
-  return { ...incoming, players };
+  let pendingHandReveal = incoming.pendingHandReveal;
+  if (pendingHandReveal && pendingHandReveal.targetPlayerId !== senderPlayerId) {
+    const canonicalTarget = canonical.players[pendingHandReveal.targetPlayerId];
+    if (canonicalTarget && pendingHandReveal.cards.some(card => card.card.printId === 'hidden-private-card')) {
+      const knownTargetCards = new Map<string, (typeof canonicalTarget.hand)[number]>();
+      const collectTarget = (cards: typeof canonicalTarget.hand) => cards.forEach(card => knownTargetCards.set(card.instanceId, card));
+      collectTarget(canonicalTarget.deck);
+      collectTarget(canonicalTarget.hand);
+      collectTarget(canonicalTarget.avatarZone);
+      collectTarget(canonicalTarget.constructZone);
+      collectTarget(canonicalTarget.magicZone);
+      collectTarget(canonicalTarget.hell);
+      collectTarget(canonicalTarget.darkDimension);
+      collectTarget(canonicalTarget.lifeDeck);
+      pendingHandReveal = {
+        ...pendingHandReveal,
+        cards: pendingHandReveal.cards.map(card => {
+          if (card.card.printId !== 'hidden-private-card') return card;
+          const known = knownTargetCards.get(card.instanceId);
+          return known ? { ...known, isFaceUp: true } : card;
+        })
+      };
+    }
+  }
+  return { ...incoming, players, ...(pendingHandReveal !== incoming.pendingHandReveal ? { pendingHandReveal } : {}) };
 }
 
 export function isGameStateValidForSync(state: GameState): boolean {
@@ -485,6 +509,9 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     )
   ) return false;
   if (topGuessPending && (topGuessPending.actorId !== senderPlayerId || topGuessPending.casterPlayerId !== senderPlayerId || !Number.isSafeInteger(topGuessPending.expectedRevision) || !Array.isArray(topGuessPending.allowedGuesses) || topGuessPending.allowedGuesses.length === 0)) return false;
+  if (incoming.pendingHandReveal &&
+    incoming.pendingHandReveal.id !== previous.pendingHandReveal?.id &&
+    incoming.pendingHandReveal.viewerId !== senderPlayerId) return false;
   const needsPlayedSource = (deckChoicePending && deckChoicePending.deckOwnerId !== senderPlayerId) ||
     (hellChoicePending && hellChoicePending.playerId !== senderPlayerId);
   if (needsPlayedSource) {

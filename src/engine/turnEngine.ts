@@ -281,6 +281,7 @@ export function executeDrawPhase(inputState: GameState): GameState {
       }
     }
 
+    nextState = recomputeContinuousEffects(nextState);
     nextState = appendGameEvents(nextState, [
       { type: 'PHASE_STARTED', phase: 'MAIN', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-started:MAIN:${inputState.turnNumber}:${currentTurnPlayerId}` }
     ]);

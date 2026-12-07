@@ -159,7 +159,7 @@ import {
 import {
   Swords, Shield, Flame, Play, RefreshCw,
   CheckCircle2, Check, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause,
-  Volume2, VolumeX, MessageSquare, Send, RotateCcw, Zap
+  Volume2, VolumeX, MessageSquare, Send, RotateCcw, Zap, Eye
 } from 'lucide-react';
 import { clearLocalMatch, saveLocalMatch } from '../../engine/localMatchPersistence';
 import { createCardInstance, shuffled } from '../../engine/localMatch';
@@ -509,14 +509,20 @@ const AvatarStatusChips: React.FC<{
   const netPower = calculateNetPower(avatar);
   const delta = netPower - avatar.card.power;
   const blanked = turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber);
+  const cannotBeTargeted = !blanked && Boolean(avatar.attackTargetPolicy?.cannotBeTargeted);
   const keywords = blanked ? [] : AVATAR_KEYWORDS.filter(kw => avatarHasKeyword(avatar, kw));
   const attachments = avatar.attachedInstances ?? [];
-  if (delta === 0 && !blanked && keywords.length === 0 && attachments.length === 0) return null;
+  if (delta === 0 && !blanked && !cannotBeTargeted && keywords.length === 0 && attachments.length === 0) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 -bottom-1 z-20 flex max-w-[9rem] flex-wrap justify-center gap-0.5">
       {blanked && (
         <span className="rounded border border-red-500/70 bg-red-950/95 px-1 text-[7px] font-black leading-tight text-red-200">
           สูญเสียความสามารถ
+        </span>
+      )}
+      {cannotBeTargeted && (
+        <span className="rounded border border-sky-400/70 bg-sky-950/95 px-1 text-[7px] font-black leading-tight text-sky-200">
+          โจมตีไม่ได้
         </span>
       )}
       {delta !== 0 && (
@@ -587,7 +593,8 @@ const OpponentSummaryPod: React.FC<{
   onInspectVoid: () => void;
   onInspectMagic: () => void;
   onInspectConstruct: () => void;
-}> = ({ pod, canAttackLife = false, onAttackLife, onToggle, onInspectHell, onInspectVoid, onInspectMagic, onInspectConstruct }) => {
+  onInspectTopDeck?: (card: CardInstance) => void;
+}> = ({ pod, canAttackLife = false, onAttackLife, onToggle, onInspectHell, onInspectVoid, onInspectMagic, onInspectConstruct, onInspectTopDeck }) => {
   const subtitle = pod.isEliminated
     ? pod.eliminationReason ?? 'ออกจากการประลอง'
     : canAttackLife
@@ -599,7 +606,7 @@ const OpponentSummaryPod: React.FC<{
           : 'แตะเพื่อดูบอร์ดเต็ม';
   return (
     <div
-      className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-1.5 py-1 text-[10px] transition ${
+      className={`rounded-lg border text-[10px] transition ${
         pod.isEliminated
           ? 'border-slate-800 bg-slate-900/60 opacity-75'
           : pod.isTargetable
@@ -609,95 +616,123 @@ const OpponentSummaryPod: React.FC<{
               : 'border-slate-800 bg-slate-950/70'
       }`}
     >
-      <button
-        type="button"
-        onClick={onToggle}
-        disabled={pod.isEliminated}
-        aria-expanded={pod.isEliminated ? undefined : pod.isFocused}
-        aria-label={`${pod.isEliminated ? 'ผู้เล่นที่ถูกกำจัด' : 'สนามของ'} ${pod.name}`}
-        className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-default"
-      >
-        {pod.isEliminated ? (
-          <Skull className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
-        ) : (
-          <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${pod.isActiveTurn ? 'animate-pulse bg-amber-400' : 'bg-slate-700'}`}
-            aria-label={pod.isActiveTurn ? 'กำลังเล่นเทิร์น' : undefined}
-          />
-        )}
-        <span className="min-w-0 flex-1">
-          <span className={`flex items-center gap-1 ${pod.isEliminated ? 'text-slate-400' : 'font-bold text-red-400'}`}>
-            <span className="truncate">{pod.name}</span>
-            {!pod.isEliminated && pod.isCritical && (
-              <span className="shrink-0 animate-pulse rounded bg-red-600 px-1 text-[8px] font-bold text-white">สาหัส!</span>
-            )}
-          </span>
-          <span className="block truncate text-[8px] text-slate-500">{subtitle}</span>
-        </span>
-        <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
-          <span>AVATAR {pod.avatarCount}/4</span>
-          <span className={!pod.isEliminated && (pod.isCritical || pod.lifeRemaining <= 2) ? 'font-bold text-red-300' : ''}>
-            LIFE {pod.lifeRemaining}/{pod.lifeTotal}
-          </span>
-        </span>
-        <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
-          <span>HAND {pod.handCount}</span>
-          <span className="text-amber-300">DECK {pod.deckCount}</span>
-        </span>
-      </button>
-      {canAttackLife && onAttackLife && !pod.isEliminated && (
+      <div className="flex min-h-[44px] items-center gap-1.5 px-1.5 py-1">
         <button
           type="button"
-          onClick={event => {
-            event.stopPropagation();
-            onAttackLife();
-          }}
-          aria-label={`โจมตี LIFE ของ ${pod.name}`}
-          className="flex min-h-8 shrink-0 items-center gap-1 rounded-md border border-red-300/60 bg-red-600 px-2 py-1 text-[10px] font-black text-white shadow transition hover:bg-red-500 active:scale-95"
+          onClick={onToggle}
+          disabled={pod.isEliminated}
+          aria-expanded={pod.isEliminated ? undefined : pod.isFocused}
+          aria-label={`${pod.isEliminated ? 'ผู้เล่นที่ถูกกำจัด' : 'สนามของ'} ${pod.name}`}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-default"
         >
-          <Shield className="h-3 w-3" />
-          <span>ตี LIFE</span>
+          {pod.isEliminated ? (
+            <Skull className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
+          ) : (
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${pod.isActiveTurn ? 'animate-pulse bg-amber-400' : 'bg-slate-700'}`}
+              aria-label={pod.isActiveTurn ? 'กำลังเล่นเทิร์น' : undefined}
+            />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className={`flex items-center gap-1 ${pod.isEliminated ? 'text-slate-400' : 'font-bold text-red-400'}`}>
+              <span className="truncate">{pod.name}</span>
+              {!pod.isEliminated && pod.isCritical && (
+                <span className="shrink-0 animate-pulse rounded bg-red-600 px-1 text-[8px] font-bold text-white">สาหัส!</span>
+              )}
+            </span>
+            <span className="block truncate text-[8px] text-slate-500">{subtitle}</span>
+          </span>
+          <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
+            <span>AVATAR {pod.avatarCount}/4</span>
+            <span className={!pod.isEliminated && (pod.isCritical || pod.lifeRemaining <= 2) ? 'font-bold text-red-300' : ''}>
+              LIFE {pod.lifeRemaining}/{pod.lifeTotal}
+            </span>
+          </span>
+          <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
+            <span>HAND {pod.handCount}</span>
+            <span className="text-amber-300">DECK {pod.deckCount}</span>
+          </span>
         </button>
-      )}
-      {pod.isEliminated ? (
-        <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[8px] font-bold text-slate-300">
-          {formatEliminatedBadge(pod.eliminationRound)}
-        </span>
-      ) : (
-        <span className="grid shrink-0 grid-cols-2 gap-0.5">
+        {canAttackLife && onAttackLife && !pod.isEliminated && (
           <button
             type="button"
-            onClick={onInspectMagic}
-            aria-label={`ดูการ์ดใน Magic Zone ของ ${pod.name}`}
-            className="rounded border border-violet-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-violet-300 transition hover:border-violet-400"
+            onClick={event => {
+              event.stopPropagation();
+              onAttackLife();
+            }}
+            aria-label={`โจมตี LIFE ของ ${pod.name}`}
+            className="flex min-h-8 shrink-0 items-center gap-1 rounded-md border border-red-300/60 bg-red-600 px-2 py-1 text-[10px] font-black text-white shadow transition hover:bg-red-500 active:scale-95"
           >
-            MAGIC {pod.magicCount}
+            <Shield className="h-3 w-3" />
+            <span>ตี LIFE</span>
           </button>
-          <button
-            type="button"
-            onClick={onInspectConstruct}
-            aria-label={`ดูการ์ดใน Construct Zone ของ ${pod.name}`}
-            className="rounded border border-emerald-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-emerald-300 transition hover:border-emerald-400"
-          >
-            CONS {pod.constructCount}/3
-          </button>
-          <button
-            type="button"
-            onClick={onInspectHell}
-            aria-label={`ดูการ์ดในนรกของ ${pod.name}`}
-            className="rounded border border-red-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-red-300 transition hover:border-red-400"
-          >
-            HELL {pod.hellCount}
-          </button>
-          <button
-            type="button"
-            onClick={onInspectVoid}
-            aria-label={`ดูการ์ดในมิติมืดของ ${pod.name}`}
-            className="rounded border border-slate-700 bg-slate-900 px-1 font-mono text-[8px] font-black text-slate-300 transition hover:border-slate-500"
-          >
-            VOID {pod.voidCount}
-          </button>
-        </span>
+        )}
+        {pod.isEliminated ? (
+          <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[8px] font-bold text-slate-300">
+            {formatEliminatedBadge(pod.eliminationRound)}
+          </span>
+        ) : (
+          <span className="grid shrink-0 grid-cols-2 gap-0.5">
+            <button
+              type="button"
+              onClick={onInspectMagic}
+              aria-label={`ดูการ์ดใน Magic Zone ของ ${pod.name}`}
+              className="rounded border border-violet-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-violet-300 transition hover:border-violet-400"
+            >
+              MAGIC {pod.magicCount}
+            </button>
+            <button
+              type="button"
+              onClick={onInspectConstruct}
+              aria-label={`ดูการ์ดใน Construct Zone ของ ${pod.name}`}
+              className="rounded border border-emerald-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-emerald-300 transition hover:border-emerald-400"
+            >
+              CONS {pod.constructCount}/3
+            </button>
+            <button
+              type="button"
+              onClick={onInspectHell}
+              aria-label={`ดูการ์ดในนรกของ ${pod.name}`}
+              className="rounded border border-red-500/40 bg-slate-900 px-1 font-mono text-[8px] font-black text-red-300 transition hover:border-red-400"
+            >
+              HELL {pod.hellCount}
+            </button>
+            <button
+              type="button"
+              onClick={onInspectVoid}
+              aria-label={`ดูการ์ดในมิติมืดของ ${pod.name}`}
+              className="rounded border border-slate-700 bg-slate-900 px-1 font-mono text-[8px] font-black text-slate-300 transition hover:border-slate-500"
+            >
+              VOID {pod.voidCount}
+            </button>
+          </span>
+        )}
+      </div>
+      {!pod.isEliminated && pod.revealedTopDeckCard && (
+        <button
+          type="button"
+          onClick={() => onInspectTopDeck?.(pod.revealedTopDeckCard!)}
+          aria-label={`ดูใบบนสุด Deck ที่หงายหน้าของ ${pod.name}: ${pod.revealedTopDeckCard.card.name}`}
+          className="flex w-full cursor-pointer items-center justify-between gap-1.5 border-t border-sky-400/40 bg-sky-950/55 px-2 py-1 text-left transition hover:bg-sky-900/60"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <img
+              src={pod.revealedTopDeckCard.card.imageUrl}
+              alt=""
+              crossOrigin="anonymous"
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              className="h-5 w-3.5 shrink-0 rounded object-cover border border-sky-400/80 shadow"
+            />
+            <Eye className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+            <span className="truncate text-[9px] font-bold text-sky-100">
+              ใบบนสุด Deck: {pod.revealedTopDeckCard.card.name}
+            </span>
+          </span>
+          <span className="shrink-0 rounded border border-sky-400/50 bg-sky-900/80 px-1 py-px text-[8px] font-bold text-sky-200">
+            แตะดู
+          </span>
+        </button>
       )}
     </div>
   );
@@ -1405,7 +1440,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       const nextState = preserveOwnLifeCardIdentities(authoritativeView, gameState, meId);
       const guestNeedsCanonicalChoiceData = !!(
         (nextState.pendingDeckChoice && nextState.pendingDeckChoice.deckOwnerId !== senderPlayerId) ||
-        (nextState.pendingHellChoice && nextState.pendingHellChoice.playerId !== senderPlayerId)
+        (nextState.pendingHellChoice && nextState.pendingHellChoice.playerId !== senderPlayerId) ||
+        (nextState.pendingHandReveal &&
+          nextState.pendingHandReveal.viewerId === senderPlayerId &&
+          nextState.pendingHandReveal.targetPlayerId !== senderPlayerId)
       );
       if (!isHost) {
         // Store the exact post-restoration state object so the SYNC effect never echoes Host SYNCs back.
@@ -1577,6 +1615,11 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         setGameState(outcome.state);
         if (outcome.kind === 'DONE') {
           showNotification(outcome.logs[outcome.logs.length - 1] ?? 'จบเทิร์นของคู่แข่ง');
+        } else if (
+          outcome.state.pendingHandReveal?.viewerId === meId &&
+          outcome.state.pendingHandReveal.id !== gameState.pendingHandReveal?.id
+        ) {
+          showNotification(outcome.logs[outcome.logs.length - 1] ?? 'คู่แข่งแสดงการ์ดตามผลความสามารถ');
         }
       })();
     }, delay);
@@ -2943,6 +2986,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           });
           if (exec.ok) {
             nextState = appendLogs(exec.state, [`AI สั่งใช้ความสามารถของ "${action.sourceCard.card.name}" สำเร็จตาม Rule Book 3.2`], 'ABILITY', action.actorId);
+            if (exec.state.pendingModalChoice) {
+              showNotification(`สั่งใช้ "${action.sourceCard.card.name}" สำเร็จ — รอฝ่ายตรงข้ามเลือกการ์ดแสดง`);
+            } else if (exec.state.pendingHandReveal?.viewerId === meId) {
+              showNotification(`สั่งใช้ "${action.sourceCard.card.name}" สำเร็จ — ฝ่ายตรงข้ามแสดงการ์ดไว้บนสุดของ Deck`);
+            } else {
+              showNotification(`สั่งใช้ความสามารถ "${action.sourceCard.card.name}" สำเร็จ`);
+            }
           } else {
             showNotification(exec.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้ (All-or-Nothing)');
           }
@@ -2988,6 +3038,9 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           showNotification(outcome.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้');
         }
         if (outcome.handledPrompt) return;
+        if (outcome.ok) {
+          showNotification(`สั่งใช้ความสามารถ "${action.sourceCard.nameOverride ?? action.sourceCard.card.name}" สำเร็จ`);
+        }
         nextState = outcome.state;
       } else {
         const ability = executeCardAbility(nextState, action.actorId, action.sourceCard, action.abilityTrigger);
@@ -3143,8 +3196,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       ? appendLogs(result.state, result.logs, 'REACTION', meId)
       : result.state;
     if (result.pendingAction) {
-      finishDeferredReactionAction(loggedState, result.pendingAction);
       showNotification('Chain resolved — ดำเนินการเดิมต่อ');
+      finishDeferredReactionAction(loggedState, result.pendingAction);
       return;
     }
     setGameState(openAvatarSummonedWindowForNewAvatars(gameState, loggedState));
@@ -3956,10 +4009,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       // the summon proceeds directly; otherwise the slot chooser opens first.
       const legalSlots = deriveLegalSummonSlots(gameState, meId, handCard);
       if (legalSlots.length > 1) {
-        setPendingSummonSlot({ handCard, discardIds, paidCost });
+        setPendingSummonSlot({ handCard, discardIds: effectiveDiscardIds, paidCost });
         return;
       }
-      return performAvatarSummon(handCard, discardIds, paidCost, legalSlots[0] ?? me.avatarZone.length + 1);
+      return performAvatarSummon(handCard, effectiveDiscardIds, paidCost, legalSlots[0] ?? me.avatarZone.length + 1);
     }
 
     if (handCard.card.type === 'Construct') {
@@ -4794,6 +4847,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const renderOpponentBoard = (boardPlayerId: string, compact: boolean) => {
     const boardPlayer = gameState.players[boardPlayerId];
     if (!boardPlayer) return null;
+    const revealedTopDeck =
+      boardPlayer.topDeckFaceUp &&
+      boardPlayer.deck[0]?.isFaceUp &&
+      boardPlayer.deck[0].card.printId !== 'hidden-private-card'
+        ? boardPlayer.deck[0]
+        : null;
 
     // Compact phones: the whole opponent board collapses into one slim strip so the
     // full playmat fits inside 100dvh without scrolling. Zone relationships
@@ -4846,26 +4905,52 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
               <span className="font-mono text-[8px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
             </button>
           </div>
+          {revealedTopDeck && (
+            <button
+              type="button"
+              onClick={() => setInspectedCard(revealedTopDeck)}
+              aria-label={`ดูใบบนสุด Deck ที่หงายหน้าของ ${boardPlayer.name}: ${revealedTopDeck.card.name}`}
+              className="mt-1 flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md border border-sky-400/70 bg-sky-950/70 px-1.5 py-0.5 text-left transition hover:border-sky-300"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <img
+                  src={revealedTopDeck.card.imageUrl}
+                  alt=""
+                  crossOrigin="anonymous"
+                  referrerPolicy="no-referrer"
+                  loading="lazy"
+                  className="h-6 w-4 shrink-0 rounded object-cover border border-sky-400/80 shadow"
+                />
+                <Eye className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+                <span className="truncate text-[9px] font-bold text-sky-100">
+                  ใบบนสุด Deck: {revealedTopDeck.card.name}
+                </span>
+              </span>
+              <span className="shrink-0 rounded border border-sky-400/50 bg-sky-900/85 px-1 py-px text-[8px] font-bold text-sky-200">
+                แตะดู
+              </span>
+            </button>
+          )}
           <div className="mt-1 flex items-stretch gap-1">
             {/* Deck + Hell mini column */}
-            <div className="flex w-11 shrink-0 flex-col gap-0.5">
-              <div className="bot-zone flex flex-1 flex-col items-center justify-center gap-px rounded-md py-0.5">
-                {boardPlayer.topDeckFaceUp && boardPlayer.deck[0]?.isFaceUp && boardPlayer.deck[0].card.printId !== 'hidden-private-card' ? (
+            <div className="flex w-12 shrink-0 flex-col gap-0.5">
+              <div className={`bot-zone flex flex-1 flex-col items-center justify-center gap-px rounded-md py-0.5 ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
+                {revealedTopDeck ? (
                   <button
                     type="button"
-                    onClick={() => setInspectedCard(boardPlayer.deck[0])}
-                    title={`ใบบนสุด Deck เปิดเผย: ${boardPlayer.deck[0].card.name}`}
-                    className="flex flex-col items-center gap-px text-center hover:opacity-90"
+                    onClick={() => setInspectedCard(revealedTopDeck)}
+                    title={`ใบบนสุด Deck เปิดเผย: ${revealedTopDeck.card.name}`}
+                    className="flex w-full cursor-pointer flex-col items-center gap-px text-center hover:opacity-90"
                   >
                     <img
-                      src={boardPlayer.deck[0].card.imageUrl}
-                      alt={boardPlayer.deck[0].card.name}
+                      src={revealedTopDeck.card.imageUrl}
+                      alt={revealedTopDeck.card.name}
                       crossOrigin="anonymous"
                       referrerPolicy="no-referrer"
                       loading="lazy"
-                      className="h-6 w-4 rounded object-cover border border-sky-400/70 shadow"
+                      className="h-8 w-6 rounded object-cover border border-sky-400/80 shadow"
                     />
-                    <span className="max-w-[2.5rem] truncate text-[6px] font-bold text-sky-200">{boardPlayer.deck[0].card.name}</span>
+                    <span className="rounded bg-sky-950/90 border border-sky-400/50 px-0.5 text-[6px] font-black text-sky-200">เปิดเผย</span>
                   </button>
                 ) : (
                   <DeckPile count={boardPlayer.deck.length} mini />
@@ -4895,24 +4980,32 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <span className="font-mono text-[9px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
                 )
               ) : (
-                boardPlayer.avatarZone.map(avatar => (
-                  <div key={avatar.instanceId} className="relative flex flex-col items-center">
-                    <CardView
-                      cardInstance={avatar}
-                      size="xs"
-                      isRested={avatar.isRested}
-                      isOpponent
-                      onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
-                      onInspect={() => setInspectedCard(avatar)}
-                    />
-                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
-                    {(isAttackDeclared || pendingAbility) && (
-                      <div className="pointer-events-none absolute -bottom-1 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] text-white shadow">
-                        เป้าหมาย
-                      </div>
-                    )}
-                  </div>
-                ))
+                boardPlayer.avatarZone.map(avatar => {
+                  const isAvatarAttackTarget = isAttackDeclared && (!activeDeclaredAttackerId ||
+                    validateAttackTarget(gameState, activeDeclaredAttackerId, {
+                      type: 'AVATAR',
+                      playerId: boardPlayerId,
+                      instanceId: avatar.instanceId
+                    }) === null);
+                  return (
+                    <div key={avatar.instanceId} className="relative flex flex-col items-center">
+                      <CardView
+                        cardInstance={avatar}
+                        size="xs"
+                        isRested={avatar.isRested}
+                        isOpponent
+                        onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
+                        onInspect={() => setInspectedCard(avatar)}
+                      />
+                      <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
+                      {(isAvatarAttackTarget || pendingAbility) && (
+                        <div className="pointer-events-none absolute -bottom-1 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] text-white shadow">
+                          เป้าหมาย
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
               {boardPlayer.constructZone.map(c => {
                 const isConstructTarget = canTargetOpponentConstruct(boardPlayerId, c.instanceId);
@@ -5023,27 +5116,57 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           </span>
         </div>
 
+        {revealedTopDeck && (
+          <button
+            type="button"
+            onClick={() => setInspectedCard(revealedTopDeck)}
+            aria-label={`ดูใบบนสุด Deck ที่หงายหน้าของ ${boardPlayer.name}: ${revealedTopDeck.card.name}`}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-sky-400/65 bg-sky-950/60 px-2 py-1 text-left transition hover:border-sky-300 hover:bg-sky-900/70"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <img
+                src={revealedTopDeck.card.imageUrl}
+                alt=""
+                crossOrigin="anonymous"
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                className="h-7 w-5 shrink-0 rounded object-cover border border-sky-400/80 shadow"
+              />
+              <Eye className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+              <span className="truncate text-[11px] font-bold text-sky-100">
+                ใบบนสุด Deck หงายหน้า: {revealedTopDeck.card.name}
+              </span>
+            </span>
+            <span className="shrink-0 rounded border border-sky-400/50 bg-sky-900/80 px-1.5 py-0.5 text-[9px] font-bold text-sky-200">
+              แตะดู
+            </span>
+          </button>
+        )}
+
         {/* Opponent 3-Column Body (Mirrored: Deck/Hell Left | Avatar+Magic Center | Life Right) */}
         <div className="grid grid-cols-12 items-stretch gap-1 sm:gap-2">
           {/* Left Col: Deck & Hell (2 cols) */}
           <div className="col-span-2 flex flex-col gap-1.5">
-            <div className="bot-zone flex flex-1 flex-col items-center justify-center gap-1 rounded-lg p-1 text-center">
-              {boardPlayer.topDeckFaceUp && boardPlayer.deck[0]?.isFaceUp && boardPlayer.deck[0].card.printId !== 'hidden-private-card' ? (
+            <div className={`bot-zone flex flex-1 flex-col items-center justify-center gap-1 rounded-lg p-1 text-center ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
+              {revealedTopDeck ? (
                 <button
                   type="button"
-                  onClick={() => setInspectedCard(boardPlayer.deck[0])}
-                  title={`ใบบนสุด Deck เปิดเผย: ${boardPlayer.deck[0].card.name}`}
-                  className="flex flex-col items-center gap-0.5 text-center hover:opacity-90"
+                  onClick={() => setInspectedCard(revealedTopDeck)}
+                  title={`ใบบนสุด Deck เปิดเผย: ${revealedTopDeck.card.name}`}
+                  className="flex w-full cursor-pointer flex-col items-center gap-0.5 text-center hover:opacity-90"
                 >
                   <img
-                    src={boardPlayer.deck[0].card.imageUrl}
-                    alt={boardPlayer.deck[0].card.name}
+                    src={revealedTopDeck.card.imageUrl}
+                    alt={revealedTopDeck.card.name}
                     crossOrigin="anonymous"
                     referrerPolicy="no-referrer"
                     loading="lazy"
-                    className="h-9 w-6 rounded object-cover border border-sky-400/70 shadow"
+                    className="h-11 w-8 sm:h-14 sm:w-10 rounded object-cover border border-sky-400/80 shadow"
                   />
-                  <span className="max-w-[4.5rem] truncate text-[8px] font-bold text-sky-200">{boardPlayer.deck[0].card.name}</span>
+                  <span className="rounded bg-sky-950/90 border border-sky-400/50 px-1 text-[7px] font-black text-sky-200">
+                    เปิดเผย
+                  </span>
+                  <span className="max-w-full truncate text-[8px] font-bold text-sky-100 px-0.5">{revealedTopDeck.card.name}</span>
                 </button>
               ) : (
                 <DeckPile count={boardPlayer.deck.length} />
@@ -5171,24 +5294,32 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                   <span className="font-mono text-[10px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
                 )
               ) : (
-                boardPlayer.avatarZone.map(avatar => (
-                  <div key={avatar.instanceId} className="relative flex flex-col items-center">
-                    <CardView
-                      cardInstance={avatar}
-                      size="sm"
-                      isRested={avatar.isRested}
-                      isOpponent
-                      onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
-                      onInspect={() => setInspectedCard(avatar)}
-                    />
-                    <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
-                    {(isAttackDeclared || pendingAbility) && (
-                      <div className="pointer-events-none absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded bg-red-600 px-1.5 py-0.5 text-[8px] text-white shadow">
-                        เป้าหมาย
-                      </div>
-                    )}
-                  </div>
-                ))
+                boardPlayer.avatarZone.map(avatar => {
+                  const isAvatarAttackTarget = isAttackDeclared && (!activeDeclaredAttackerId ||
+                    validateAttackTarget(gameState, activeDeclaredAttackerId, {
+                      type: 'AVATAR',
+                      playerId: boardPlayerId,
+                      instanceId: avatar.instanceId
+                    }) === null);
+                  return (
+                    <div key={avatar.instanceId} className="relative flex flex-col items-center">
+                      <CardView
+                        cardInstance={avatar}
+                        size="sm"
+                        isRested={avatar.isRested}
+                        isOpponent
+                        onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
+                        onInspect={() => setInspectedCard(avatar)}
+                      />
+                      <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
+                      {(isAvatarAttackTarget || pendingAbility) && (
+                        <div className="pointer-events-none absolute -bottom-1.5 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1.5 py-0.5 text-[8px] text-white shadow">
+                          เป้าหมาย
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -5533,6 +5664,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                     onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
                     onInspectMagic={() => setShowMagicModalPlayerId(pod.playerId)}
                     onInspectConstruct={() => setShowConstructModalPlayerId(pod.playerId)}
+                    onInspectTopDeck={setInspectedCard}
                   />
                   {pod.isFocused && renderOpponentBoard(pod.playerId, true)}
                 </div>
@@ -5564,6 +5696,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                         onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
                         onInspectMagic={() => setShowMagicModalPlayerId(pod.playerId)}
                         onInspectConstruct={() => setShowConstructModalPlayerId(pod.playerId)}
+                        onInspectTopDeck={setInspectedCard}
                       />
                     </div>
                   ))}
@@ -5919,17 +6052,54 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
                 </div>
 
                 {/* DECK ZONE — tap to draw during your Draw Phase */}
-                <button
-                  type="button"
-                  ref={ownDeckZoneRef}
-                  onClick={handleDrawAction}
-                  aria-label={`จั่วการ์ดจากเด็ค (เหลือ ${me.deck.length} ใบ)`}
-                  title="แตะเด็คเพื่อจั่วการ์ด"
-                  className="bot-zone flex-1 rounded-xl p-1.5 flex flex-col items-center justify-center gap-1 text-center cursor-pointer transition hover:border-amber-400 active:scale-95"
-                >
-                  <DeckPile count={me.deck.length} mini={isCompactViewport} />
-                  <span className="text-xs sm:text-sm font-black tracking-wider text-amber-300">DECK {me.deck.length}</span>
-                </button>
+                {(() => {
+                  const myRevealedTop =
+                    me.topDeckFaceUp && me.deck[0]?.isFaceUp && me.deck[0].card.printId !== 'hidden-private-card'
+                      ? me.deck[0]
+                      : null;
+                  return (
+                    <div className="bot-zone relative flex-1 rounded-xl p-1.5 flex flex-col items-center justify-center gap-1 text-center transition hover:border-amber-400">
+                      <button
+                        type="button"
+                        ref={ownDeckZoneRef}
+                        onClick={handleDrawAction}
+                        aria-label={`จั่วการ์ดจากเด็ค (เหลือ ${me.deck.length} ใบ)`}
+                        title="แตะเด็คเพื่อจั่วการ์ด"
+                        className="flex w-full flex-1 flex-col items-center justify-center gap-1 text-center cursor-pointer active:scale-95"
+                      >
+                        {myRevealedTop ? (
+                          <span className="relative inline-flex flex-col items-center gap-0.5">
+                            <img
+                              src={myRevealedTop.card.imageUrl}
+                              alt={myRevealedTop.card.name}
+                              crossOrigin="anonymous"
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
+                              className="h-10 w-7 sm:h-12 sm:w-8 rounded object-cover border border-sky-400/80 ring-1 ring-sky-400/40 shadow"
+                            />
+                            <span className="rounded bg-sky-950/90 border border-sky-400/50 px-1 text-[8px] font-bold text-sky-200">
+                              หงายหน้า
+                            </span>
+                          </span>
+                        ) : (
+                          <DeckPile count={me.deck.length} mini={isCompactViewport} />
+                        )}
+                        <span className="text-xs sm:text-sm font-black tracking-wider text-amber-300">DECK {me.deck.length}</span>
+                      </button>
+                      {myRevealedTop && (
+                        <button
+                          type="button"
+                          onClick={() => setInspectedCard(myRevealedTop)}
+                          aria-label={`ดูใบบนสุด Deck ของคุณ: ${myRevealedTop.card.name}`}
+                          className="inline-flex max-w-full items-center gap-1 rounded border border-sky-400/60 bg-sky-950/85 px-1.5 py-0.5 text-[9px] font-bold text-sky-200 hover:bg-sky-900 cursor-pointer"
+                        >
+                          <Eye className="h-2.5 w-2.5 shrink-0 text-sky-300" aria-hidden="true" />
+                          <span className="truncate">{myRevealedTop.card.name}</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -7080,12 +7250,13 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         />
       )}
 
-      {/* Zero-leak Private Opponent Hand Reveal modal (PRE0-003) */}
+      {/* Zero-leak Private Hand Reveal / Deck Scout / Card Reveal modal */}
       {!winnerName &&
         !gameState.winnerId &&
         gameState.pendingHandReveal &&
         gameState.pendingHandReveal.viewerId === meId &&
-        dismissedHandRevealId !== gameState.pendingHandReveal.id && (
+        dismissedHandRevealId !== gameState.pendingHandReveal.id &&
+        gameState.pendingHandReveal.cards.every(c => c.card.printId !== 'hidden-private-card') && (
         <HandRevealModal
           pending={gameState.pendingHandReveal}
           state={gameState}

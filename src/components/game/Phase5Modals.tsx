@@ -67,6 +67,33 @@ interface HandRevealModalProps {
 export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalProps) {
   const targetName = state.players[pending.targetPlayerId]?.name ?? pending.targetPlayerId;
   const dialogRef = useDialogA11y({ isOpen: true, onClose: onDismiss });
+  const kind = pending.kind ?? 'HAND_REVEAL';
+  const isSingleCardShowcase = pending.cards.length === 1;
+  const heading =
+    kind === 'DECK_SCOUT'
+      ? `${pending.sourceCardName}: สอดแนมใบบนสุดของ Deck ของ ${targetName}`
+      : kind === 'CARD_REVEAL'
+        ? `${pending.sourceCardName}: การ์ดที่ ${targetName} แสดงและวางบนสุดของ Deck`
+        : `${pending.sourceCardName}: การ์ดบนมือของ ${targetName} (${pending.totalHandCount} ใบ)`;
+  const subtitle =
+    pending.subtitle ??
+    (kind === 'DECK_SCOUT'
+      ? 'เฉพาะคุณเท่านั้นที่มองเห็นการ์ดใบบนสุดนี้ การ์ดถูกนำกลับไปไว้ที่เดิมบนสุดของ Deck แล้ว (ปิดลับจากผู้เล่นอื่นและบันทึกสาธารณะ)'
+      : kind === 'CARD_REVEAL'
+        ? `การ์ดที่ ${targetName} แสดงจากบนมือตามผลของ ${pending.sourceCardName} และนำไปวางบนสุดของ Deck แล้ว`
+        : 'เฉพาะคุณเท่านั้นที่มองเห็นการ์ดเหล่านี้ (ปิดลับจากผู้เล่นอื่นและบันทึกสาธารณะ)');
+  const badgeLabel =
+    kind === 'DECK_SCOUT'
+      ? 'Scout · Private'
+      : kind === 'CARD_REVEAL'
+        ? 'Card Reveal'
+        : 'Private View';
+  const emptyText =
+    kind === 'DECK_SCOUT'
+      ? `Deck ของ ${targetName} ไม่มีการ์ดเหลืออยู่ (0 ใบ)`
+      : kind === 'CARD_REVEAL'
+        ? 'ไม่มีการ์ดที่ถูกแสดง'
+        : `มือของ ${targetName} ไม่มีการ์ดเหลืออยู่ (0 ใบ)`;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 safe-top safe-bottom">
       <div
@@ -74,7 +101,7 @@ export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalPr
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={`${pending.sourceCardName}: การ์ดบนมือของ ${targetName}`}
+        aria-label={heading}
         className="bot-modal-in w-full max-w-2xl rounded-2xl border border-amber-400/60 bg-slate-900 p-5 shadow-2xl space-y-4 outline-none"
       >
         <div className="flex items-start justify-between gap-3">
@@ -83,16 +110,12 @@ export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalPr
               <Eye className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-amber-300">
-                {pending.sourceCardName}: การ์ดบนมือของ {targetName} ({pending.totalHandCount} ใบ)
-              </h3>
-              <p className="text-xs text-slate-300 mt-0.5">
-                เฉพาะคุณเท่านั้นที่มองเห็นการ์ดเหล่านี้ (ปิดลับจากผู้เล่นอื่นและบันทึกสาธารณะ)
-              </p>
+              <h3 className="text-sm font-black text-amber-300">{heading}</h3>
+              <p className="text-xs text-slate-300 mt-0.5">{subtitle}</p>
             </div>
           </div>
           <span className="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
-            Private View
+            {badgeLabel}
           </span>
         </div>
 
@@ -100,8 +123,48 @@ export function HandRevealModal({ pending, state, onDismiss }: HandRevealModalPr
 
         {pending.cards.length === 0 ? (
           <div className="rounded-xl border border-slate-700 bg-slate-950/70 px-4 py-6 text-center text-xs text-slate-400">
-            มือของ {targetName} ไม่มีการ์ดเหลืออยู่ (0 ใบ)
+            {emptyText}
           </div>
+        ) : isSingleCardShowcase ? (
+          (() => {
+            const inst = pending.cards[0];
+            const card = inst.card;
+            return (
+              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 rounded-xl border border-sky-400/40 bg-slate-950/85 p-3.5 text-left">
+                <div className="relative h-32 w-22 sm:h-36 sm:w-24 shrink-0 overflow-hidden rounded-xl border border-amber-400/50 bg-slate-900 shadow-lg">
+                  {card.imageUrl ? (
+                    <img
+                      src={card.imageUrl}
+                      alt={card.name}
+                      crossOrigin="anonymous"
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                      onError={event => { event.currentTarget.style.display = 'none'; }}
+                    />
+                  ) : null}
+                </div>
+                <div className="min-w-0 flex-1 space-y-2 w-full">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-base font-black text-slate-100">{card.name}</p>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {card.type}
+                        {card.subtype ? ` · ${card.subtype}` : ''}
+                        {card.symbol ? ` · ${card.symbol}` : ''} · {card.color}
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-lg border border-amber-500/40 bg-amber-950/50 px-2 py-0.5 text-xs font-mono font-bold text-amber-300">
+                      Cost {card.cost ?? 0}
+                      {card.type === 'Avatar' ? ` · PWR ${card.power ?? 0}` : ''}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-2.5 text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
+                    {card.mainEffect || 'ไม่มีข้อความความสามารถ'}
+                  </div>
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto pr-1">
             {pending.cards.map(inst => {

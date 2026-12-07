@@ -1,3 +1,4 @@
+import { recomputeContinuousEffects } from './continuousEffects';
 import type { GameEvent } from './gameEvents';
 import { moveCardBetweenZones } from './gameRules';
 import { runGameTransaction, type TransactionResult } from './gameTransaction';
@@ -122,11 +123,11 @@ function shuffleInside(state: GameState, playerId: string, random: Randomization
   if (!player) return null;
   const deck = shuffled(player.deck, random);
   events.push({ type: 'DECK_SHUFFLED', playerId, cardCount: deck.length, eventId: eventId(state, `shuffle:${playerId}`) });
-  return {
+  return recomputeContinuousEffects({
     ...state,
     players: { ...state.players, [playerId]: { ...player, deck } },
     stateRevision: (state.stateRevision ?? 0) + 1
-  };
+  });
 }
 
 export function shuffleDeck(state: GameState, playerId: string, options: RandomizationOptions = {}): DeckOperationResult {
@@ -168,7 +169,7 @@ export function millCards(state: GameState, playerId: string, count: number): De
     if (deckOut) {
       events.push({ type: 'PLAYER_DECKED_OUT', playerId, eventId: eventId(next, `deck-out:${playerId}`) });
     }
-    return { ...next, stateRevision: (state.stateRevision ?? 0) + 1 };
+    return recomputeContinuousEffects({ ...next, stateRevision: (state.stateRevision ?? 0) + 1 });
   }, events);
   if (!transaction.ok) return failure(state, transaction);
   const deckOutPlayerId = count > 0 && transaction.state.players[playerId]?.deck.length === 0 ? playerId : undefined;
@@ -340,7 +341,7 @@ function applyChoice(
       processedCommandIds: [...(next.processedCommandIds ?? []), options.commandId].slice(-128)
     };
   }
-  return { ...next, stateRevision: (initial.stateRevision ?? 0) + 1 };
+  return recomputeContinuousEffects({ ...next, stateRevision: (initial.stateRevision ?? 0) + 1 });
 }
 
 export function resolveDeckChoice(

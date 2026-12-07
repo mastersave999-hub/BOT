@@ -1,4 +1,4 @@
-import type { GameState } from '../../engine/types';
+import type { CardInstance, GameState } from '../../engine/types';
 
 /**
  * Pure view-model helpers behind the Ad-Mua (3-4 player) mobile opponent strip.
@@ -29,6 +29,7 @@ export interface OpponentPodModel {
   voidCount: number;
   magicCount: number;
   constructCount: number;
+  revealedTopDeckCard: CardInstance | null;
 }
 
 export interface OpponentPodOptions {
@@ -65,6 +66,14 @@ export function buildOpponentPods(state: GameState, meId: string, options: Oppon
     const elimination = eliminations.get(playerId);
     const isEliminated = eliminatedIds.has(playerId);
     const lifeDeck = player?.lifeDeck ?? [];
+    const topDeck = player?.deck[0];
+    const revealedTopDeckCard =
+      !isEliminated &&
+      Boolean(player?.topDeckFaceUp) &&
+      Boolean(topDeck?.isFaceUp) &&
+      topDeck?.card.printId !== 'hidden-private-card'
+        ? topDeck!
+        : null;
     return {
       playerId,
       name: player?.name ?? playerId,
@@ -84,7 +93,8 @@ export function buildOpponentPods(state: GameState, meId: string, options: Oppon
       hellCount: player?.hell.length ?? 0,
       voidCount: player?.darkDimension.length ?? 0,
       magicCount: player?.magicZone.length ?? 0,
-      constructCount: player?.constructZone.length ?? 0
+      constructCount: player?.constructZone.length ?? 0,
+      revealedTopDeckCard
     };
   }).sort((a, b) => {
     // Surviving opponents first, in clockwise turn order; eliminated players trail.

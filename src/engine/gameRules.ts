@@ -1277,7 +1277,21 @@ export function applySummonCostHooks(
         cardInstanceIds: [top.instanceId],
         eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:dayone-scout:${paidCard.instanceId}:${top.instanceId}`
       }]);
-      logs.push(`${paidCard.card.name}: สอดแนมใบบนสุดของ Deck ${opp.name} (${top.card.name} — ${top.card.type}) แล้วนำกลับไปไว้ที่เดิม`);
+      nextState = {
+        ...nextState,
+        pendingHandReveal: {
+          id: `dayone-scout-${opp.id}-${nextState.turnNumber}-${nextState.gameEvents?.length ?? 0}-${top.instanceId}`,
+          kind: 'DECK_SCOUT',
+          viewerId: actorId,
+          targetPlayerId: opp.id,
+          sourceCardName: paidCard.card.name,
+          cards: [{ ...top, isFaceUp: true }],
+          totalHandCount: opp.deck.length,
+          turnNumber: nextState.turnNumber,
+          expectedRevision: nextState.stateRevision ?? 0
+        }
+      };
+      logs.push(`${paidCard.card.name}: สอดแนมใบบนสุดของ Deck ${opp.name} 1 ใบ และนำกลับไปไว้ที่เดิม (เห็นเฉพาะผู้สอดแนม)`);
     } else {
       logs.push(`${paidCard.card.name}: Deck ฝ่ายตรงข้ามว่าง — ไม่มีการ์ดให้สอดแนม`);
     }
