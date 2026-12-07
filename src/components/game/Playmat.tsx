@@ -16,6 +16,8 @@ import {
   isLegalGameStateSync,
   redactLifeCardsForViewer,
   restoreHiddenZonesFromCanonical,
+  type ConnectionStatusInfo,
+  type PlayerRegistryEntry,
   type RoomLink
 } from '../../engine/multiplayer';
 import {
@@ -159,9 +161,15 @@ import {
 import {
   Swords, Shield, Flame, Play, RefreshCw,
   CheckCircle2, Check, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause,
-  Volume2, VolumeX, MessageSquare, Send, RotateCcw, Zap, Eye
+  Volume2, VolumeX, MessageSquare, Send, RotateCcw, Zap, Eye, LogOut
 } from 'lucide-react';
 import { clearLocalMatch, saveLocalMatch } from '../../engine/localMatchPersistence';
+import {
+  clearAllOnlineMatchPersistence,
+  extractOwnLifeCardMap,
+  saveHostMatchBackup,
+  saveOnlineMatchSession,
+} from '../../engine/onlineMatchPersistence';
 import { createCardInstance, shuffled } from '../../engine/localMatch';
 import { rollOpeningOrder } from '../../engine/opening';
 import {
@@ -181,6 +189,7 @@ import {
 } from './PhaseTransitionOverlay';
 import { AttackVFX, strikeFromBattleEndedEvent, type AttackStrikeEvent } from './AttackVFX';
 import { RulebookModal } from './RulebookModal';
+import { ReconnectionOverlay } from './ReconnectionOverlay';
 import { useDialogA11y } from '../ui/useDialogA11y';
 
 interface PlaymatProps {
@@ -191,7 +200,13 @@ interface PlaymatProps {
   link?: RoomLink;
   /** Online room code shown in the header for friend lobbies. */
   roomCode?: string;
-  /** Local matches only: return to the main menu, discarding the saved match. */
+  /** Online reconnect token for session recovery on accidental page reload. */
+  reconnectToken?: string;
+  /** Host-only seat & token registry persisted alongside authoritative game state. */
+  playerRegistry?: Record<string, PlayerRegistryEntry>;
+  /** True when this Playmat mounted from an automatic reload recovery. */
+  reconnected?: boolean;
+  /** Return to the main menu, cleanly closing the match and discarding saved state. */
   onExitToMenu?: () => void;
   /** Local matches only: rebuild the same match with fresh shuffles. */
   onRestartMatch?: () => void;
@@ -750,7 +765,18 @@ const OpponentSummaryPod: React.FC<{
   );
 };
 
-export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, isHost = true, link, roomCode, onExitToMenu, onRestartMatch }) => {
+export const Playmat: React.FC<PlaymatProps> = ({
+  initialState,
+  currentUserId,
+  isHost = true,
+  link,
+  roomCode,
+  reconnectToken,
+  playerRegistry,
+  reconnected = false,
+  onExitToMenu,
+  onRestartMatch
+}) => {
   const [gameState, setGameState] = useState<GameState>(() => recomputeContinuousAuras(initialState));
   const isCompactViewport = useCompactViewport();
   const [selectedAttackerId, setSelectedAttackerId] = useState<string | null>(null);
@@ -805,9 +831,12 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   const [mulliganSelection, setMulliganSelection] = useState<string[]>([]);
   const [winnerName, setWinnerName] = useState<string | null>(null);
   const [opponentLeft, setOpponentLeft] = useState<boolean>(false);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatusInfo>({ state: 'CONNECTED' });
+  const [confirmLeaveOnlineOpen, setConfirmLeaveOnlineOpen] = useState<boolean>(false);
+  const intentionalLeaveRef = useRef<boolean>(false);
   // PR3: every peer that dropped out of a 3-4 player room, so the banner can name each one.
   const [disconnectedPlayerIds, setDisconnectedPlayerIds] = useState<string[]>([]);
-  const [showOpeningRoll, setShowOpeningRoll] = useState<boolean>(() => !!initialState.openingRolls);
+  const [showOpeningRoll, setShowOpeningRoll] = useState<boolean>(() => !reconnected && !!initialState.openingRolls);
   const isOnline = !!link;
   // Last state that did not originate from a local action; it must not be echoed back to the peer.
   const baselineStateRef = useRef<GameState | null>(null);
@@ -931,6 +960,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   // Pause menu (local matches): freezes the AI loop and blocks the board behind an overlay.
   const [isPaused, setIsPaused] = useState(false);
   const pauseDialogRef = useDialogA11y({ isOpen: isPaused && !winnerName, onClose: () => setIsPaused(false) });
+  const leaveConfirmDialogRef = useDialogA11y({ isOpen: confirmLeaveOnlineOpen && !winnerName, onClose: () => setConfirmLeaveOnlineOpen(false) });
   const gemPaymentDialogRef = useDialogA11y({ isOpen: Boolean(pendingCost), onClose: () => setPendingCost(null) });
   const victoryDialogRef = useDialogA11y({ isOpen: Boolean(winnerName) });
 
@@ -1449,7 +1479,8 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
           return;
         }
       }
-      const nextState = preserveOwnLifeCardIdentities(authoritativeView, gameState, meId);
+      const restoredOwnLife = preserveOwnLifeCardIdentities(authoritativeView, gameState, meId);
+      const nextState = msg.forceResync ? recomputeContinuousAuras(restoredOwnLife) : restoredOwnLife;
       const guestNeedsCanonicalChoiceData = !!(
         (nextState.pendingDeckChoice && nextState.pendingDeckChoice.deckOwnerId !== senderPlayerId) ||
         (nextState.pendingHellChoice && nextState.pendingHellChoice.playerId !== senderPlayerId) ||
@@ -1469,6 +1500,19 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         baselineStateRef.current = nextState;
       } else {
         baselineStateRef.current = null;
+      }
+      if (msg.forceResync) {
+        // Prevent duplicate VFX/SFX/phase banners from replaying on reconnect snapshot restore.
+        prevEventLogCountRef.current = nextState.eventLog.length;
+        prevGameEventSeqRef.current = nextState.gameEvents?.at(-1)?.sequence ?? -1;
+        prevTurnKeyRef.current = `${nextState.turnNumber}-${nextState.currentTurnPlayerIndex}`;
+        prevPhaseKeyRef.current = buildPhaseTransitionKey(nextState);
+        prevReactionWindowIdRef.current = nextState.reactionWindow?.id ?? null;
+        setSubmittedChoiceRevision(null);
+        setSubmittedDiscardRevision(null);
+        setPendingSummonSlot(null);
+        setPendingActivateAbility(null);
+        setOpponentLeft(false);
       }
       setGameState(nextState);
       setWinnerName(
@@ -1582,12 +1626,86 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
     }
   }, [isMyTurn]);
 
+  // Subscribe to PeerJS connection / reconnection lifecycle status (45s grace window).
+  useEffect(() => {
+    if (!link?.onConnectionStatus) {
+      setConnectionStatus({ state: 'CONNECTED' });
+      return;
+    }
+    return link.onConnectionStatus(setConnectionStatus);
+  }, [link]);
+
+  // Keep the Host transport's authoritative snapshot fresh so returning guests immediately receive latest state.
+  useEffect(() => {
+    if (!link || !isHost) return;
+    const effectiveWinner = winnerName ?? (gameState.winnerId ? (gameState.players[gameState.winnerId]?.name ?? gameState.winnerId) : null);
+    link.updateAuthoritativeState?.(gameState, effectiveWinner);
+  }, [gameState, winnerName, link, isHost]);
+
   useEffect(() => {
     if (!link) return;
     if (gameState === initialGameStateRef.current || gameState === baselineStateRef.current) return;
     const effectiveWinner = winnerName ?? (gameState.winnerId ? (gameState.players[gameState.winnerId]?.name ?? gameState.winnerId) : null);
     link.send({ type: 'SYNC', state: gameState, winner: effectiveWinner });
   }, [gameState, winnerName, link]);
+
+  // Continuous Online Session & Host Authoritative State Backup for accidental page reload recovery.
+  useEffect(() => {
+    if (!isOnline || !roomCode || !reconnectToken) return;
+    if (winnerName || gameState.winnerId || opponentLeft) {
+      clearAllOnlineMatchPersistence();
+      return;
+    }
+    const persistNow = () => {
+      if (intentionalLeaveRef.current) return;
+      const now = Date.now();
+      const myName = gameState.players[meId]?.name ?? (isHost ? 'โฮสต์' : 'ผู้เล่น');
+      saveOnlineMatchSession({
+        roomId: roomCode,
+        matchId: gameState.id,
+        role: isHost ? 'host' : 'guest',
+        playerId: meId,
+        playerName: myName,
+        reconnectToken,
+        mode: gameState.mode,
+        ruleMode: gameState.ruleMode,
+        savedAt: now,
+        ...(!isHost
+          ? {
+              ownLifeCards: extractOwnLifeCardMap(gameState, meId),
+              lastKnownState: gameState,
+            }
+          : {}),
+      });
+      if (isHost && playerRegistry) {
+        saveHostMatchBackup({
+          roomId: roomCode,
+          matchId: gameState.id,
+          mode: gameState.mode,
+          ruleMode: gameState.ruleMode,
+          state: gameState,
+          winnerName: null,
+          playerRegistry,
+          savedAt: now,
+        });
+      }
+    };
+    persistNow();
+    const keepAlive = window.setInterval(persistNow, 15000);
+    return () => window.clearInterval(keepAlive);
+  }, [isOnline, isHost, roomCode, reconnectToken, playerRegistry, gameState, winnerName, opponentLeft, meId]);
+
+  // Lightweight beforeunload confirmation guard to reduce accidental tab reloads during an active online match.
+  useEffect(() => {
+    if (!isOnline || winnerName || gameState.winnerId || opponentLeft) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (intentionalLeaveRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isOnline, winnerName, gameState.winnerId, opponentLeft]);
 
   // Local matches autosave so a page reload can resume the unfinished match (see HomeShell).
   useEffect(() => {
@@ -2021,7 +2139,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
   }, []);
 
   const leaveMatch = () => {
+    intentionalLeaveRef.current = true;
+    setConfirmLeaveOnlineOpen(false);
+    clearAllOnlineMatchPersistence();
     link?.close();
+    if (onExitToMenu) {
+      onExitToMenu();
+      return;
+    }
     window.location.reload();
   };
 
@@ -5446,6 +5571,18 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             <BookOpen className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">กติกา v3.2</span>
           </button>
+          {isOnline && !winnerName && (
+            <button
+              type="button"
+              onClick={() => setConfirmLeaveOnlineOpen(true)}
+              aria-label="ออกจากห้อง (Leave Match)"
+              title="ออกจากห้อง (Leave Match)"
+              className="flex h-7 items-center gap-1 rounded-md border border-red-500/45 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 transition hover:bg-red-900/80"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">ออกจากห้อง</span>
+            </button>
+          )}
           <span className="sm:hidden text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono tabular-nums">
             T{gameState.turnNumber}
           </span>
@@ -5657,6 +5794,16 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             </div>
           )}
         </div>
+      )}
+
+      {/* Online Reconnecting Banner (Ad-Mua partial peer drop) / Blocking Overlay */}
+      {isOnline && !winnerName && !opponentLeft && (
+        <ReconnectionOverlay
+          status={connectionStatus}
+          roomCode={roomCode}
+          reconnectingNames={(connectionStatus.reconnectingPlayerIds ?? []).map(id => gameState.players[id]?.name ?? id)}
+          onLeaveMatch={leaveMatch}
+        />
       )}
 
       {/* PR3: name every disconnected peer in a 3-4 player room instead of one boolean banner. */}
@@ -7168,6 +7315,44 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
         </div>
       )}
 
+      {/* Online Leave Match confirmation modal */}
+      {isOnline && confirmLeaveOnlineOpen && !winnerName && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ยืนยันออกจากห้องออนไลน์"
+          className="fixed inset-0 z-[72] flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md safe-top safe-bottom"
+        >
+          <div
+            ref={leaveConfirmDialogRef}
+            tabIndex={-1}
+            className="bot-modal-in w-full max-w-sm space-y-4 rounded-2xl border-2 border-red-500/60 bg-slate-900 p-6 text-center shadow-2xl outline-none"
+          >
+            <LogOut className="mx-auto h-10 w-10 text-red-400" aria-hidden="true" />
+            <h2 className="text-xl font-black text-red-300">ออกจากแมตช์ออนไลน์?</h2>
+            <p className="text-xs leading-relaxed text-slate-300">
+              หากออกตอนนี้จะแจ้งให้คู่แข่งทราบทันทีและล้างข้อมูลการเชื่อมต่อกลับของห้อง {roomCode ?? ''}
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={leaveMatch}
+                className="min-h-11 w-full rounded-xl bg-red-600 py-2.5 text-sm font-bold text-white transition hover:bg-red-500"
+              >
+                ยืนยันออกจากห้อง (Leave Match)
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmLeaveOnlineOpen(false)}
+                className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 text-sm font-semibold text-slate-200 transition hover:bg-slate-700"
+              >
+                กลับไปเล่นต่อ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Game Over Victory Modal */}
       {winnerName && (
         <div
@@ -7220,7 +7405,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
             )}
             <button
               type="button"
-              onClick={onExitToMenu ?? leaveMatch}
+              onClick={isOnline ? leaveMatch : (onExitToMenu ?? leaveMatch)}
               className="w-full min-h-11 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition"
             >
               กลับสู่หน้าหลัก

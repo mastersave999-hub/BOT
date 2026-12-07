@@ -16,10 +16,22 @@ import { GameState, Card, PlayerState } from '../engine/types';
 import {
   parseRoomCodeFromSearch,
   playerIdForSeat,
+  reconnectGuestRoom,
+  resumeHostRoom,
+  type ConnectionStatusInfo,
   type MatchSession, type PlayerSetup, type RoomMode
 } from '../engine/multiplayer';
 import { createCardInstance, createLocalMatchState, shuffled, type LocalMatchSide } from '../engine/localMatch';
 import { clearLocalMatch, loadLocalMatch, saveLocalMatchSides, type StoredLocalMatch } from '../engine/localMatchPersistence';
+import {
+  clearAllOnlineMatchPersistence,
+  extractOwnLifeCardMap,
+  loadHostMatchBackup,
+  loadOnlineMatchSession,
+  saveHostMatchBackup,
+  saveOnlineMatchSession,
+} from '../engine/onlineMatchPersistence';
+import { ReconnectionOverlay } from '../components/game/ReconnectionOverlay';
 import {
   loadActiveGuestDeckId,
   loadAiDeck,
@@ -199,7 +211,9 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
     }
   }, [user]);
 
-  // Load persisted guest decks, custom AI deck, + check ?room=BOT-XXXX invite deep-link on mount.
+  const [pendingGuestRecoveryStatus, setPendingGuestRecoveryStatus] = useState<ConnectionStatusInfo>({ state: 'CONNECTED' });
+
+  // Load persisted guest decks, custom AI deck, online reload recovery, + ?room=BOT-XXXX deep-link on mount.
   useEffect(() => {
     setResumableMatch(loadLocalMatch());
     setCustomAiDeck(loadAiDeck());
@@ -218,11 +232,80 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
     }
 
     const deepLinkedCode = parseRoomCodeFromSearch(window.location.search);
+    const savedOnline = loadOnlineMatchSession();
+
+    if (savedOnline && (!deepLinkedCode || deepLinkedCode === savedOnline.roomId)) {
+      if (savedOnline.role === 'host') {
+        const backup = loadHostMatchBackup();
+        if (backup && backup.roomId === savedOnline.roomId && !backup.winnerName && !backup.state.winnerId) {
+          const restored = resumeHostRoom({
+            roomId: backup.roomId,
+            state: backup.state,
+            winnerName: null,
+            playerRegistry: backup.playerRegistry,
+          });
+          setOnlineSession(restored);
+          setGameMode(backup.state.mode);
+          setInitialGameState(backup.state);
+          setMatchKey(k => k + 1);
+          setCurrentView('GAME');
+          return;
+        }
+        clearAllOnlineMatchPersistence();
+      } else {
+        const fallbackState = savedOnline.lastKnownState;
+        const restored = reconnectGuestRoom({
+          roomId: savedOnline.roomId,
+          matchId: savedOnline.matchId,
+          playerId: savedOnline.playerId,
+          playerName: savedOnline.playerName,
+          reconnectToken: savedOnline.reconnectToken,
+          ownLifeCards: savedOnline.ownLifeCards,
+          lastKnownState: fallbackState ?? ({} as GameState),
+        });
+        setOnlineSession(restored);
+        if (fallbackState) {
+          setGameMode(fallbackState.mode);
+          setInitialGameState(fallbackState);
+        } else {
+          setGameMode(savedOnline.mode);
+          setInitialGameState(null);
+        }
+        setMatchKey(k => k + 1);
+        setCurrentView('GAME');
+        return;
+      }
+    }
+
     if (deepLinkedCode) {
+      clearAllOnlineMatchPersistence();
       setInviteRoomCode(deepLinkedCode);
       setCurrentView('LOBBY');
     }
   }, []);
+
+  // Fallback shell listener: if a Guest reloaded without cached lastKnownState, wait for the Host's RECONNECT_ACK SYNC.
+  useEffect(() => {
+    if (currentView !== 'GAME' || !onlineSession || initialGameState) return;
+    const offStatus = onlineSession.link.onConnectionStatus?.(setPendingGuestRecoveryStatus);
+    const offMsg = onlineSession.link.onMessage(msg => {
+      if (msg.type === 'SYNC') {
+        setGameMode(msg.state.mode);
+        setInitialGameState(msg.state);
+      }
+    });
+    const offClose = onlineSession.link.onClose(() => {
+      clearAllOnlineMatchPersistence();
+      setOnlineSession(null);
+      setInitialGameState(null);
+      setCurrentView('HOME');
+    });
+    return () => {
+      offStatus?.();
+      offMsg();
+      offClose();
+    };
+  }, [currentView, onlineSession, initialGameState]);
 
   useEffect(() => {
     lobbyMusicManager.setActive(currentView !== 'GAME');
@@ -400,8 +483,13 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
   };
 
   const handleExitToMenu = () => {
-    clearLocalMatch();
-    setResumableMatch(null);
+    if (onlineSession) {
+      clearAllOnlineMatchPersistence();
+      onlineSession.link.close();
+    } else {
+      clearLocalMatch();
+      setResumableMatch(null);
+    }
     setOnlineSession(null);
     setInitialGameState(null);
     setCurrentView('HOME');
@@ -486,12 +574,64 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
         buildState={buildOnlineState}
         onMatchReady={(session) => {
           setInviteRoomCode('');
+          const now = Date.now();
+          if (session.reconnectToken) {
+            saveOnlineMatchSession({
+              roomId: session.code,
+              matchId: session.initialState.id,
+              role: session.role,
+              playerId: session.myPlayerId,
+              playerName: session.myPlayerName ?? session.initialState.players[session.myPlayerId]?.name ?? 'ผู้เล่น',
+              reconnectToken: session.reconnectToken,
+              mode: session.initialState.mode,
+              ruleMode: session.initialState.ruleMode,
+              savedAt: now,
+              ...(session.role === 'guest'
+                ? {
+                    ownLifeCards: extractOwnLifeCardMap(session.initialState, session.myPlayerId),
+                    lastKnownState: session.initialState,
+                  }
+                : {}),
+            });
+            if (session.role === 'host' && session.playerRegistry) {
+              saveHostMatchBackup({
+                roomId: session.code,
+                matchId: session.initialState.id,
+                mode: session.initialState.mode,
+                ruleMode: session.initialState.ruleMode,
+                state: session.initialState,
+                winnerName: null,
+                playerRegistry: session.playerRegistry,
+                savedAt: now,
+              });
+            }
+          }
           setOnlineSession(session);
           setGameMode(session.initialState.mode);
           setInitialGameState(session.initialState);
+          setMatchKey(k => k + 1);
           setCurrentView('GAME');
         }}
       />
+    );
+  }
+
+  if (currentView === 'GAME' && onlineSession && !initialGameState) {
+    return (
+      <div className="bot-felt min-h-[100dvh] w-full bg-slate-950 text-slate-100">
+        <ReconnectionOverlay
+          status={
+            pendingGuestRecoveryStatus.state === 'RECONNECTING'
+              ? pendingGuestRecoveryStatus
+              : {
+                  state: 'RECONNECTING',
+                  reason: `กำลังเชื่อมต่อกลับเข้าห้อง ${onlineSession.code}...`,
+                }
+          }
+          roomCode={onlineSession.code}
+          onLeaveMatch={handleExitToMenu}
+        />
+      </div>
     );
   }
 
@@ -504,7 +644,10 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
         isHost={!onlineSession || onlineSession.role === 'host'}
         link={onlineSession?.link}
         roomCode={onlineSession?.code}
-        onExitToMenu={onlineSession ? undefined : handleExitToMenu}
+        reconnectToken={onlineSession?.reconnectToken}
+        playerRegistry={onlineSession?.playerRegistry}
+        reconnected={onlineSession?.reconnected}
+        onExitToMenu={handleExitToMenu}
         onRestartMatch={onlineSession ? undefined : handleRestartLocalMatch}
       />
     );

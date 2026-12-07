@@ -817,11 +817,30 @@ export function isManualOverrideCommandCurrent(
     command.action === undefined && command.actions === undefined;
 }
 
+export interface PlayerRegistryEntry {
+  playerId: string;
+  seat: number;
+  name: string;
+  reconnectToken: string;
+}
+
+export interface ConnectionStatusInfo {
+  state: 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED';
+  reason?: string;
+  /** Unix timestamp (ms) when the 45s reconnect window expires. */
+  deadlineAt?: number;
+  /** Players currently within the 45s reconnect grace window. */
+  reconnectingPlayerIds?: string[];
+}
+
 export type NetMessage =
   | { type: 'HELLO'; setup: PlayerSetup }
   | { type: 'ROOM'; mode: RoomMode; capacity: number; names: string[]; ruleMode?: RoomRuleMode }
   | { type: 'REJECT'; reason: string }
-  | { type: 'START'; state: GameState; myPlayerId: string }
+  | { type: 'START'; state: GameState; myPlayerId: string; reconnectToken?: string }
+  | { type: 'RECONNECT'; matchId: string; playerId: string; reconnectToken: string }
+  | { type: 'RECONNECT_ACK'; state: GameState; winner: string | null; myPlayerId: string }
+  | { type: 'PEER_STATUS'; playerId: string; status: 'DISCONNECTED' | 'RECONNECTED'; deadlineAt?: number }
   | { type: 'SYNC'; state: GameState; winner: string | null; forceResync?: boolean }
   | { type: 'EMOTE'; senderId: string; senderName: string; emoteId: string; text: string; sentAt: number }
   | { type: 'REMATCH_REQUEST'; playerId: string; playerName: string }
@@ -846,10 +865,14 @@ export interface RoomLink {
   send: (msg: NetMessage, options?: RoomLinkSendOptions) => void;
   /** Messages received before the first subscriber attaches are buffered and replayed. */
   onMessage: (cb: (msg: NetMessage, senderPlayerId?: string) => void) => () => void;
-  /** Fires once nobody is connected any more (for a guest: the host is gone). */
+  /** Fires once nobody is connected any more (after 45s reconnect timeout or intentional LEAVE). */
   onClose: (cb: () => void) => () => void;
-  /** Host only: fires with the player id whenever one guest drops out. */
+  /** Host only: fires with the player id whenever one guest permanently drops out. */
   onPeerLeft?: (cb: (playerId: string) => void) => () => void;
+  /** Fires whenever connection/reconnection state or countdown changes. */
+  onConnectionStatus?: (cb: (status: ConnectionStatusInfo) => void) => () => void;
+  /** Host only: keeps the transport synced with the latest authoritative state for reconnecting guests. */
+  updateAuthoritativeState?: (state: GameState, winner: string | null) => void;
   close: () => void;
 }
 
@@ -857,8 +880,13 @@ export interface MatchSession {
   link: RoomLink;
   role: 'host' | 'guest';
   myPlayerId: string;
+  myPlayerName?: string;
   code: string;
+  reconnectToken?: string;
+  playerRegistry?: Record<string, PlayerRegistryEntry>;
   initialState: GameState;
+  /** True when restored from a browser reload rather than a fresh lobby start. */
+  reconnected?: boolean;
 }
 
 export interface RoomHandlers {
@@ -889,12 +917,22 @@ export const ROOM_LIMITS: Record<RoomMode, { min: number; max: number }> = {
 const PEER_PREFIX = 'bot-tcg-talingchan-';
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CONNECT_TIMEOUT_MS = 20000;
-const HEARTBEAT_INTERVAL_MS = 5000;
+export const HEARTBEAT_INTERVAL_MS = 5000;
 // Generous so that browsers throttling timers in background tabs are not mistaken for a disconnect.
-const HEARTBEAT_TIMEOUT_MS = 45000;
+export const HEARTBEAT_TIMEOUT_MS = 45000;
+export const RECONNECT_RETRY_INTERVAL_MS = 2500;
+export const UNAVAILABLE_ID_BACKOFF_MS: readonly number[] = [1000, 1500, 2000, 2500, 3000];
+const INCOMING_RECONNECT_HANDSHAKE_TIMEOUT_MS = 10000;
 
 export const HOST_PLAYER_ID = 'player-1';
 export const playerIdForSeat = (seat: number) => `player-${seat + 1}`;
+
+export function generateReconnectToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `tok-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 // JSON cannot represent Set, but PlayerState.usedMagicTypesThisTurn is one.
 export function encodeNetMessage(msg: NetMessage): string {
@@ -1034,6 +1072,30 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (!message.state || typeof message.state !== 'object' || Array.isArray(message.state)) return null;
       return decoded as NetMessage;
     }
+    if (message.type === 'RECONNECT') {
+      if (
+        typeof message.matchId !== 'string' || message.matchId.length === 0 || message.matchId.length > 128 ||
+        typeof message.playerId !== 'string' || message.playerId.length === 0 || message.playerId.length > 80 ||
+        typeof message.reconnectToken !== 'string' || message.reconnectToken.length === 0 || message.reconnectToken.length > 128
+      ) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'RECONNECT_ACK') {
+      if (
+        !message.state || typeof message.state !== 'object' || Array.isArray(message.state) ||
+        (message.winner !== null && typeof message.winner !== 'string') ||
+        typeof message.myPlayerId !== 'string' || message.myPlayerId.length === 0 || message.myPlayerId.length > 80
+      ) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'PEER_STATUS') {
+      if (
+        typeof message.playerId !== 'string' || message.playerId.length === 0 || message.playerId.length > 80 ||
+        (message.status !== 'DISCONNECTED' && message.status !== 'RECONNECTED') ||
+        (message.deadlineAt !== undefined && (typeof message.deadlineAt !== 'number' || !Number.isFinite(message.deadlineAt)))
+      ) return null;
+      return decoded as NetMessage;
+    }
     const knownTypes = ['HELLO', 'ROOM', 'REJECT', 'START', 'SYNC', 'PING', 'LEAVE'];
     if (!knownTypes.includes(message.type)) return null;
     return decoded as NetMessage;
@@ -1072,15 +1134,39 @@ export function buildRoomInviteUrl(code: string, origin?: string): string {
   return `${baseOrigin}/?room=${encodeURIComponent(normalized)}`;
 }
 
-function peerIdFor(code: string): string {
+export function peerIdForRoomCode(code: string): string {
   return `${PEER_PREFIX}${normalizeRoomCode(code).toLowerCase()}`;
 }
 
-interface DataConnectionLike {
+export interface DataConnectionLike {
   open: boolean;
   send: (data: unknown) => void;
   close: () => void;
   on: (event: string, cb: (...args: any[]) => void) => void;
+}
+
+export interface PeerLike {
+  destroyed?: boolean;
+  disconnected?: boolean;
+  on: (event: string, cb: (...args: any[]) => void) => void;
+  connect: (peerId: string, options?: { reliable?: boolean }) => DataConnectionLike;
+  destroy: () => void;
+  reconnect?: () => void;
+}
+
+export type PeerFactory = (id?: string) => Promise<PeerLike> | PeerLike;
+
+async function createDefaultPeer(id?: string): Promise<PeerLike> {
+  const { Peer } = await import('peerjs');
+  return (id ? new Peer(id) : new Peer()) as unknown as PeerLike;
+}
+
+export interface TransportTimingOptions {
+  peerFactory?: PeerFactory;
+  heartbeatIntervalMs?: number;
+  disconnectTimeoutMs?: number;
+  reconnectRetryIntervalMs?: number;
+  unavailableIdBackoffMs?: readonly number[];
 }
 
 /**
@@ -1090,15 +1176,38 @@ interface DataConnectionLike {
  */
 type HandshakeResult = 'pass' | 'consumed' | 'done';
 
-function createLink(
+type CloseReason = 'LEAVE' | 'DROP';
+
+interface RawLink {
+  send: (msg: NetMessage) => void;
+  onMessage: (cb: (msg: NetMessage) => void) => () => void;
+  onClose: (cb: (reason: CloseReason) => void) => () => void;
+  /** Sends LEAVE and closes cleanly without notifying local drop listeners. */
+  close: () => void;
+  /** Tears down a superseded socket silently (no LEAVE sent, no close callback fired). */
+  detachSilently: () => void;
+  isOpen: () => boolean;
+}
+
+function createRawLink(
   conn: DataConnectionLike,
-  handshake?: (msg: NetMessage) => HandshakeResult,
-  transformOutgoing?: (msg: NetMessage) => NetMessage
-): RoomLink {
-  const messageListeners = new Set<(msg: NetMessage, senderPlayerId?: string) => void>();
-  const closeListeners = new Set<() => void>();
+  options?: {
+    handshake?: (msg: NetMessage) => HandshakeResult;
+    transformOutgoing?: (msg: NetMessage) => NetMessage;
+    heartbeatIntervalMs?: number;
+    disconnectTimeoutMs?: number;
+  }
+): RawLink {
+  const messageListeners = new Set<(msg: NetMessage) => void>();
+  const closeListeners = new Set<(reason: CloseReason) => void>();
   const buffer: NetMessage[] = [];
+  let handshake = options?.handshake;
+  const transformOutgoing = options?.transformOutgoing;
+  const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
+  const disconnectTimeoutMs = options?.disconnectTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
   let closed = false;
+  let closedReason: CloseReason | null = null;
+  let silent = false;
   let lastSeen = Date.now();
   let heartbeat: ReturnType<typeof setInterval> | null = null;
 
@@ -1110,31 +1219,41 @@ function createLink(
     messageListeners.forEach(cb => cb(msg));
   };
 
-  const notifyClosed = () => {
-    if (closed) return;
+  const notifyClosed = (reason: CloseReason) => {
+    if (closed || silent) return;
     closed = true;
-    if (heartbeat) clearInterval(heartbeat);
-    closeListeners.forEach(cb => cb());
+    closedReason = reason;
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    closeListeners.forEach(cb => cb(reason));
   };
 
   const startHeartbeat = () => {
-    if (heartbeat) return;
+    if (heartbeat || closed) return;
     lastSeen = Date.now();
     heartbeat = setInterval(() => {
-      if (Date.now() - lastSeen > HEARTBEAT_TIMEOUT_MS) {
-        notifyClosed();
+      if (closed) return;
+      if (Date.now() - lastSeen > disconnectTimeoutMs) {
+        notifyClosed('DROP');
         return;
       }
-      if (conn.open) conn.send(encodeNetMessage({ type: 'PING' }));
-    }, HEARTBEAT_INTERVAL_MS);
+      if (conn.open) {
+        try {
+          conn.send(encodeNetMessage({ type: 'PING' }));
+        } catch {}
+      }
+    }, heartbeatIntervalMs);
   };
 
   conn.on('data', (raw: unknown) => {
+    if (closed || silent) return;
     lastSeen = Date.now();
     const msg = decodeNetMessage(raw);
     if (!msg || msg.type === 'PING') return;
     if (msg.type === 'LEAVE') {
-      notifyClosed();
+      notifyClosed('LEAVE');
       return;
     }
     if (handshake) {
@@ -1148,15 +1267,17 @@ function createLink(
     dispatch(msg);
   });
 
-  conn.on('close', notifyClosed);
-  conn.on('error', notifyClosed);
+  conn.on('close', () => notifyClosed('DROP'));
+  conn.on('error', () => notifyClosed('DROP'));
 
   if (!handshake) startHeartbeat();
 
   return {
     send: msg => {
       if (closed || !conn.open) return;
-      conn.send(encodeNetMessage(transformOutgoing ? transformOutgoing(msg) : msg));
+      try {
+        conn.send(encodeNetMessage(transformOutgoing ? transformOutgoing(msg) : msg));
+      } catch {}
     },
     onMessage: cb => {
       messageListeners.add(cb);
@@ -1168,92 +1289,805 @@ function createLink(
     },
     onClose: cb => {
       closeListeners.add(cb);
-      if (closed) cb();
+      if (closed && closedReason) cb(closedReason);
       return () => closeListeners.delete(cb);
     },
     close: () => {
+      silent = true;
       if (!closed && conn.open) {
         try {
           conn.send(encodeNetMessage({ type: 'LEAVE' }));
         } catch {}
       }
       closed = true;
-      if (heartbeat) clearInterval(heartbeat);
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
       try {
         conn.close();
       } catch {}
-    }
+    },
+    detachSilently: () => {
+      silent = true;
+      closed = true;
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      messageListeners.clear();
+      closeListeners.clear();
+      try {
+        conn.close();
+      } catch {}
+    },
+    isOpen: () => !closed && conn.open,
   };
 }
 
 interface GuestEntry {
   playerId: string;
   conn: DataConnectionLike;
-  link: RoomLink;
+  link: RawLink;
   setup: PlayerSetup | null;
 }
 
-/** Star topology: the host owns every connection and relays guest updates to the other guests. */
-function createHostLink(guests: GuestEntry[]): RoomLink {
+interface HostGuestSlot {
+  playerId: string;
+  link: RawLink | null;
+  status: 'CONNECTED' | 'RECONNECTING' | 'LEFT';
+  graceTimer: ReturnType<typeof setTimeout> | null;
+  deadlineAt: number | null;
+}
+
+interface HostMatchTransport {
+  link: RoomLink;
+  handleIncomingConnection: (conn: DataConnectionLike) => void;
+  attachPeer: (peer: PeerLike) => void;
+  setReclaimingStatus: (reclaiming: boolean, reason?: string, deadlineAt?: number) => void;
+  failPermanent: (reason: string) => void;
+}
+
+function sendRejectAndClose(conn: DataConnectionLike, reason: string): void {
+  const sendNow = () => {
+    try {
+      conn.send(encodeNetMessage({ type: 'REJECT', reason }));
+    } catch {}
+    setTimeout(() => {
+      try {
+        conn.close();
+      } catch {}
+    }, 300);
+  };
+  if (conn.open) {
+    sendNow();
+  } else {
+    conn.on('open', sendNow);
+  }
+}
+
+/**
+ * Authoritative Host star-topology link with:
+ * - 45s per-guest reconnect grace timers (instead of instant elimination on drop)
+ * - Immediate elimination / close on intentional LEAVE
+ * - Token-authenticated guest rebinding + immediate sanitized RECONNECT_ACK snapshot
+ */
+function createHostMatchTransport(params: {
+  initialState: GameState;
+  initialWinner?: string | null;
+  playerRegistry: Record<string, PlayerRegistryEntry>;
+  initialGuests: Array<{ playerId: string; link: RawLink | null }>;
+  peer?: PeerLike | null;
+  timing?: TransportTimingOptions;
+  initialReclaiming?: { reason: string; deadlineAt: number };
+  onCloseCleanup?: () => void;
+}): HostMatchTransport {
+  const heartbeatIntervalMs = params.timing?.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
+  const disconnectTimeoutMs = params.timing?.disconnectTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
+
   const messageListeners = new Set<(msg: NetMessage, senderPlayerId?: string) => void>();
   const closeListeners = new Set<() => void>();
   const peerLeftListeners = new Set<(playerId: string) => void>();
+  const statusListeners = new Set<(status: ConnectionStatusInfo) => void>();
   const buffer: Array<{ message: NetMessage; senderPlayerId: string }> = [];
-  const openGuests = new Set(guests.map(guest => guest.playerId));
-  let allClosed = false;
 
-  guests.forEach(guest => {
-    guest.link.onMessage(msg => {
-      const hostView = msg;
+  let latestState: GameState = params.initialState;
+  let latestWinner: string | null = params.initialWinner ?? null;
+  let activePeer: PeerLike | null = params.peer ?? null;
+  let allClosed = false;
+  let closedByHost = false;
+  let reclaimingState: { active: boolean; reason?: string; deadlineAt?: number } = params.initialReclaiming
+    ? { active: true, reason: params.initialReclaiming.reason, deadlineAt: params.initialReclaiming.deadlineAt }
+    : { active: false };
+
+  const slots = new Map<string, HostGuestSlot>();
+
+  const computeStatus = (): ConnectionStatusInfo => {
+    if (allClosed) {
+      return { state: 'DISCONNECTED', reason: 'ผู้เล่นทั้งหมดออกจากห้องแล้ว' };
+    }
+    const reconnecting = [...slots.values()].filter(s => s.status === 'RECONNECTING');
+    const connected = [...slots.values()].filter(s => s.status === 'CONNECTED');
+    const earliestDeadline = reconnecting.reduce<number | undefined>(
+      (min, slot) => (slot.deadlineAt !== null ? (min === undefined ? slot.deadlineAt : Math.min(min, slot.deadlineAt)) : min),
+      reclaimingState.active ? reclaimingState.deadlineAt : undefined
+    );
+    const reconnectingIds = reconnecting.map(s => s.playerId);
+
+    if (reclaimingState.active) {
+      return {
+        state: 'RECONNECTING',
+        reason: reclaimingState.reason ?? 'กำลังกู้คืนห้องเดิมบนเซิร์ฟเวอร์...',
+        deadlineAt: earliestDeadline,
+        reconnectingPlayerIds: reconnectingIds,
+      };
+    }
+    if (connected.length === 0 && reconnecting.length > 0) {
+      return {
+        state: 'RECONNECTING',
+        reason: 'คู่แข่งหลุดการเชื่อมต่อ — กำลังรอเชื่อมต่อใหม่...',
+        deadlineAt: earliestDeadline,
+        reconnectingPlayerIds: reconnectingIds,
+      };
+    }
+    if (reconnecting.length > 0) {
+      return {
+        state: 'CONNECTED',
+        reason: 'ผู้เล่นบางคนหลุดการเชื่อมต่อชั่วคราว — กำลังรอเชื่อมต่อใหม่...',
+        deadlineAt: earliestDeadline,
+        reconnectingPlayerIds: reconnectingIds,
+      };
+    }
+    return { state: 'CONNECTED', reconnectingPlayerIds: [] };
+  };
+
+  let lastStatus: ConnectionStatusInfo = { state: 'CONNECTED', reconnectingPlayerIds: [] };
+
+  const emitStatus = () => {
+    lastStatus = computeStatus();
+    statusListeners.forEach(cb => cb(lastStatus));
+  };
+
+  const broadcastToConnected = (msg: NetMessage, excludePlayerId?: string) => {
+    slots.forEach(slot => {
+      if (slot.status !== 'CONNECTED' || !slot.link) return;
+      if (excludePlayerId && slot.playerId === excludePlayerId) return;
+      const viewerMessage = msg.type === 'SYNC' || msg.type === 'REMATCH_START'
+        ? { ...msg, state: redactLifeCardsForViewer(msg.state, slot.playerId) }
+        : msg;
+      slot.link.send(viewerMessage);
+    });
+  };
+
+  const finalizeGuestLeft = (slot: HostGuestSlot) => {
+    if (slot.status === 'LEFT' || closedByHost) return;
+    if (slot.graceTimer) {
+      clearTimeout(slot.graceTimer);
+      slot.graceTimer = null;
+    }
+    slot.deadlineAt = null;
+    slot.status = 'LEFT';
+    slot.link?.detachSilently();
+    slot.link = null;
+    peerLeftListeners.forEach(cb => cb(slot.playerId));
+
+    const remainingActive = [...slots.values()].some(s => s.status === 'CONNECTED' || s.status === 'RECONNECTING');
+    if (!remainingActive && !allClosed) {
+      allClosed = true;
+      emitStatus();
+      closeListeners.forEach(cb => cb());
+    } else {
+      emitStatus();
+    }
+  };
+
+  const startGraceTimer = (slot: HostGuestSlot, customDeadlineAt?: number) => {
+    if (slot.status === 'LEFT' || closedByHost) return;
+    if (slot.graceTimer) {
+      clearTimeout(slot.graceTimer);
+      slot.graceTimer = null;
+    }
+    const deadlineAt = customDeadlineAt ?? (Date.now() + disconnectTimeoutMs);
+    const remainingMs = Math.max(0, deadlineAt - Date.now());
+    slot.status = 'RECONNECTING';
+    slot.deadlineAt = deadlineAt;
+    slot.graceTimer = setTimeout(() => {
+      slot.graceTimer = null;
+      finalizeGuestLeft(slot);
+    }, remainingMs);
+
+    broadcastToConnected(
+      { type: 'PEER_STATUS', playerId: slot.playerId, status: 'DISCONNECTED', deadlineAt },
+      slot.playerId
+    );
+    emitStatus();
+  };
+
+  const wireSlotLink = (slot: HostGuestSlot, rawLink: RawLink) => {
+    slot.link = rawLink;
+    slot.status = 'CONNECTED';
+    if (slot.graceTimer) {
+      clearTimeout(slot.graceTimer);
+      slot.graceTimer = null;
+    }
+    slot.deadlineAt = null;
+
+    rawLink.onMessage(msg => {
+      if (slot.link !== rawLink || closedByHost) return;
       if (messageListeners.size === 0) {
-        buffer.push({ message: hostView, senderPlayerId: guest.playerId });
+        buffer.push({ message: msg, senderPlayerId: slot.playerId });
         return;
       }
-      messageListeners.forEach(callback => callback(hostView, guest.playerId));
+      messageListeners.forEach(cb => cb(msg, slot.playerId));
     });
 
-    guest.link.onClose(() => {
-      openGuests.delete(guest.playerId);
-      peerLeftListeners.forEach(callback => callback(guest.playerId));
-      if (openGuests.size === 0 && !allClosed) {
-        allClosed = true;
-        closeListeners.forEach(callback => callback());
+    rawLink.onClose(reason => {
+      if (slot.link !== rawLink || closedByHost) return;
+      slot.link = null;
+      if (reason === 'LEAVE') {
+        finalizeGuestLeft(slot);
+      } else {
+        startGraceTimer(slot);
       }
     });
+  };
+
+  params.initialGuests.forEach(({ playerId, link }) => {
+    const slot: HostGuestSlot = {
+      playerId,
+      link: null,
+      status: link ? 'CONNECTED' : 'RECONNECTING',
+      graceTimer: null,
+      deadlineAt: null,
+    };
+    slots.set(playerId, slot);
+    if (link) {
+      wireSlotLink(slot, link);
+    } else {
+      startGraceTimer(slot, params.initialReclaiming?.deadlineAt);
+    }
   });
 
-  return {
-    send: (msg, options) => guests.forEach(guest => {
-      if (options?.excludePlayerId && guest.playerId === options.excludePlayerId) return;
-      const viewerMessage = msg.type === 'SYNC' || msg.type === 'REMATCH_START'
-        ? { ...msg, state: redactLifeCardsForViewer(msg.state, guest.playerId) }
-        : msg;
-      guest.link.send(viewerMessage);
-    }),
-    onMessage: callback => {
-      messageListeners.add(callback);
+  lastStatus = computeStatus();
+
+  const handleIncomingConnection = (conn: DataConnectionLike) => {
+    if (closedByHost || allClosed) {
+      sendRejectAndClose(conn, 'ห้องนี้ปิดไปแล้ว');
+      return;
+    }
+
+    let settled = false;
+    const handshakeTimeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        conn.close();
+      } catch {}
+    }, INCOMING_RECONNECT_HANDSHAKE_TIMEOUT_MS);
+
+    const candidateLink = createRawLink(conn, {
+      heartbeatIntervalMs,
+      disconnectTimeoutMs,
+      handshake: msg => {
+        if (settled) return 'consumed';
+        if (msg.type === 'HELLO') {
+          settled = true;
+          clearTimeout(handshakeTimeout);
+          sendRejectAndClose(conn, 'เกมในห้องนี้เริ่มไปแล้ว');
+          candidateLink.detachSilently();
+          return 'consumed';
+        }
+        if (msg.type !== 'RECONNECT') {
+          return 'consumed';
+        }
+
+        settled = true;
+        clearTimeout(handshakeTimeout);
+        const entry = params.playerRegistry[msg.playerId];
+        const slot = slots.get(msg.playerId);
+
+        if (
+          !entry ||
+          !slot ||
+          msg.playerId === HOST_PLAYER_ID ||
+          entry.reconnectToken !== msg.reconnectToken ||
+          slot.status === 'LEFT'
+        ) {
+          sendRejectAndClose(conn, 'ไม่สามารถยืนยันตัวตนเพื่อกลับเข้าห้องได้');
+          candidateLink.detachSilently();
+          return 'consumed';
+        }
+
+        // Valid returning guest: detach stale socket silently, cancel 45s timer,
+        // rebind new connection, and push the latest sanitized Full-State Snapshot.
+        slot.link?.detachSilently();
+        wireSlotLink(slot, candidateLink);
+
+        const ack: NetMessage = {
+          type: 'RECONNECT_ACK',
+          state: redactLifeCardsForViewer(latestState, slot.playerId),
+          winner: latestWinner,
+          myPlayerId: slot.playerId,
+        };
+        candidateLink.send(ack);
+
+        broadcastToConnected(
+          { type: 'PEER_STATUS', playerId: slot.playerId, status: 'RECONNECTED' },
+          slot.playerId
+        );
+        emitStatus();
+        return 'done';
+      },
+    });
+  };
+
+  const attachPeer = (peer: PeerLike) => {
+    activePeer = peer;
+    peer.on('connection', handleIncomingConnection);
+    peer.on('disconnected', () => {
+      if (!closedByHost && !allClosed && !peer.destroyed) {
+        try {
+          peer.reconnect?.();
+        } catch {}
+      }
+    });
+  };
+
+  const link: RoomLink = {
+    send: (msg, options) => {
+      if (msg.type === 'SYNC') {
+        latestState = msg.state;
+        latestWinner = msg.winner;
+      } else if (msg.type === 'REMATCH_START') {
+        latestState = msg.state;
+        latestWinner = null;
+      }
+      broadcastToConnected(msg, options?.excludePlayerId);
+    },
+    onMessage: cb => {
+      messageListeners.add(cb);
       if (buffer.length > 0) {
         const pending = buffer.splice(0, buffer.length);
-        pending.forEach(({ message, senderPlayerId }) => callback(message, senderPlayerId));
+        pending.forEach(({ message, senderPlayerId }) => cb(message, senderPlayerId));
       }
-      return () => messageListeners.delete(callback);
+      return () => messageListeners.delete(cb);
     },
-    onClose: callback => {
-      closeListeners.add(callback);
-      if (allClosed) callback();
-      return () => closeListeners.delete(callback);
+    onClose: cb => {
+      closeListeners.add(cb);
+      if (allClosed) cb();
+      return () => closeListeners.delete(cb);
     },
-    onPeerLeft: callback => {
-      peerLeftListeners.add(callback);
-      return () => peerLeftListeners.delete(callback);
+    onPeerLeft: cb => {
+      peerLeftListeners.add(cb);
+      return () => peerLeftListeners.delete(cb);
     },
-    close: () => guests.forEach(guest => guest.link.close())
+    onConnectionStatus: cb => {
+      statusListeners.add(cb);
+      cb(lastStatus);
+      return () => statusListeners.delete(cb);
+    },
+    updateAuthoritativeState: (state, winner) => {
+      latestState = state;
+      latestWinner = winner;
+    },
+    close: () => {
+      closedByHost = true;
+      allClosed = true;
+      params.onCloseCleanup?.();
+      slots.forEach(slot => {
+        if (slot.graceTimer) {
+          clearTimeout(slot.graceTimer);
+          slot.graceTimer = null;
+        }
+        slot.link?.close();
+        slot.link = null;
+      });
+      try {
+        activePeer?.destroy();
+      } catch {}
+      activePeer = null;
+    },
+  };
+
+  return {
+    link,
+    handleIncomingConnection,
+    attachPeer,
+    setReclaimingStatus: (reclaiming, reason, deadlineAt) => {
+      reclaimingState = reclaiming ? { active: true, reason, deadlineAt } : { active: false };
+      emitStatus();
+    },
+    failPermanent: reason => {
+      if (allClosed || closedByHost) return;
+      allClosed = true;
+      slots.forEach(slot => {
+        if (slot.graceTimer) {
+          clearTimeout(slot.graceTimer);
+          slot.graceTimer = null;
+        }
+        slot.link?.detachSilently();
+        slot.link = null;
+      });
+      lastStatus = { state: 'DISCONNECTED', reason };
+      statusListeners.forEach(cb => cb(lastStatus));
+      closeListeners.forEach(cb => cb());
+    },
   };
 }
 
-export interface HostRoomOptions {
+function restoreOwnLifeFromMap(
+  state: GameState,
+  ownLifeCards: Record<string, Card>,
+  myPlayerId: string
+): GameState {
+  const player = state.players[myPlayerId];
+  if (!player) return state;
+  let changed = false;
+  const lifeDeck = player.lifeDeck.map(slot => {
+    if (slot.card.printId !== 'hidden-life-card') return slot;
+    const known = ownLifeCards[slot.instanceId];
+    if (!known) return slot;
+    changed = true;
+    return { ...slot, card: known };
+  });
+  if (!changed) return state;
+  return {
+    ...state,
+    players: {
+      ...state.players,
+      [myPlayerId]: { ...player, lifeDeck },
+    },
+  };
+}
+
+function harvestOwnLifeCards(
+  state: GameState,
+  myPlayerId: string,
+  target: Record<string, Card>
+): void {
+  const player = state.players[myPlayerId];
+  if (!player) return;
+  for (const life of player.lifeDeck) {
+    if (life.card.printId !== 'hidden-life-card') {
+      target[life.instanceId] = life.card;
+    }
+  }
+}
+
+/**
+ * Resilient Guest RoomLink:
+ * - On unexpected Host disconnect (no LEAVE), does NOT kick Guest to lobby;
+ *   enters RECONNECTING with a 45s countdown and actively polls Host's roomId
+ *   every 2-3s until Host recovers and sends RECONNECT_ACK.
+ * - On intentional Host LEAVE or 45s expiry, fires onClose().
+ */
+function createResilientGuestLink(params: {
+  roomCode: string;
+  matchId: string;
+  myPlayerId: string;
+  reconnectToken: string;
+  ownLifeCards?: Record<string, Card>;
+  initialLink?: RawLink | null;
+  initialPeer?: PeerLike | null;
+  initialReconnectReason?: string;
+  timing?: TransportTimingOptions;
+}): RoomLink {
+  const peerFactory = params.timing?.peerFactory ?? createDefaultPeer;
+  const heartbeatIntervalMs = params.timing?.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
+  const disconnectTimeoutMs = params.timing?.disconnectTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
+  const reconnectRetryIntervalMs = params.timing?.reconnectRetryIntervalMs ?? RECONNECT_RETRY_INTERVAL_MS;
+
+  const messageListeners = new Set<(msg: NetMessage, senderPlayerId?: string) => void>();
+  const closeListeners = new Set<() => void>();
+  const statusListeners = new Set<(status: ConnectionStatusInfo) => void>();
+  const buffer: NetMessage[] = [];
+
+  const ownLifeCards: Record<string, Card> = { ...(params.ownLifeCards ?? {}) };
+  let currentMatchId = params.matchId;
+  let activeLink: RawLink | null = null;
+  let activePeer: PeerLike | null = params.initialPeer ?? null;
+  let closedByUser = false;
+  let permanentlyClosed = false;
+  let reconnecting = false;
+  let reconnectDeadlineAt: number | null = null;
+  let masterTimeout: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let attemptTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingAttemptPeer: PeerLike | null = null;
+  let pendingAttemptLink: RawLink | null = null;
+  let currentStatus: ConnectionStatusInfo = { state: 'CONNECTED' };
+
+  const emitStatus = (next: ConnectionStatusInfo) => {
+    currentStatus = next;
+    statusListeners.forEach(cb => cb(next));
+  };
+
+  const dispatchMessage = (msg: NetMessage) => {
+    if (msg.type === 'SYNC' || msg.type === 'REMATCH_START') {
+      currentMatchId = msg.state.id;
+      harvestOwnLifeCards(msg.state, params.myPlayerId, ownLifeCards);
+    }
+    if (messageListeners.size === 0) {
+      buffer.push(msg);
+      return;
+    }
+    messageListeners.forEach(cb => cb(msg));
+  };
+
+  const clearReconnectTimers = () => {
+    if (masterTimeout) {
+      clearTimeout(masterTimeout);
+      masterTimeout = null;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (attemptTimer) {
+      clearTimeout(attemptTimer);
+      attemptTimer = null;
+    }
+  };
+
+  const cleanupPendingAttempt = () => {
+    if (attemptTimer) {
+      clearTimeout(attemptTimer);
+      attemptTimer = null;
+    }
+    pendingAttemptLink?.detachSilently();
+    pendingAttemptLink = null;
+    if (pendingAttemptPeer && pendingAttemptPeer !== activePeer) {
+      try {
+        pendingAttemptPeer.destroy();
+      } catch {}
+    }
+    pendingAttemptPeer = null;
+  };
+
+  const failPermanently = (reason: string) => {
+    if (permanentlyClosed || closedByUser) return;
+    permanentlyClosed = true;
+    reconnecting = false;
+    clearReconnectTimers();
+    cleanupPendingAttempt();
+    activeLink?.detachSilently();
+    activeLink = null;
+    emitStatus({ state: 'DISCONNECTED', reason });
+    closeListeners.forEach(cb => cb());
+  };
+
+  const wireActiveLink = (rawLink: RawLink) => {
+    activeLink = rawLink;
+    rawLink.onMessage(msg => {
+      if (activeLink !== rawLink || closedByUser || permanentlyClosed) return;
+      if (msg.type === 'PEER_STATUS') {
+        if (msg.status === 'DISCONNECTED') {
+          emitStatus({
+            state: 'CONNECTED',
+            reason: 'ผู้เล่นอื่นหลุดการเชื่อมต่อชั่วคราว — กำลังรอเชื่อมต่อใหม่...',
+            deadlineAt: msg.deadlineAt,
+            reconnectingPlayerIds: [msg.playerId],
+          });
+        } else {
+          emitStatus({ state: 'CONNECTED', reconnectingPlayerIds: [] });
+        }
+        return;
+      }
+      dispatchMessage(msg);
+    });
+
+    rawLink.onClose(reason => {
+      if (activeLink !== rawLink || closedByUser || permanentlyClosed) return;
+      activeLink = null;
+      if (reason === 'LEAVE') {
+        failPermanently('โฮสต์ออกจากห้องแล้ว');
+      } else {
+        startReconnectLoop('โฮสต์หลุดการเชื่อมต่อ — กำลังเชื่อมต่อใหม่...', false);
+      }
+    });
+  };
+
+  const scheduleNextAttempt = (delayMs: number) => {
+    if (closedByUser || permanentlyClosed || !reconnecting) return;
+    if (reconnectDeadlineAt !== null && Date.now() >= reconnectDeadlineAt) {
+      failPermanently('หมดเวลาเชื่อมต่อกลับเข้าห้อง');
+      return;
+    }
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void attemptReconnect();
+    }, delayMs);
+  };
+
+  const attemptReconnect = async () => {
+    if (closedByUser || permanentlyClosed || !reconnecting) return;
+    if (reconnectDeadlineAt !== null && Date.now() >= reconnectDeadlineAt) {
+      failPermanently('หมดเวลาเชื่อมต่อกลับเข้าห้อง');
+      return;
+    }
+
+    cleanupPendingAttempt();
+    let attemptSettled = false;
+
+    const failThisAttempt = (fatalReason?: string) => {
+      if (attemptSettled || closedByUser || permanentlyClosed || !reconnecting) return;
+      attemptSettled = true;
+      cleanupPendingAttempt();
+      if (fatalReason) {
+        failPermanently(fatalReason);
+        return;
+      }
+      scheduleNextAttempt(reconnectRetryIntervalMs);
+    };
+
+    try {
+      const attemptPeer = await peerFactory();
+      if (attemptSettled || closedByUser || permanentlyClosed || !reconnecting) {
+        try {
+          attemptPeer.destroy();
+        } catch {}
+        return;
+      }
+      pendingAttemptPeer = attemptPeer;
+
+      attemptTimer = setTimeout(() => {
+        failThisAttempt();
+      }, Math.max(1500, reconnectRetryIntervalMs));
+
+      attemptPeer.on('error', () => {
+        // peer-unavailable / network while Host is still reclaiming its ID -> retry after backoff.
+        failThisAttempt();
+      });
+
+      attemptPeer.on('open', () => {
+        if (attemptSettled || closedByUser || permanentlyClosed || !reconnecting) return;
+        const conn = attemptPeer.connect(peerIdForRoomCode(params.roomCode), { reliable: true });
+
+        const candidate = createRawLink(conn, {
+          heartbeatIntervalMs,
+          disconnectTimeoutMs,
+          handshake: msg => {
+            if (attemptSettled) return 'consumed';
+            if (msg.type === 'REJECT') {
+              failThisAttempt(msg.reason);
+              return 'consumed';
+            }
+            if (msg.type === 'RECONNECT_ACK') {
+              attemptSettled = true;
+              reconnecting = false;
+              clearReconnectTimers();
+              pendingAttemptLink = null;
+              const oldPeer = activePeer;
+              activePeer = attemptPeer;
+              pendingAttemptPeer = null;
+              if (oldPeer && oldPeer !== activePeer) {
+                try {
+                  oldPeer.destroy();
+                } catch {}
+              }
+
+              wireActiveLink(candidate);
+              emitStatus({ state: 'CONNECTED', reconnectingPlayerIds: [] });
+
+              const restoredState = restoreOwnLifeFromMap(msg.state, ownLifeCards, params.myPlayerId);
+              dispatchMessage({
+                type: 'SYNC',
+                state: restoredState,
+                winner: msg.winner,
+                forceResync: true,
+              });
+              return 'done';
+            }
+            return 'consumed';
+          },
+        });
+        pendingAttemptLink = candidate;
+
+        candidate.onClose(() => {
+          failThisAttempt();
+        });
+
+        const sendReconnect = () => {
+          if (attemptSettled || closedByUser || permanentlyClosed || !reconnecting) return;
+          try {
+            conn.send(encodeNetMessage({
+              type: 'RECONNECT',
+              matchId: currentMatchId,
+              playerId: params.myPlayerId,
+              reconnectToken: params.reconnectToken,
+            }));
+          } catch {
+            failThisAttempt();
+          }
+        };
+
+        if (conn.open) {
+          sendReconnect();
+        } else {
+          conn.on('open', sendReconnect);
+        }
+      });
+    } catch {
+      failThisAttempt();
+    }
+  };
+
+  const startReconnectLoop = (reason: string, immediate: boolean) => {
+    if (reconnecting || closedByUser || permanentlyClosed) return;
+    reconnecting = true;
+    reconnectDeadlineAt = Date.now() + disconnectTimeoutMs;
+    emitStatus({ state: 'RECONNECTING', reason, deadlineAt: reconnectDeadlineAt });
+
+    if (masterTimeout) clearTimeout(masterTimeout);
+    masterTimeout = setTimeout(() => {
+      masterTimeout = null;
+      if (reconnecting) {
+        failPermanently('หมดเวลาเชื่อมต่อกลับเข้าห้อง');
+      }
+    }, disconnectTimeoutMs);
+
+    if (immediate) {
+      void attemptReconnect();
+    } else {
+      // Short initial delay before first poll when Host drops, then retry every 2-3s.
+      scheduleNextAttempt(Math.min(1000, reconnectRetryIntervalMs));
+    }
+  };
+
+  if (params.initialLink) {
+    wireActiveLink(params.initialLink);
+  } else {
+    startReconnectLoop(params.initialReconnectReason ?? 'กำลังเชื่อมต่อกลับเข้าห้อง...', true);
+  }
+
+  return {
+    send: msg => {
+      if (closedByUser || permanentlyClosed) return;
+      if (msg.type === 'SYNC') {
+        currentMatchId = msg.state.id;
+        harvestOwnLifeCards(msg.state, params.myPlayerId, ownLifeCards);
+      }
+      activeLink?.send(msg);
+    },
+    onMessage: cb => {
+      messageListeners.add(cb);
+      if (buffer.length > 0) {
+        const pending = buffer.splice(0, buffer.length);
+        pending.forEach(message => cb(message));
+      }
+      return () => messageListeners.delete(cb);
+    },
+    onClose: cb => {
+      closeListeners.add(cb);
+      if (permanentlyClosed) cb();
+      return () => closeListeners.delete(cb);
+    },
+    onConnectionStatus: cb => {
+      statusListeners.add(cb);
+      cb(currentStatus);
+      return () => statusListeners.delete(cb);
+    },
+    close: () => {
+      closedByUser = true;
+      reconnecting = false;
+      clearReconnectTimers();
+      cleanupPendingAttempt();
+      activeLink?.close();
+      activeLink = null;
+      try {
+        activePeer?.destroy();
+      } catch {}
+      activePeer = null;
+    },
+  };
+}
+
+export interface HostRoomOptions extends TransportTimingOptions {
   /** Phase 5 room rule mode; defaults to HYBRID so all 1,833 cards stay playable. */
   ruleMode?: RoomRuleMode;
+  /** Optional deterministic room code override (mainly for testing). */
+  roomCode?: string;
 }
 
 export function hostRoom(
@@ -1265,10 +2099,14 @@ export function hostRoom(
 ): HostController {
   const { min, max } = ROOM_LIMITS[mode];
   const ruleMode: RoomRuleMode = options.ruleMode ?? 'HYBRID';
+  const peerFactory = options.peerFactory ?? createDefaultPeer;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
+  const disconnectTimeoutMs = options.disconnectTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
   let cancelled = false;
   let started = false;
-  let peer: any = null;
+  let peer: PeerLike | null = null;
   let roomCode = '';
+  let activeTransport: HostMatchTransport | null = null;
   const guests: GuestEntry[] = [];
 
   const joinedGuests = () => guests.filter(g => g.setup);
@@ -1294,35 +2132,70 @@ export function hostRoom(
 
     const setups = [local, ...ready.map(g => g.setup!)];
     const initialState: GameState = { ...buildState(setups), ruleMode };
+    const hostToken = generateReconnectToken();
+    const playerRegistry: Record<string, PlayerRegistryEntry> = {
+      [HOST_PLAYER_ID]: {
+        playerId: HOST_PLAYER_ID,
+        seat: 0,
+        name: local.name,
+        reconnectToken: hostToken,
+      },
+    };
+
     ready.forEach((guest, index) => {
-      guest.playerId = playerIdForSeat(index + 1);
+      const pid = playerIdForSeat(index + 1);
+      guest.playerId = pid;
+      playerRegistry[pid] = {
+        playerId: pid,
+        seat: index + 1,
+        name: guest.setup!.name,
+        reconnectToken: generateReconnectToken(),
+      };
     });
+
     ready.forEach(guest => {
       guest.link.send({
         type: 'START',
         state: redactLifeCardsForViewer(initialState, guest.playerId),
-        myPlayerId: guest.playerId
+        myPlayerId: guest.playerId,
+        reconnectToken: playerRegistry[guest.playerId].reconnectToken,
       });
     });
 
     // Anybody who connected but never said hello is not part of the match.
     guests.filter(g => !g.setup).forEach(g => g.link.close());
 
+    activeTransport = createHostMatchTransport({
+      initialState,
+      playerRegistry,
+      initialGuests: ready.map(g => ({ playerId: g.playerId, link: g.link })),
+      peer,
+      timing: options,
+    });
+
     handlers.onReady({
-      link: createHostLink(ready),
+      link: activeTransport.link,
       role: 'host',
       myPlayerId: HOST_PLAYER_ID,
+      myPlayerName: local.name,
       code: roomCode,
-      initialState
+      reconnectToken: hostToken,
+      playerRegistry,
+      initialState,
     });
   };
 
   const begin = async (attempt: number) => {
-    const { Peer } = await import('peerjs');
     if (cancelled) return;
-
-    const code = generateRoomCode();
-    peer = new Peer(peerIdFor(code));
+    const code = options.roomCode ? normalizeRoomCode(options.roomCode) : generateRoomCode();
+    const nextPeer = await peerFactory(peerIdForRoomCode(code));
+    if (cancelled) {
+      try {
+        nextPeer.destroy();
+      } catch {}
+      return;
+    }
+    peer = nextPeer;
 
     peer.on('open', () => {
       if (cancelled) return;
@@ -1332,33 +2205,41 @@ export function hostRoom(
     });
 
     peer.on('connection', (conn: DataConnectionLike) => {
-      const reject = (reason: string) => {
-        conn.on('open', () => {
-          conn.send(encodeNetMessage({ type: 'REJECT', reason }));
-          setTimeout(() => conn.close(), 500);
-        });
-      };
-      if (started) return reject('เกมในห้องนี้เริ่มไปแล้ว');
-      if (guests.length >= max - 1) return reject('ห้องเต็มแล้ว');
+      if (started) {
+        if (activeTransport) {
+          activeTransport.handleIncomingConnection(conn);
+        } else {
+          sendRejectAndClose(conn, 'เกมในห้องนี้เริ่มไปแล้ว');
+        }
+        return;
+      }
+      if (guests.length >= max - 1) return sendRejectAndClose(conn, 'ห้องเต็มแล้ว');
 
       const entry: GuestEntry = {
         playerId: playerIdForSeat(guests.length + 1),
         conn,
         setup: null,
-        link: createLink(conn, msg => {
-          if (msg.type !== 'HELLO' || started) return 'pass';
-          if (ruleMode === 'AUTO_STRICT') {
-            const offender = deckViolatesAutoStrict(msg.setup.mainDeck);
-            if (offender) {
-              reject(`โหมด Auto-Strict รองรับเฉพาะการ์ดที่ระบบเล่นได้อัตโนมัติ — เด็คของคุณมี "${offender.name}" ที่ยังไม่รองรับ`);
-              return 'consumed';
+        link: createRawLink(conn, {
+          heartbeatIntervalMs,
+          disconnectTimeoutMs,
+          handshake: msg => {
+            if (msg.type !== 'HELLO' || started) return 'pass';
+            if (ruleMode === 'AUTO_STRICT') {
+              const offender = deckViolatesAutoStrict(msg.setup.mainDeck);
+              if (offender) {
+                sendRejectAndClose(
+                  conn,
+                  `โหมด Auto-Strict รองรับเฉพาะการ์ดที่ระบบเล่นได้อัตโนมัติ — เด็คของคุณมี "${offender.name}" ที่ยังไม่รองรับ`
+                );
+                return 'consumed';
+              }
             }
-          }
-          entry.setup = msg.setup;
-          publishRoster();
-          if (mode === 'DUEL') startMatch();
-          return 'consumed';
-        })
+            entry.setup = msg.setup;
+            publishRoster();
+            if (mode === 'DUEL') startMatch();
+            return 'consumed';
+          },
+        }),
       };
       guests.push(entry);
       handlers.onStatus('เพื่อนกำลังเชื่อมต่อ...');
@@ -1371,11 +2252,19 @@ export function hostRoom(
       });
     });
 
+    peer.on('disconnected', () => {
+      if (started && !cancelled && peer && !peer.destroyed) {
+        try {
+          peer.reconnect?.();
+        } catch {}
+      }
+    });
+
     peer.on('error', (err: { type?: string; message?: string }) => {
       if (cancelled || started) return;
-      if (err.type === 'unavailable-id' && attempt < 5) {
-        peer.destroy();
-        begin(attempt + 1);
+      if (err.type === 'unavailable-id' && attempt < 5 && !options.roomCode) {
+        peer?.destroy();
+        void begin(attempt + 1);
         return;
       }
       handlers.onError(
@@ -1398,19 +2287,25 @@ export function hostRoom(
           peer?.destroy();
         } catch {}
       }
-    }
+    },
   };
 }
+
+export interface JoinRoomOptions extends TransportTimingOptions {}
 
 export function joinRoom(
   rawCode: string,
   local: PlayerSetup,
-  handlers: RoomHandlers
+  handlers: RoomHandlers,
+  options: JoinRoomOptions = {}
 ): RoomController {
   const code = normalizeRoomCode(rawCode);
+  const peerFactory = options.peerFactory ?? createDefaultPeer;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
+  const disconnectTimeoutMs = options.disconnectTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
   let cancelled = false;
-  let peer: any = null;
-  let link: RoomLink | null = null;
+  let peer: PeerLike | null = null;
+  let rawLink: RawLink | null = null;
   let matched = false;
   let timeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -1418,21 +2313,27 @@ export function joinRoom(
     if (cancelled || matched) return;
     if (timeout) clearTimeout(timeout);
     handlers.onError(message);
-    link?.close();
+    rawLink?.close();
     try {
       peer?.destroy();
     } catch {}
   };
 
   (async () => {
-    const { Peer } = await import('peerjs');
     if (cancelled) return;
     handlers.onStatus('กำลังค้นหาห้อง...');
-    peer = new Peer();
+    peer = await peerFactory();
+    if (cancelled) {
+      try {
+        peer.destroy();
+      } catch {}
+      return;
+    }
 
     timeout = setTimeout(() => fail('เชื่อมต่อห้องไม่สำเร็จ (หมดเวลา) ตรวจสอบรหัสห้องแล้วลองใหม่'), CONNECT_TIMEOUT_MS);
 
     peer.on('error', (err: { type?: string }) => {
+      if (matched) return;
       if (err.type === 'peer-unavailable') {
         fail(`ไม่พบห้อง ${code} — ตรวจสอบรหัส หรือให้โฮสต์สร้างห้องก่อน`);
       } else {
@@ -1441,46 +2342,75 @@ export function joinRoom(
     });
 
     peer.on('open', () => {
-      if (cancelled) return;
-      const conn: DataConnectionLike = peer.connect(peerIdFor(code), { reliable: true });
+      if (cancelled || !peer) return;
+      const conn: DataConnectionLike = peer.connect(peerIdForRoomCode(code), { reliable: true });
 
-      link = createLink(conn, msg => {
-        if (msg.type === 'REJECT') {
-          fail(msg.reason);
-          return 'consumed';
-        }
-        if (msg.type === 'ROOM') {
-          // Connected: from here the host decides when the match begins, so stop the connect timeout.
-          if (timeout) clearTimeout(timeout);
-          handlers.onPlayers?.(msg.names, msg.capacity);
-          handlers.onStatus(
-            msg.mode === 'DUEL'
-              ? 'เข้าห้องแล้ว กำลังเริ่มเกม...'
-              : `เข้าห้องแล้ว รอโฮสต์กดเริ่มเกม (${msg.names.length}/${msg.capacity})`
-          );
-          return 'consumed';
-        }
-        if (msg.type === 'START') {
-          matched = true;
-          if (timeout) clearTimeout(timeout);
-          handlers.onReady({
-            link: link!,
-            role: 'guest',
-            myPlayerId: msg.myPlayerId,
-            code,
-            initialState: restoreOwnLifeCardsFromSetup(msg.state, local, msg.myPlayerId)
-          });
-          return 'done';
-        }
-        return 'pass';
+      rawLink = createRawLink(conn, {
+        heartbeatIntervalMs,
+        disconnectTimeoutMs,
+        handshake: msg => {
+          if (msg.type === 'REJECT') {
+            fail(msg.reason);
+            return 'consumed';
+          }
+          if (msg.type === 'ROOM') {
+            // Connected: from here the host decides when the match begins, so stop the connect timeout.
+            if (timeout) clearTimeout(timeout);
+            handlers.onPlayers?.(msg.names, msg.capacity);
+            handlers.onStatus(
+              msg.mode === 'DUEL'
+                ? 'เข้าห้องแล้ว กำลังเริ่มเกม...'
+                : `เข้าห้องแล้ว รอโฮสต์กดเริ่มเกม (${msg.names.length}/${msg.capacity})`
+            );
+            return 'consumed';
+          }
+          if (msg.type === 'START') {
+            matched = true;
+            if (timeout) clearTimeout(timeout);
+            const restoredInitialState = restoreOwnLifeCardsFromSetup(msg.state, local, msg.myPlayerId);
+            const ownLifeCards: Record<string, Card> = {};
+            harvestOwnLifeCards(restoredInitialState, msg.myPlayerId, ownLifeCards);
+            const token = msg.reconnectToken ?? generateReconnectToken();
+            const resilientLink = createResilientGuestLink({
+              roomCode: code,
+              matchId: restoredInitialState.id,
+              myPlayerId: msg.myPlayerId,
+              reconnectToken: token,
+              ownLifeCards,
+              initialLink: rawLink!,
+              initialPeer: peer,
+              timing: options,
+            });
+            handlers.onReady({
+              link: resilientLink,
+              role: 'guest',
+              myPlayerId: msg.myPlayerId,
+              myPlayerName: local.name,
+              code,
+              reconnectToken: token,
+              initialState: restoredInitialState,
+            });
+            return 'done';
+          }
+          return 'pass';
+        },
       });
 
-      link.onClose(() => fail('การเชื่อมต่อกับห้องถูกตัด'));
+      rawLink.onClose(() => {
+        if (!matched) fail('การเชื่อมต่อกับห้องถูกตัด');
+      });
 
-      conn.on('open', () => {
+      const sendHello = () => {
+        if (cancelled || matched) return;
         handlers.onStatus('พบห้องแล้ว กำลังเข้าร่วม...');
         conn.send(encodeNetMessage({ type: 'HELLO', setup: redactLifeCardsInSetup(local) }));
-      });
+      };
+
+      if (conn.open) {
+        sendHello();
+      } else {
+        conn.on('open', sendHello);
+      }
     });
   })().catch(() => fail('โหลดระบบเชื่อมต่อไม่สำเร็จ'));
 
@@ -1489,11 +2419,189 @@ export function joinRoom(
       cancelled = true;
       if (timeout) clearTimeout(timeout);
       if (!matched) {
-        link?.close();
+        rawLink?.close();
         try {
           peer?.destroy();
         } catch {}
       }
-    }
+    },
   };
 }
+
+export interface ReconnectGuestParams {
+  roomId: string;
+  matchId: string;
+  playerId: string;
+  playerName: string;
+  reconnectToken: string;
+  ownLifeCards?: Record<string, Card>;
+  lastKnownState: GameState;
+}
+
+/**
+ * Guest Reload Recovery: immediately returns a live MatchSession whose RoomLink
+ * starts in RECONNECTING mode and polls the Host's roomId until RECONNECT_ACK
+ * restores the latest sanitized snapshot.
+ */
+export function reconnectGuestRoom(
+  params: ReconnectGuestParams,
+  options: TransportTimingOptions = {}
+): MatchSession {
+  const code = normalizeRoomCode(params.roomId);
+  const resilientLink = createResilientGuestLink({
+    roomCode: code,
+    matchId: params.matchId,
+    myPlayerId: params.playerId,
+    reconnectToken: params.reconnectToken,
+    ownLifeCards: params.ownLifeCards,
+    initialLink: null,
+    initialPeer: null,
+    initialReconnectReason: `กำลังเชื่อมต่อกลับเข้าห้อง ${code}...`,
+    timing: options,
+  });
+
+  return {
+    link: resilientLink,
+    role: 'guest',
+    myPlayerId: params.playerId,
+    myPlayerName: params.playerName,
+    code,
+    reconnectToken: params.reconnectToken,
+    initialState: params.lastKnownState,
+    reconnected: true,
+  };
+}
+
+export interface ResumeHostParams {
+  roomId: string;
+  state: GameState;
+  winnerName: string | null;
+  playerRegistry: Record<string, PlayerRegistryEntry>;
+}
+
+/**
+ * Host Reload Recovery: restores authoritative state, reclaims the EXACT same
+ * PeerJS roomId with exponential/stepped backoff specifically handling
+ * `unavailable-id` race conditions, and waits up to 45s for guests to rejoin.
+ */
+export function resumeHostRoom(
+  params: ResumeHostParams,
+  options: TransportTimingOptions = {}
+): MatchSession {
+  const code = normalizeRoomCode(params.roomId);
+  const peerFactory = options.peerFactory ?? createDefaultPeer;
+  const disconnectTimeoutMs = options.disconnectTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
+  const backoffSchedule = options.unavailableIdBackoffMs ?? UNAVAILABLE_ID_BACKOFF_MS;
+  const deadlineAt = Date.now() + disconnectTimeoutMs;
+
+  let cancelled = false;
+  let opened = false;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeAttemptPeer: PeerLike | null = null;
+
+  const registeredGuestIds = Object.values(params.playerRegistry)
+    .filter(entry => entry.playerId !== HOST_PLAYER_ID)
+    .sort((a, b) => a.seat - b.seat)
+    .map(entry => entry.playerId);
+
+  const transport = createHostMatchTransport({
+    initialState: params.state,
+    initialWinner: params.winnerName,
+    playerRegistry: params.playerRegistry,
+    initialGuests: registeredGuestIds.map(playerId => ({ playerId, link: null })),
+    timing: options,
+    initialReclaiming: {
+      reason: `กำลังกู้คืนห้อง ${code} บนเซิร์ฟเวอร์...`,
+      deadlineAt,
+    },
+    onCloseCleanup: () => {
+      cancelled = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      try {
+        activeAttemptPeer?.destroy();
+      } catch {}
+      activeAttemptPeer = null;
+    },
+  });
+
+  const reclaimPeerId = async (attempt: number) => {
+    if (cancelled || opened) return;
+    if (Date.now() >= deadlineAt) {
+      transport.failPermanent(`ไม่สามารถกู้คืนห้อง ${code} ได้ภายในเวลาที่กำหนด`);
+      return;
+    }
+
+    let attemptFailed = false;
+    const scheduleRetry = (delayMs: number, statusReason: string) => {
+      if (attemptFailed || cancelled || opened) return;
+      attemptFailed = true;
+      try {
+        activeAttemptPeer?.destroy();
+      } catch {}
+      activeAttemptPeer = null;
+      if (Date.now() + delayMs >= deadlineAt) {
+        transport.failPermanent(`ไม่สามารถกู้คืนห้อง ${code} ได้ภายในเวลาที่กำหนด`);
+        return;
+      }
+      transport.setReclaimingStatus(true, statusReason, deadlineAt);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void reclaimPeerId(attempt + 1);
+      }, delayMs);
+    };
+
+    try {
+      const candidatePeer = await peerFactory(peerIdForRoomCode(code));
+      if (cancelled || opened) {
+        try {
+          candidatePeer.destroy();
+        } catch {}
+        return;
+      }
+      activeAttemptPeer = candidatePeer;
+
+      candidatePeer.on('open', () => {
+        if (cancelled || attemptFailed || opened) return;
+        opened = true;
+        transport.attachPeer(candidatePeer);
+        transport.setReclaimingStatus(false);
+      });
+
+      candidatePeer.on('error', (err: { type?: string }) => {
+        if (cancelled || opened) return;
+        const delayMs = backoffSchedule[Math.min(attempt, backoffSchedule.length - 1)] ?? 2000;
+        if (err.type === 'unavailable-id') {
+          scheduleRetry(delayMs, `เซิร์ฟเวอร์กำลังปล่อยรหัสห้อง ${code} — กำลังลองใหม่...`);
+          return;
+        }
+        if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
+          scheduleRetry(delayMs, `กำลังเชื่อมต่อเซิร์ฟเวอร์เพื่อกู้คืนห้อง ${code}...`);
+          return;
+        }
+        transport.failPermanent(`กู้คืนห้องไม่สำเร็จ (${err.type ?? 'unknown'})`);
+      });
+    } catch {
+      const delayMs = backoffSchedule[Math.min(attempt, backoffSchedule.length - 1)] ?? 2000;
+      scheduleRetry(delayMs, `กำลังลองกู้คืนห้อง ${code} อีกครั้ง...`);
+    }
+  };
+
+  void reclaimPeerId(0);
+
+  const hostEntry = params.playerRegistry[HOST_PLAYER_ID];
+  return {
+    link: transport.link,
+    role: 'host',
+    myPlayerId: HOST_PLAYER_ID,
+    myPlayerName: hostEntry?.name ?? params.state.players[HOST_PLAYER_ID]?.name ?? 'โฮสต์',
+    code,
+    reconnectToken: hostEntry?.reconnectToken,
+    playerRegistry: params.playerRegistry,
+    initialState: params.state,
+    reconnected: true,
+  };
+}
+

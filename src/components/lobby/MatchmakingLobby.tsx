@@ -17,6 +17,7 @@ import {
   type RoomMode
 } from '../../engine/multiplayer';
 import { deckViolatesAutoStrict } from '../../engine/hybridMode';
+import { clearAllOnlineMatchPersistence } from '../../engine/onlineMatchPersistence';
 import { registerActiveRoom, unregisterActiveRoom } from '../../engine/friendsService';
 import { LobbyMusicToggle } from './LobbyMusicToggle';
 import { RoomInviteStrip } from './RoomInviteStrip';
@@ -103,6 +104,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   };
 
   const handleCreateRoom = (mode: RoomMode) => {
+    clearAllOnlineMatchPersistence();
     resetRoom();
     setError(null);
     if (ruleMode === 'AUTO_STRICT') {
@@ -142,6 +144,7 @@ export const MatchmakingLobby: React.FC<MatchmakingLobbyProps> = ({
   const handleJoinRoom = () => {
     const code = normalizeRoomCode(roomCodeInput);
     if (!code) return;
+    clearAllOnlineMatchPersistence();
     resetRoom();
     setError(null);
     setBusy('JOIN');
