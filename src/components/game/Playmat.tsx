@@ -188,9 +188,41 @@ import {
   type PhaseTransitionEvent
 } from './PhaseTransitionOverlay';
 import { AttackVFX, strikeFromBattleEndedEvent, type AttackStrikeEvent } from './AttackVFX';
+import {
+  CombatJuiceLayer,
+  FloatingPowerPopups,
+  type BoardImpactEffect,
+  type NeonEventBanner,
+  type PowerDeltaPopup,
+} from './CombatJuiceLayer';
+import {
+  installSfxGestureUnlock,
+  playJuiceSfx,
+  setSfxMuted,
+  unlockSfxAudio,
+} from '../../utils/sfx';
 import { RulebookModal } from './RulebookModal';
 import { ReconnectionOverlay } from './ReconnectionOverlay';
 import { useDialogA11y } from '../ui/useDialogA11y';
+
+function collectAvatarPowerMap(state: GameState): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const player of Object.values(state.players)) {
+    for (const avatar of player.avatarZone) {
+      map.set(avatar.instanceId, calculateNetPower(avatar));
+    }
+  }
+  return map;
+}
+
+function collectFieldCardIds(state: GameState): Set<string> {
+  const ids = new Set<string>();
+  for (const player of Object.values(state.players)) {
+    for (const avatar of player.avatarZone) ids.add(avatar.instanceId);
+    for (const construct of player.constructZone) ids.add(construct.instanceId);
+  }
+  return ids;
+}
 
 interface PlaymatProps {
   initialState: GameState;
@@ -801,6 +833,18 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const [attackStrikes, setAttackStrikes] = useState<AttackStrikeEvent[]>([]);
   const seenStrikeIdsRef = useRef<Set<string>>(new Set());
   const strikeTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // Combat Juice v2 — UI-only visual & audio state (never mutates GameState)
+  const [lungingAvatars, setLungingAvatars] = useState<Record<string, 'up' | 'down'>>({});
+  const [powerDeltas, setPowerDeltas] = useState<Record<string, PowerDeltaPopup[]>>({});
+  const [boardImpact, setBoardImpact] = useState<BoardImpactEffect | null>(null);
+  const [neonBanner, setNeonBanner] = useState<NeonEventBanner | null>(null);
+  const [summonPopIds, setSummonPopIds] = useState<Record<string, true>>({});
+  const prevAvatarPowerRef = useRef<Map<string, number>>(collectAvatarPowerMap(initialState));
+  const prevBoardCardIdsRef = useRef<Set<string>>(collectFieldCardIds(initialState));
+  const prevBattleAttackerRef = useRef<string | null>(initialState.battleContext?.attackerInstanceId ?? null);
+  const seenLungeEventIdsRef = useRef<Set<string>>(new Set());
+  const seenImpactEventIdsRef = useRef<Set<string>>(new Set());
+  const juiceTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const [emoteBubbles, setEmoteBubbles] = useState<FriendEmoteBubble[]>([]);
   const [emoteMenuOpen, setEmoteMenuOpen] = useState<boolean>(false);
   const [customEmoteText, setCustomEmoteText] = useState<string>('');
@@ -1508,6 +1552,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
         prevTurnKeyRef.current = `${nextState.turnNumber}-${nextState.currentTurnPlayerIndex}`;
         prevPhaseKeyRef.current = buildPhaseTransitionKey(nextState);
         prevReactionWindowIdRef.current = nextState.reactionWindow?.id ?? null;
+        prevAvatarPowerRef.current = collectAvatarPowerMap(nextState);
+        prevBoardCardIdsRef.current = collectFieldCardIds(nextState);
+        prevBattleAttackerRef.current = nextState.battleContext?.attackerInstanceId ?? null;
         setSubmittedChoiceRevision(null);
         setSubmittedDiscardRevision(null);
         setPendingSummonSlot(null);
@@ -1759,10 +1806,102 @@ export const Playmat: React.FC<PlaymatProps> = ({
     };
   }, [gameState, isOnline, isPaused, winnerName, aiControlledIds]);
 
+  const scheduleJuiceTimer = (fn: () => void, ms: number) => {
+    const timer = setTimeout(() => {
+      juiceTimersRef.current.delete(timer);
+      fn();
+    }, ms);
+    juiceTimersRef.current.add(timer);
+    return timer;
+  };
+
+  const triggerAttackLunge = (attackerInstanceId: string, attackerOwnerId: string, eventId?: string) => {
+    if (!attackerInstanceId) return;
+    if (eventId) {
+      if (seenLungeEventIdsRef.current.has(eventId)) return;
+      seenLungeEventIdsRef.current.add(eventId);
+      if (seenLungeEventIdsRef.current.size > 128) {
+        const oldest = seenLungeEventIdsRef.current.values().next().value;
+        if (oldest !== undefined) seenLungeEventIdsRef.current.delete(oldest);
+      }
+    }
+    const direction: 'up' | 'down' = attackerOwnerId === meId ? 'up' : 'down';
+    setLungingAvatars(prev => ({ ...prev, [attackerInstanceId]: direction }));
+    playJuiceSfx('attackWhoosh');
+    scheduleJuiceTimer(() => {
+      setLungingAvatars(prev => {
+        if (!(attackerInstanceId in prev)) return prev;
+        const next = { ...prev };
+        delete next[attackerInstanceId];
+        return next;
+      });
+    }, 300);
+  };
+
+  const triggerBoardImpact = (tone: 'crimson' | 'amber', withHitSfx = true, eventId?: string) => {
+    if (eventId) {
+      if (seenImpactEventIdsRef.current.has(eventId)) return;
+      seenImpactEventIdsRef.current.add(eventId);
+      if (seenImpactEventIdsRef.current.size > 128) {
+        const oldest = seenImpactEventIdsRef.current.values().next().value;
+        if (oldest !== undefined) seenImpactEventIdsRef.current.delete(oldest);
+      }
+    }
+    const impactId = Date.now() + Math.random();
+    setBoardImpact({ id: impactId, tone });
+    if (withHitSfx) playJuiceSfx('combatHit');
+    scheduleJuiceTimer(() => {
+      setBoardImpact(prev => (prev && prev.id === impactId ? null : prev));
+    }, 280);
+  };
+
+  const triggerNeonBanner = (banner: Omit<NeonEventBanner, 'id'>) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setNeonBanner({ ...banner, id });
+    scheduleJuiceTimer(() => {
+      setNeonBanner(prev => (prev && prev.id === id ? null : prev));
+    }, 740);
+  };
+
+  const triggerPowerDelta = (instanceId: string, delta: number) => {
+    if (delta === 0) return;
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setPowerDeltas(prev => {
+      const existing = prev[instanceId] ?? [];
+      return { ...prev, [instanceId]: [...existing.slice(-2), { id, delta }] };
+    });
+    scheduleJuiceTimer(() => {
+      setPowerDeltas(prev => {
+        const existing = prev[instanceId];
+        if (!existing) return prev;
+        const remaining = existing.filter(item => item.id !== id);
+        const next = { ...prev };
+        if (remaining.length === 0) {
+          delete next[instanceId];
+        } else {
+          next[instanceId] = remaining;
+        }
+        return next;
+      });
+    }, 780);
+  };
+
+  const triggerSummonPop = (instanceId: string) => {
+    setSummonPopIds(prev => ({ ...prev, [instanceId]: true }));
+    scheduleJuiceTimer(() => {
+      setSummonPopIds(prev => {
+        if (!(instanceId in prev)) return prev;
+        const next = { ...prev };
+        delete next[instanceId];
+        return next;
+      });
+    }, 360);
+  };
+
   const pushVfxEvent = (event: Omit<CombatVfxEvent, 'id'>) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setVfxQueue(prev => [...prev.slice(-3), { ...event, id }]);
-    setTimeout(() => {
+    scheduleJuiceTimer(() => {
       setVfxQueue(prev => prev.filter(item => item.id !== id));
     }, 1150);
   };
@@ -1770,7 +1909,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const pushEmoteBubble = (senderName: string, text: string, isMe: boolean) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setEmoteBubbles(prev => [...prev.slice(-3), { id, senderName, text, isMe }]);
-    setTimeout(() => {
+    scheduleJuiceTimer(() => {
       setEmoteBubbles(prev => prev.filter(item => item.id !== id));
     }, 2500);
   };
@@ -1778,7 +1917,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const toggleSoundMute = () => {
     const next = setSoundPreferences({ muted: !soundMuted });
     setSoundMuted(next.muted);
-    if (!next.muted) playGameSfx('tap');
+    setSfxMuted(next.muted);
+    if (!next.muted) {
+      unlockSfxAudio();
+      playGameSfx('tap');
+      playJuiceSfx('cardSnap');
+    }
   };
 
   const sendFriendEmote = (emoteId: string, text: string) => {
@@ -1813,6 +1957,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
     setPhaseTransition(null);
     prevReactionWindowIdRef.current = recomputed.reactionWindow?.id ?? null;
     prevWinnerRef.current = null;
+    prevAvatarPowerRef.current = collectAvatarPowerMap(recomputed);
+    prevBoardCardIdsRef.current = collectFieldCardIds(recomputed);
+    prevBattleAttackerRef.current = recomputed.battleContext?.attackerInstanceId ?? null;
+    juiceTimersRef.current.forEach(clearTimeout);
+    juiceTimersRef.current.clear();
+    setLungingAvatars({});
+    setPowerDeltas({});
+    setBoardImpact(null);
+    setNeonBanner(null);
+    setSummonPopIds({});
     setAttackStrikes([]);
     setGameState(recomputed);
     setWinnerName(null);
@@ -1928,26 +2082,88 @@ export const Playmat: React.FC<PlaymatProps> = ({
     }
   };
 
-  // Subscribe Web Audio manager and AttackVFX directly to battle engine GameEvent dispatches.
+  // Subscribe Web Audio manager, Combat Juice SFX unlock, and AttackVFX directly to engine GameEvents.
   useEffect(() => {
+    setSfxMuted(getSoundPreferences().muted);
+    const detachSfxUnlock = installSfxGestureUnlock();
     const initialEvents = initialGameStateRef.current.gameEvents?.map(item => item.event) ?? [];
     if (initialEvents.length > 0) {
       audioManager.markEventIdsSeen(initialEvents);
       for (const event of initialEvents) {
-        if (event.type === 'BATTLE_ENDED') seenStrikeIdsRef.current.add(event.eventId);
+        if (event.type === 'BATTLE_ENDED') {
+          seenStrikeIdsRef.current.add(event.eventId);
+          seenImpactEventIdsRef.current.add(event.eventId);
+        }
+        if (event.type === 'AVATAR_DESTROYED' || event.type === 'TOKEN_DESTROYED' || event.type === 'LIFE_REVEALED') {
+          seenImpactEventIdsRef.current.add(event.eventId);
+        }
+        if (event.type === 'ATTACK_DECLARED') seenLungeEventIdsRef.current.add(event.eventId);
       }
     }
     const unsubAudio = attachBattleAudioSubscriber(meId);
     const unsubStrikes = subscribeGameEvents((event) => {
       enqueueStrikeEvents([event]);
+      if (event.type === 'ATTACK_DECLARED') {
+        triggerAttackLunge(event.attackerId, event.playerId, event.eventId);
+      } else if (event.type === 'BATTLE_ENDED') {
+        const heavy = event.targetType === 'LIFE' || event.destroyedDefender || event.destroyedAttacker;
+        triggerBoardImpact(heavy ? 'crimson' : 'amber', true, event.eventId);
+      } else if (event.type === 'AVATAR_DESTROYED' || event.type === 'TOKEN_DESTROYED') {
+        triggerBoardImpact('crimson', true, event.eventId);
+      } else if (event.type === 'LIFE_REVEALED') {
+        triggerBoardImpact('crimson', false, event.eventId);
+        playJuiceSfx('lifeBreak');
+      }
     });
     return () => {
+      detachSfxUnlock();
       unsubAudio();
       unsubStrikes();
       strikeTimersRef.current.forEach(clearTimeout);
       strikeTimersRef.current = [];
+      juiceTimersRef.current.forEach(clearTimeout);
+      juiceTimersRef.current.clear();
     };
   }, [meId]);
+
+  // Combat Juice v2: purely reactive board diffs (floating POWER deltas, summon card pops, attack lunge fallback).
+  useEffect(() => {
+    const nextPowerMap = collectAvatarPowerMap(gameState);
+    const prevPowerMap = prevAvatarPowerRef.current;
+    let powerShiftedUp = false;
+    let powerShiftedDown = false;
+    nextPowerMap.forEach((nextPower, instanceId) => {
+      const prevPower = prevPowerMap.get(instanceId);
+      if (prevPower !== undefined && nextPower !== prevPower) {
+        const delta = nextPower - prevPower;
+        triggerPowerDelta(instanceId, delta);
+        if (delta > 0) powerShiftedUp = true;
+        else powerShiftedDown = true;
+      }
+    });
+    if (powerShiftedUp) playJuiceSfx('powerUp');
+    else if (powerShiftedDown) playJuiceSfx('powerDown');
+    prevAvatarPowerRef.current = nextPowerMap;
+
+    const nextFieldIds = collectFieldCardIds(gameState);
+    const prevFieldIds = prevBoardCardIdsRef.current;
+    nextFieldIds.forEach(instanceId => {
+      if (!prevFieldIds.has(instanceId)) {
+        triggerSummonPop(instanceId);
+      }
+    });
+    prevBoardCardIdsRef.current = nextFieldIds;
+
+    const activeBattleAttacker = gameState.battleContext?.attackerInstanceId ?? null;
+    if (activeBattleAttacker && activeBattleAttacker !== prevBattleAttackerRef.current) {
+      const attackerOwnerId =
+        Object.values(gameState.players).find(p => p.avatarZone.some(a => a.instanceId === activeBattleAttacker))?.id ??
+        gameState.playerOrder[gameState.currentTurnPlayerIndex] ??
+        meId;
+      triggerAttackLunge(activeBattleAttacker, attackerOwnerId);
+    }
+    prevBattleAttackerRef.current = activeBattleAttacker;
+  }, [gameState, meId]);
 
   // Drive Sound Effects, AttackVFX (including peer-synced GameEvents) & Combat VFX from state transitions.
   useEffect(() => {
@@ -1963,6 +2179,26 @@ export const Playmat: React.FC<PlaymatProps> = ({
         handledTypedAudio = true;
         dispatchAudioForEvents(freshEngineEvents, meId);
         enqueueStrikeEvents(freshEngineEvents);
+        for (const ev of freshEngineEvents) {
+          if (ev.type === 'ATTACK_DECLARED') {
+            triggerAttackLunge(ev.attackerId, ev.playerId, ev.eventId);
+          } else if (ev.type === 'BATTLE_ENDED') {
+            const heavy = ev.targetType === 'LIFE' || ev.destroyedDefender || ev.destroyedAttacker;
+            triggerBoardImpact(heavy ? 'crimson' : 'amber', true, ev.eventId);
+          } else if (ev.type === 'AVATAR_DESTROYED' || ev.type === 'TOKEN_DESTROYED') {
+            triggerBoardImpact('crimson', true, ev.eventId);
+          } else if (ev.type === 'LIFE_REVEALED') {
+            triggerBoardImpact('crimson', false, ev.eventId);
+            playJuiceSfx('lifeBreak');
+          } else if (
+            ev.type === 'CARD_DRAWN' ||
+            ev.type === 'AVATAR_SUMMONED' ||
+            ev.type === 'CONSTRUCT_ENTERED' ||
+            ev.type === 'MAGIC_PLAYED'
+          ) {
+            playJuiceSfx('cardSnap');
+          }
+        }
         if (activeRuleMode === 'HYBRID' && !winnerName && (!link || isHost)) {
           for (const ev of freshEngineEvents) {
             // Helper: skip if triggerEngine already queued/chained this event for the source card
@@ -2043,18 +2279,35 @@ export const Playmat: React.FC<PlaymatProps> = ({
           pushVfxEvent({ kind: 'ATTACK', title: 'ประกาศโจมตี!', subtitle: latest.description });
         } else if (latest.type === 'LIFE' || latest.description.includes('LIFE')) {
           playGameSfx('life_break');
-          pushVfxEvent({ kind: 'LIFE_BREAK', title: 'LIFE BREAK!', subtitle: latest.description });
+          playJuiceSfx('lifeBreak');
+          triggerBoardImpact('crimson', false);
+          triggerNeonBanner({
+            kind: 'LIFE_BREAK',
+            kicker: 'LIFE BREAK',
+            title: 'ไลฟ์แตก!',
+            subtitle: latest.description,
+          });
         } else if (latest.type === 'COMBAT') {
           if (!handledTypedAudio) playGameSfx('damage');
+          triggerBoardImpact('amber');
           pushVfxEvent({ kind: 'DAMAGE', title: 'ปะทะพลัง!', subtitle: latest.description });
         } else if (latest.type === 'MAGIC' || latest.type === 'REACTION') {
           if (!handledTypedAudio) playGameSfx('magic');
+          playJuiceSfx('cardSnap');
           pushVfxEvent({ kind: 'MAGIC', title: latest.type === 'REACTION' ? 'ตอบโต้ Chain!' : 'ร่ายเวทมนตร์!', subtitle: latest.description });
         } else if (latest.type === 'SUMMON') {
           if (!handledTypedAudio) playGameSfx('summon');
-          pushVfxEvent({ kind: 'SUMMON', title: 'อัญเชิญลงสนาม!', subtitle: latest.description });
+          playJuiceSfx('cardSnap');
+          const isJuti = latest.description.includes('จุติ');
+          triggerNeonBanner({
+            kind: 'SUMMON',
+            kicker: isJuti ? 'JUTI' : 'SUMMON',
+            title: isJuti ? 'จุติอวตาร!' : 'อัญเชิญลงสนาม!',
+            subtitle: latest.description,
+          });
         } else if (latest.type === 'DRAW') {
           if (!handledTypedAudio) playGameSfx('draw');
+          playJuiceSfx('cardSnap');
         }
       }
     } else {
@@ -2078,6 +2331,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
     const rwId = gameState.reactionWindow?.id ?? null;
     if (rwId && rwId !== prevReactionWindowIdRef.current && gameState.reactionWindow?.priorityPlayerId === meId) {
       playGameSfx('reaction');
+      playJuiceSfx('reactionPing');
     }
     prevReactionWindowIdRef.current = rwId;
 
@@ -5156,8 +5410,15 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       playerId: boardPlayerId,
                       instanceId: avatar.instanceId
                     }) === null);
+                  const lungeClass =
+                    lungingAvatars[avatar.instanceId] === 'down'
+                      ? 'bot-attack-lunge-down'
+                      : lungingAvatars[avatar.instanceId] === 'up'
+                        ? 'bot-attack-lunge-up'
+                        : '';
+                  const summonPopClass = summonPopIds[avatar.instanceId] ? 'bot-card-summon-pop' : '';
                   return (
-                    <div key={avatar.instanceId} className="relative flex flex-col items-center">
+                    <div key={avatar.instanceId} className={`relative flex flex-col items-center ${lungeClass} ${summonPopClass}`}>
                       <CardView
                         cardInstance={avatar}
                         size="xs"
@@ -5166,6 +5427,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                         onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
                         onInspect={() => setInspectedCard(avatar)}
                       />
+                      <FloatingPowerPopups deltas={powerDeltas[avatar.instanceId]} />
                       <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
                       {(isAvatarAttackTarget || pendingAbility) && (
                         <div className="pointer-events-none absolute -bottom-1 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] text-white shadow">
@@ -5182,7 +5444,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 return (
                   <div
                     key={c.instanceId}
-                    className="relative flex shrink-0 flex-col items-center"
+                    className={`relative flex shrink-0 flex-col items-center ${summonPopIds[c.instanceId] ? 'bot-card-summon-pop' : ''}`}
                     aria-label={isConstructTarget ? `โจมตี Construct ${c.card.name} (POWER ${constructPower})` : undefined}
                   >
                     <CardView
@@ -5421,7 +5683,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     return (
                       <div
                         key={c.instanceId}
-                        className="relative flex shrink-0 flex-col items-center"
+                        className={`relative flex shrink-0 flex-col items-center ${summonPopIds[c.instanceId] ? 'bot-card-summon-pop' : ''}`}
                         aria-label={isConstructTarget ? `โจมตี Construct ${c.card.name} (POWER ${constructPower})` : undefined}
                       >
                         <CardView
@@ -5470,8 +5732,15 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       playerId: boardPlayerId,
                       instanceId: avatar.instanceId
                     }) === null);
+                  const lungeClass =
+                    lungingAvatars[avatar.instanceId] === 'down'
+                      ? 'bot-attack-lunge-down'
+                      : lungingAvatars[avatar.instanceId] === 'up'
+                        ? 'bot-attack-lunge-up'
+                        : '';
+                  const summonPopClass = summonPopIds[avatar.instanceId] ? 'bot-card-summon-pop' : '';
                   return (
-                    <div key={avatar.instanceId} className="relative flex flex-col items-center">
+                    <div key={avatar.instanceId} className={`relative flex flex-col items-center ${lungeClass} ${summonPopClass}`}>
                       <CardView
                         cardInstance={avatar}
                         size="sm"
@@ -5480,6 +5749,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                         onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
                         onInspect={() => setInspectedCard(avatar)}
                       />
+                      <FloatingPowerPopups deltas={powerDeltas[avatar.instanceId]} />
                       <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
                       {(isAvatarAttackTarget || pendingAbility) && (
                         <div className="pointer-events-none absolute -bottom-1.5 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1.5 py-0.5 text-[8px] text-white shadow">
@@ -5820,7 +6090,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       )}
 
       {/* Main Playmat + Side Event Log */}
-      <main className="flex-1 flex min-w-0 w-full overflow-hidden relative">
+      <main className={`flex-1 flex min-w-0 w-full overflow-hidden relative ${boardImpact ? 'bot-board-shake' : ''}`}>
         {/* Official Playmat Arena — felt carries the printed emblem watermark and gold corner brackets. */}
         <div className="bot-felt relative flex min-h-0 min-w-0 w-full flex-1 overflow-hidden">
           {/* Diegetic playmat art: the official card-back emblem printed on the felt. */}
@@ -5927,7 +6197,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                         ? deriveLegalActivatedAbilities(gameState, meId, cons, 'constructZone').find(a => a.canActivate)
                         : undefined;
                     return (
-                      <div key={cons.instanceId} className="relative flex shrink-0 flex-col items-center">
+                      <div key={cons.instanceId} className={`relative flex shrink-0 flex-col items-center ${summonPopIds[cons.instanceId] ? 'bot-card-summon-pop' : ''}`}>
                         <CardView
                           cardInstance={cons}
                           size={isCompactViewport ? 'xs' : 'sm'}
@@ -6105,8 +6375,15 @@ export const Playmat: React.FC<PlaymatProps> = ({
                           !pendingSummonSlot && !pendingAbility
                             ? deriveLegalActivatedAbilities(gameState, meId, occupant, 'avatarZone').filter(a => a.canActivate)
                             : [];
+                        const lungeClass =
+                          lungingAvatars[occupant.instanceId] === 'up'
+                            ? 'bot-attack-lunge-up'
+                            : lungingAvatars[occupant.instanceId] === 'down'
+                              ? 'bot-attack-lunge-down'
+                              : '';
+                        const summonPopClass = summonPopIds[occupant.instanceId] ? 'bot-card-summon-pop' : '';
                         return (
-                          <div key={slot} className="relative flex flex-col items-center">
+                          <div key={slot} className={`relative flex flex-col items-center ${lungeClass} ${summonPopClass}`}>
                             <CardView
                               cardInstance={occupant}
                               size={isCompactViewport ? 'xs' : 'sm'}
@@ -6115,6 +6392,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                               onClick={pendingSummonSlot && legal ? placeHere : () => handleAvatarClick(occupant, true)}
                               onInspect={() => setInspectedCard(occupant)}
                             />
+                            <FloatingPowerPopups deltas={powerDeltas[occupant.instanceId]} />
                             <AvatarStatusChips avatar={occupant} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
                             <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-slate-950/80 px-0.5 text-[7px] font-bold leading-tight text-amber-300/80">
                               {slot}
@@ -7645,8 +7923,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
           <CardBack className="h-full w-full rounded shadow-lg shadow-black/50" />
         </div>
       )}
-      {/* Non-blocking Combat VFX, Framer Motion Attack Strike VFX, Cinematic Phase Overlay & Friend Emote Layer */}
+      {/* Non-blocking Combat VFX, Combat Juice v2 Layer, Framer Motion Attack Strike VFX, Cinematic Phase Overlay & Friend Emote Layer */}
       <AttackVFX strikes={attackStrikes} />
+      <CombatJuiceLayer impact={boardImpact} banner={neonBanner} />
       <CombatVfxLayer vfxQueue={vfxQueue} emoteBubbles={emoteBubbles} />
       <PhaseTransitionOverlay transition={phaseTransition} />
 
