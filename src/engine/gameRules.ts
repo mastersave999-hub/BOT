@@ -154,6 +154,14 @@ export function validateAvatarZone(player: Pick<PlayerState, 'avatarZone'>): str
   if (avatars > 4) return 'Avatar Zone limit is 4 Avatars';
   if (player.avatarZone.length > 6) return 'Avatar Zone limit is 6 total Avatars and Tokens';
   if (player.avatarZone.some(card => card.card.type !== 'Avatar' && card.card.type !== 'Token')) return 'Avatar Zone contains an invalid card type';
+  for (const card of player.avatarZone) {
+    const uniqueMatch = card.card.mainEffect?.match(/#\s*เราสามารถควบคุม\s*([^#\n]+?)\s*ใน\s*Avatar Zone\s*ได้เพียง\s*1\s*ใบเท่านั้น/);
+    if (uniqueMatch?.[1]) {
+      const targetName = normalizeCardNameText(uniqueMatch[1]);
+      const copies = player.avatarZone.filter(other => normalizeCardNameText(getEffectiveCardName(other)) === targetName).length;
+      if (copies > 1) return `สามารถควบคุม "${uniqueMatch[1].trim()}" ใน Avatar Zone ได้เพียง 1 ใบเท่านั้น`;
+    }
+  }
   return null;
 }
 
@@ -342,6 +350,9 @@ export function validateMagicPlay(
     }
   }
   if (!canUseMagicTypeThisTurn(player, subtype, card)) return `${subtype} Magic has already been used this turn`;
+  if (card && /#\s*ไม่สามารถใช้การ์ดใบนี้ได้ในเทิร์นแรกสุดของเกม/.test(card.card.mainEffect ?? '') && state.turnNumber <= 1) {
+    return 'ไม่สามารถใช้การ์ดใบนี้ได้ในเทิร์นแรกสุดของเกม';
+  }
   if (card) {
     const requiredAvatarMatch = card.card.mainEffect?.match(/ใช้ได้เมื่อบน\s*Avatar Zone\s*ฝ่ายเรา\s*มี\s*["“]([^"”]+)["”]\s*อยู่เท่านั้น/);
     if (requiredAvatarMatch?.[1]) {
@@ -589,6 +600,7 @@ export function validateGameState(state: GameState): string | null {
       (cont.kind === 'BT11_057_POST_SUMMON' && !state.players[cont.playerId]) ||
       (cont.kind === 'BT07_058_STEP2_HELL' && (!state.players[cont.playerId] || !Array.isArray(cont.remainingCandidateIds))) ||
       (cont.kind === 'POST_SUMMON_COST_FOLLOWUP' && !state.players[cont.playerId]) ||
+      (cont.kind === 'CC02_035_DRAW' && (!state.players[cont.playerId] || !Number.isInteger(cont.count) || cont.count < 1)) ||
       (cont.kind === 'MAGIC_CLEANUP_TO_HELL' && (typeof cont.sourceCardInstanceId !== 'string' || !cont.sourceCardInstanceId))) {
       return 'Invalid pending choice continuation';
     }

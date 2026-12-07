@@ -326,6 +326,49 @@ export function resolveHellChoice(
       if (continuation.sourceCardInstanceId) {
         next = cleanupResolvingMagicToHell(next, continuation.actorId, continuation.sourceCardInstanceId);
       }
+    } else if (continuation?.kind === 'CC02_035_DRAW') {
+      for (let idx = 0; idx < continuation.count; idx += 1) {
+        const pAfter = next.players[continuation.playerId];
+        const drawTarget = pAfter?.deck.find(card => card.card.type !== 'Life');
+        if (!pAfter || !drawTarget) break;
+        const drawnMove = moveCardBetweenZones(next, {
+          instanceId: drawTarget.instanceId,
+          actorId: continuation.actorId,
+          destination: 'hand',
+          destinationPlayerId: continuation.playerId,
+          effectMove: true
+        });
+        if (!drawnMove.ok) break;
+        const pDrawn = drawnMove.state.players[continuation.playerId];
+        next = {
+          ...drawnMove.state,
+          players: {
+            ...drawnMove.state.players,
+            [continuation.playerId]: {
+              ...pDrawn,
+              hand: pDrawn.hand.map(item => item.instanceId === drawTarget.instanceId ? { ...item, isFaceUp: true, isRested: false } : item)
+            }
+          }
+        };
+        events.push({
+          type: 'CARD_DRAWN',
+          playerId: continuation.playerId,
+          actorId: continuation.actorId,
+          instanceId: drawTarget.instanceId,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc02-035-draw:${drawTarget.instanceId}`
+        });
+        if (next.players[continuation.playerId].deck.length === 0) {
+          events.push({
+            type: 'PLAYER_DECKED_OUT',
+            playerId: continuation.playerId,
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc02-035-deckout:${continuation.playerId}`
+          });
+          if (next.mode === 'DUEL' && !next.winnerId) {
+            const oppId = next.playerOrder.find(id => id !== continuation.playerId);
+            if (oppId) next = { ...next, winnerId: oppId };
+          }
+        }
+      }
     } else if (continuation?.kind === 'MAGIC_CLEANUP_TO_HELL') {
       next = cleanupResolvingMagicToHell(
         next,

@@ -678,6 +678,12 @@ export type PendingChoiceContinuation =
       deferredSummonJuti?: { summonedInstanceId: string; paidCost: boolean };
     }
   | {
+      kind: 'CC02_035_DRAW';
+      actorId: string;
+      playerId: string;
+      count: number;
+    }
+  | {
       kind: 'MAGIC_CLEANUP_TO_HELL';
       actorId: string;
       sourceCardInstanceId: string;

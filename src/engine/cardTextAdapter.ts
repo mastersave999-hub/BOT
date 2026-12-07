@@ -95,7 +95,7 @@ export type CardTextEffect =
   | { kind: 'bt06_049_generals_secret_plan' }
   | { kind: 'bt08_039_rotc_king_scout' }
   | { kind: 'cc01_019_silent_lieutenant_lock'; target: 'opponent_avatar' }
-  | { kind: 'bt05_074_free_summon_cost4' }
+  | { kind: 'bt05_074_free_summon_cost4'; color?: string }
   | { kind: 'bt05_059_black_code' }
   | { kind: 'super_air_plane_summon' }
   | { kind: 'cc03_019_mammoth_juti' }
@@ -111,7 +111,12 @@ export type CardTextEffect =
   | { kind: 'prmo_114_hand_summon' }
   | { kind: 'bt06_023_sac_mill_summon_bank' }
   | { kind: 'bt10_021_modal_search' }
-  | { kind: 'bt07_058_bank_portal' };
+  | { kind: 'bt07_058_bank_portal' }
+  | { kind: 'bt12_056_discard_all_draw' }
+  | { kind: 'sl02_003_attack_discard' }
+  | { kind: 'cc02_035_ecycle' }
+  | { kind: 'bt12_017_juti' }
+  | { kind: 'bt12_016_hitter_summon' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -770,6 +775,13 @@ function parseClause(source: string): ParsedCardTextClause {
   const exactBt10021ShuffleTail = /^จากนั้นสับ\s*Deck$/.test(source);
   const exactBt07058Gate = /^ใช้ได้เมื่อบน\s*Avatar Zone\s*ฝ่ายเรา\s*มี\s*"แบงค์"\s*อยู่เท่านั้น$/.test(source);
   const exactBt07058Effect = /^สอดแนม\s*5\s*ใบ\s*เลือก\s*Avatar\s*"แบงค์"\s*2\s*ใบ\s*จากที่\s*สอดแนม\s*1\s*ใบลง\s*นรก\s*อีก\s*1\s*ใบ\s*นำขึ้นมือ\s*การ์ดที่เหลือนำกลับเข้า\s*Deck\s*แล้วสับ$/.test(source);
+  const exactSd07022 = /^ใน\s*Main Phase\s*ถัดไป\s*สามารถ\s*อัญเชิญ\s*Avatar\s*สีฟ้า\s*ที่\s*Cost\s*4\s*หรือต่ำกว่า\s*1\s*ใบ\s*จากมือลงบน\s*Avatar Zone\s*ฝ่ายเรา$/.test(source);
+  const exactBt12056 = /^ผู้เล่นทุกคนทิ้งการ์ดบนมือทั้งหมดและจั่วการ์ดตามจำนวนที่ทิ้ง$/.test(source);
+  const exactSl02003 = /^อัตโนมัติ\s+เมื่อ\s*Avatar\s*ใบนี้ประกาศโจมตี\s+และ\s+ในนรกเรามีการ์ด\s+ของขวัญที่เมียทิ้งไว้ให้\s*:\s*สุ่มทิ้งการ์ด\s*1\s*ใบบนมือของฝ่ายตรงข้าม$/.test(source);
+  const exactCc02035 = /^เทิร์นละครั้ง\s+สั่งใช้\s+ทิ้งการ์ดจากบนมือ\s*1\s*ใบ\s*:\s*เลือกการ์ดในนรกเรา\s*1\s*ใบ\s*นำกลับเข้าใต้\s*Deck\s*จากนั้น\s*จั่วการ์ด\s*1\s*ใบ$/.test(source);
+  const exactBt12017Header = /^จุติ\s+ถ้าบน\s*Avatar Zone\s*เรา\s*มี\s*Avatar\s*"ปาร์ตี้ผู้กล้า"\s*ใบอื่น\s*:\s*ทอยลูกเต๋า\s*1\s*ครั้ง$/.test(source);
+  const exactBt12017Branch = /^ถ้าออก(?:คู่\s+ฝ่ายตรงข้าม\s+ทิ้งการ์ดบนมือ\s*1\s*ใบ\s*หากไม่มีการ์ดบนมือให้ทิ้ง\s*เราจั่วการ์ด\s*1\s*ใบ|คี่\s+เลือก\s*Avatar\s*ฝ่ายตรงข้ามบน\s*Avatar Zone\s*1\s*ใบ\s*POWER\s*-1\s*หากฝ่ายตรงข้ามไม่มี\s*Avatar\s*เลือก\s*"ปาร์ตี้ผู้กล้า"\s*บน\s*Avatar Zone\s*เรา\s*1\s*ใบ\s*POWER\s*\+1)$/.test(source);
+  const exactBt12016 = /^สั่งใช้\s+ถ้าบน\s*Avatar Zone\s*เรา\s*ไม่มี\s*"ฮิมไลน์"\s*และใน\s*มิติมืด\s*ไม่มี\s+ฮิตเตอร์\s+นักบวชแห่งปาร์ตี้ผู้กล้า\s*:\s*เนรเทศ\s+การ์ดใบนี้\s+และ\s+อัญเชิญ\s*"ฮิมไลน์"\s*จากใน\s*นรกเรา\s*1\s*ใบ\s+และ\s+สามารถนำ\s*"สมบัติศักดิ์สิทธิ์"\s*1\s*ใบ\s*จากใน\s*Deck\s*มาสวมใส่ให้\s*การ์ดที่อัญเชิญมา\s*จากนั้นสับ\s*Deck$/.test(source);
   const starterInherent = exactKd02001Scout || exactKd02007 || exactKd02008 || exactKd02009 ||
     exactBt06030Mill || exactBt06030Bottom || exactVirusMilledExile || exactBt09031Cont ||
     exactBt04056 || exactBt05042Body || exactBt06056Attack || exactBt08040 || exactCc01019Body || exactOdy1083 || exactPoliceSubRule ||
@@ -777,7 +789,7 @@ function parseClause(source: string): ParsedCardTextClause {
     exactColorAttackProtect || exactBt09028RedAttack ||
     exactBt10038Header || exactBt10038MagicImmune ||
     exactBt06022Header || exactBt06022Pow || exactBt06022Life || exactBt06022NoReact ||
-    exactBt10021Opt1 || exactBt10021Opt2 || exactBt10021ShuffleTail || exactBt07058Gate;
+    exactBt10021Opt1 || exactBt10021Opt2 || exactBt10021ShuffleTail || exactBt07058Gate || exactBt12017Branch;
   const starterEffectHandled = exactBt02012 || exactBt07028 || exactKd02001Hand || exactKd02001Wipe ||
     exactKd02002 || exactKd02003 || exactKd02005 || exactKd02006 || exactKd02014 || exactKd02020 ||
     exactVirusDarkSummon || exactBt11020 || exactBt11021 || exactBt11022 || exactBt11059 ||
@@ -785,7 +797,8 @@ function parseClause(source: string): ParsedCardTextClause {
     exactBt06049 || exactBt08039Auto || exactBt08039Act || exactCc01019Act || exactBt05074 ||
     exactBt05059 || exactBt09050Win || exactBt11056Win || exactBt07034 || exactBt07035 ||
     exactSuperAirPlane || exactCc03019Juti || exactCc03019LastWords || exactCc03020Juti || exactCc03044 || exactBt01042 ||
-    exactBt10038Banish || exactBt06022HellSummon || exactCc02002 || exactPrmo114 || exactBt06023 || exactBt10021Header || exactBt07058Effect;
+    exactBt10038Banish || exactBt06022HellSummon || exactCc02002 || exactPrmo114 || exactBt06023 || exactBt10021Header || exactBt07058Effect ||
+    exactSd07022 || exactBt12056 || exactSl02003 || exactCc02035 || exactBt12017Header || exactBt12016;
   const natInherent = exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
@@ -833,25 +846,25 @@ function parseClause(source: string): ParsedCardTextClause {
     : (exactBt06014LastWords || exactBt09018 || exactBt11020 || exactCc03019LastWords) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
     : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header || exactKd02003 || exactKd02005 || exactBt11021) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
     : exactBt08039Auto ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' }
-    : (exactBt02012 || exactCc03019Juti || exactCc03020Juti) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true }
+    : (exactBt02012 || exactCc03019Juti || exactCc03020Juti || exactBt12017Header) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true }
     : exactBt01040 ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
     : exactBt01042 ? { event: 'AVATAR_DESTROYED_IN_BATTLE', actorRelation: 'SELF' }
     : (exactSd06014 || exactBt11060) ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
     : (exactBt08010BattlePurple || exactBt11019BattlePurple) ? { mode: 'AUTOMATIC', event: 'COMBAT_STARTED', eventSubject: 'SOURCE' }
-    : (exactBt11018 || exactBt07035 || exactBt10038Banish) ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
+    : (exactBt11018 || exactBt07035 || exactBt10038Banish || exactSl02003) ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
     : exactBt11022 ? { frequency: 'ONCE_PER_TURN', mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE' }
     : exactKd02006 ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE_OR_TARGET' }
     : (exactBt08010Cont || exactBt11003Cont || exactBt11033Name) ? { mode: 'CONTINUOUS' }
     : exactBt11003Negate ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', event: 'ABILITY_USED', actorRelation: 'OPPONENT' }
     : exactBt11024 ? { mode: 'ACTIVATED', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
-    : (exactBt11019HellEquip || exactKd02001Hand || exactVirusDarkSummon || exactBt09030 || exactBt06022HellSummon || exactPrmo114 || exactBt06023) ? { mode: 'ACTIVATED' }
+    : (exactBt11019HellEquip || exactKd02001Hand || exactVirusDarkSummon || exactBt09030 || exactBt06022HellSummon || exactPrmo114 || exactBt06023 || exactBt12016) ? { mode: 'ACTIVATED' }
     : exactBt09062 ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
     : exactBt11056Win ? { mode: 'AUTOMATIC', event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'DRAW' }
     : (exactBt09061 || exactKd03017 || exactKd04020 || exactBt09050Win) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
-    : (exactKd02014 || exactBt11059 || exactBt06049 || exactBt05059 || exactSuperAirPlane || exactCc03044 || exactBt07058Effect) ? {}
-    : (exactKd02022 || exactKd02023 || exactBt05074) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header || exactCc02035) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactKd02014 || exactBt11059 || exactBt06049 || exactBt05059 || exactSuperAirPlane || exactCc03044 || exactBt07058Effect || exactBt12056) ? {}
+    : (exactKd02022 || exactKd02023 || exactBt05074 || exactSd07022) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
   if (exactBt06066) {
     conditions.push({ kind: 'avatar_name', controller: 'self', name: createNameReference('มนุษย์ดาว R18', true) });
@@ -905,7 +918,7 @@ function parseClause(source: string): ParsedCardTextClause {
     !supportedConstructContinuousCondition) {
     unresolved.push('continuous board condition is not represented by the supported continuous AST');
   }
-  if (/ผู้เล่นทุกคน|ผู้เล่นแต่ละคน/.test(effectText) && !exactKd02001Wipe && !exactBt11020 && !exactBt11021 && !exactBt11022) unresolved.push('multi-player target resolution is not represented by the supported plan');
+  if (/ผู้เล่นทุกคน|ผู้เล่นแต่ละคน/.test(effectText) && !exactKd02001Wipe && !exactBt11020 && !exactBt11021 && !exactBt11022 && !exactBt12056) unresolved.push('multi-player target resolution is not represented by the supported plan');
   if (conditionalPrefix && conditions.length === 0 && !exactKd01015Exec && !natEffectHandled && !natInherent && !exactBt08010Cont && !exactBt11003Cont && !exactBt11033Name) unresolved.push('condition expression is not fully represented by the supported condition AST');
   const exactNagaJuti = source === 'จุติ : เลือก Avatar "นาค" ที่เป็น Symbol สัตว์มหัศจรรย์ 1 ใบ ใน Avatar Zone ฝ่ายเรา Avatar ใบนั้น POWER +2';
   const equipEffectText = equipRestriction ? effectText.replace(/สวมใส่ได้\s*(?:เฉพาะ|แค่)[\s\S]*?เท่านั้น/u, '').trim() : effectText;
@@ -1009,6 +1022,12 @@ function parseClause(source: string): ParsedCardTextClause {
   if (exactBt06023) effects.push({ kind: 'bt06_023_sac_mill_summon_bank' });
   if (exactBt10021Header) effects.push({ kind: 'bt10_021_modal_search' });
   if (exactBt07058Effect) effects.push({ kind: 'bt07_058_bank_portal' });
+  if (exactSd07022) effects.push({ kind: 'bt05_074_free_summon_cost4', color: 'ฟ้า' });
+  if (exactBt12056) effects.push({ kind: 'bt12_056_discard_all_draw' });
+  if (exactSl02003) effects.push({ kind: 'sl02_003_attack_discard' });
+  if (exactCc02035) effects.push({ kind: 'cc02_035_ecycle' });
+  if (exactBt12017Header) effects.push({ kind: 'bt12_017_juti' });
+  if (exactBt12016) effects.push({ kind: 'bt12_016_hitter_summon' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -1629,6 +1648,7 @@ export function toEffectDefinitions(
       return {
         kind: 'bt05_074_free_summon_cost4',
         playerId: actorId,
+        ...(effect.color ? { color: effect.color } : {}),
         ...(targetInstanceIds[targetIndex] ? { handAvatarId: targetInstanceIds[targetIndex++] } : {})
       };
     }
@@ -1723,6 +1743,42 @@ export function toEffectDefinitions(
     if (effect.kind === 'bt07_058_bank_portal') {
       return {
         kind: 'bt07_058_bank_portal',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {})
+      };
+    }
+    if (effect.kind === 'bt12_056_discard_all_draw') {
+      return { kind: 'bt12_056_discard_all_draw' };
+    }
+    if (effect.kind === 'sl02_003_attack_discard') {
+      const opponentId = state?.battleContext?.targetPlayerId ??
+        state?.playerOrder.find(id => id !== actorId && !(state.eliminatedPlayerIds ?? []).includes(id));
+      return {
+        kind: 'sl02_003_attack_discard',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        ...(opponentId ? { targetPlayerId: opponentId } : {})
+      };
+    }
+    if (effect.kind === 'cc02_035_ecycle') {
+      return {
+        kind: 'cc02_035_ecycle',
+        playerId: actorId,
+        ...(costInstanceIds[0] ? { discardInstanceId: costInstanceIds[0] } : {}),
+        ...(targetInstanceIds[targetIndex] ? { hellTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt12_017_juti') {
+      return {
+        kind: 'bt12_017_juti',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        ...(targetInstanceIds[targetIndex] ? { targetAvatarId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt12_016_hitter_summon') {
+      return {
+        kind: 'bt12_016_hitter_summon',
         playerId: actorId,
         ...(sourceInstanceId ? { sourceInstanceId } : {})
       };
@@ -1871,6 +1927,11 @@ export function toEffectPlan(
     effect.kind === 'bt06_023_sac_mill_summon_bank' ||
     effect.kind === 'bt10_021_modal_search' ||
     effect.kind === 'bt07_058_bank_portal' ||
+    effect.kind === 'bt12_056_discard_all_draw' ||
+    effect.kind === 'sl02_003_attack_discard' ||
+    effect.kind === 'cc02_035_ecycle' ||
+    effect.kind === 'bt12_017_juti' ||
+    effect.kind === 'bt12_016_hitter_summon' ||
     ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt01_042_ricky_counterfeiter') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
@@ -2283,6 +2344,8 @@ export function parseCardText(card: Card): CardTextAdapterResult {
   // and "นายนิรยบาล แว่น" (KD02-007): their # Rule Texts are enforced directly by the engine.
   const recognizedRuleTexts = ruleTexts.filter(text =>
     /สามารถใช้การ์ด อย่าให้มีครั้งที่ 2 ได้ 1 ใบ ต่อเทิร์น เท่านั้น/.test(text) ||
+    /ไม่สามารถใช้การ์ดใบนี้ได้ในเทิร์นแรกสุดของเกม/.test(text) ||
+    /เราสามารถควบคุม\s*[^#\n]+\s*ใน\s*Avatar Zone\s*ได้เพียง\s*1\s*ใบเท่านั้น/.test(text) ||
     /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(text) ||
     /Avatar ใบนี้ไม่สามารถ อัญเชิญ ได้ นอกจาก ความสามารถ ของ Avatar ใบนี้/.test(text) ||
     /การ์ดใบนี้ไม่สามารถลงสนามจากบนมือได้/.test(text) ||

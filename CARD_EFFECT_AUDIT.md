@@ -43,6 +43,20 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.4 — Lean Real Deck Certification #3 ("ฟรีแลนซ์ ห้ามป่วย ห้ามพัก ห้ามรักฮิมไลน์", 23 / 28 `VERIFIED_WORKING`)
+
+- **Deck Readiness (28 unique printIds across 55-card deck):**
+  - **23 / 28 unique printIds (82.1%)** execute synchronously at **0ms / Zero-API** in **Tier 1 (`VERIFIED_WORKING` / `ENGINE_VERIFIED`)**, preserving strict 1-to-1 registry parity (`VERIFIED_AI_CARD_REGISTRY` = `81`, `VERIFIED_STATIC_AST_REGISTRY` = `81`) and `EFFECT_COMPILER_PROMPT_VERSION = '9'`.
+  - **6 previously `MANUAL` cards upgraded surgically to Tier 1 (`VERIFIED_WORKING`):**
+    - `SD07-022` (`ไม่นะ โจโฉ`): extended `bt05_074_free_summon_cost4` with `color: 'ฟ้า'`.
+    - `BT12-056` (`ไม่สนจั่วอยู่ดี`): Turn-1 `#` gate in `validateMagicPlay` + `bt12_056_discard_all_draw`.
+    - `SL02-003` (`เจค นักฆ่ามือเก๋า`): single-copy Avatar Zone control `#` rule in `validateAvatarZone` + `sl02_003_attack_discard`.
+    - `CC02-035` (`Ecycle`): `cc02_035_ecycle` (`discard_from_hand` + `pendingHellChoice` `deck_bottom` + `CC02_035_DRAW` follow-up draw in `hellChoice.ts`).
+    - `BT12-017` (`โกลัส นักธนูแห่งปาร์ตี้ผู้กล้า`): `bt12_017_juti` checking another `"ปาร์ตี้ผู้กล้า"` Avatar + deterministic even/odd die outcomes.
+    - `BT12-016` (`ฮิตเตอร์ นักบวชแห่งปาร์ตี้ผู้กล้า`): `bt12_016_hitter_summon` in `legalActions.ts` + `effectResolver.ts`.
+  - **5 extreme bespoke cards intentionally left `MANUAL` (fail-closed):** `BT09-032` (3rd-summon hand-trap + opponent keep-1 wipe), `RM01-021` (post-destruction hand-trap paying GEM / Critical-free), `BT12-014` & `BT12-068` (equip-from-Hell destruction replacement + once-per-summon wake + full `{Symbol นรก}` immunity & attached-destruction Deck return), `BT12-065` (mid-reaction attack redirect + detach-to-deck-bottom cost).
+- Verified in `tests/phase13_4FreelanceDeckCertification.test.ts`.
+
 ## Phase 13.3 — Real Deck Certification #2 ("เด็คแบงค์ / Bank Multiverse", 34 / 34 = 100% Tier 1 `VERIFIED_WORKING`)
 
 - **Deck Readiness ("เด็คแบงค์ / Bank Multiverse"):**

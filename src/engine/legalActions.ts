@@ -1165,6 +1165,76 @@ export function deriveLegalActivatedAbilities(
       continue;
     }
 
+    if (primaryEffect.kind === 'cc02_035_ecycle') {
+      if (player.hand.length === 0) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือให้ทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดบนมือ 1 ใบเพื่อทิ้ง'
+        },
+        targetSpec: {
+          kind: 'hell_choice_pending',
+          minCount: 0,
+          maxCount: 0,
+          candidateIds: player.hell.filter(c => c.card.type !== 'Life').map(c => c.instanceId),
+          promptTh: 'หลังทิ้งการ์ดบนมือ จะเลือกการ์ดในนรก 1 ใบกลับใต้ Deck แล้วจั่ว 1 ใบ'
+        }
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt12_016_hitter_summon') {
+      if (sourceZone !== 'avatarZone') {
+        results.push(buildBlocked('ต้องอยู่บน Avatar Zone เท่านั้น'));
+        continue;
+      }
+      if (player.avatarZone.some(c => cardMatchesName(c, 'ฮิมไลน์', false))) {
+        results.push(buildBlocked('บน Avatar Zone มี "ฮิมไลน์" อยู่แล้ว'));
+        continue;
+      }
+      if (player.darkDimension.some(c => (c.nameOverride ?? c.card.name).replace(/\s+/g, '').includes('ฮิตเตอร์นักบวชแห่งปาร์ตี้ผู้กล้า'))) {
+        results.push(buildBlocked('ในมิติมืดมี "ฮิตเตอร์ นักบวชแห่งปาร์ตี้ผู้กล้า" อยู่แล้ว'));
+        continue;
+      }
+      const hellHimleins = player.hell.filter(c => c.card.type === 'Avatar' && cardMatchesName(c, 'ฮิมไลน์', false));
+      if (hellHimleins.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar "ฮิมไลน์" ในนรกฝ่ายเรา'));
+        continue;
+      }
+      const hasSummonable = hellHimleins.some(c => validateAvatarSummonRules(state, playerId, c, { fromZone: 'hell' }) === null);
+      if (!hasSummonable) {
+        results.push(buildBlocked('ไม่สามารถอัญเชิญ "ฮิมไลน์" จากนรกได้ในขณะนี้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
     if (primaryEffect.kind === 'bt09_031_lucene_copy_magic') {
       if (player.usedMagicTypesThisTurn.has('Normal')) {
         results.push(buildBlocked('Normal Magic ใช้โควต้าไปแล้วในเทิร์นนี้'));

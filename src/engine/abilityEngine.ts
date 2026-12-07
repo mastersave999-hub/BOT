@@ -469,6 +469,11 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'bt06_023_sac_mill_summon_bank': return `${source.name}: เซ่นไหว้ตัวเอง ธรณีสูบ 3 ใบ ค้นหา Avatar "แบงค์" (ไม่ใช่ Only #1) จาก Deck อัญเชิญ`;
     case 'bt10_021_modal_search': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ เลือกปฏิบัติค้นหา Avatar "แบงค์" จาก Deck`;
     case 'bt07_058_bank_portal': return `${source.name}: สอดแนม 5 ใบ เลือก Avatar "แบงค์" 1 ใบขึ้นมือ และ 1 ใบลงนรก`;
+    case 'bt12_056_discard_all_draw': return `${source.name}: ผู้เล่นทุกคนทิ้งการ์ดบนมือทั้งหมดและจั่วการ์ดตามจำนวนที่ทิ้ง`;
+    case 'sl02_003_attack_discard': return `${source.name}: สุ่มทิ้งการ์ดบนมือฝ่ายตรงข้าม 1 ใบ`;
+    case 'cc02_035_ecycle': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ เลือกการ์ดในนรก 1 ใบกลับใต้ Deck แล้วจั่ว 1 ใบ`;
+    case 'bt12_017_juti': return `${source.name}: ทอยลูกเต๋า 1 ครั้งเพื่อรับผลตามแต้มคู่/คี่`;
+    case 'bt12_016_hitter_summon': return `${source.name}: เนรเทศตัวเอง อัญเชิญ "ฮิมไลน์" จากนรก และสวมใส่ "สมบัติศักดิ์สิทธิ์" จาก Deck`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -855,6 +860,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'bt09_031_lucene_copy_magic' ||
         effect.kind === 'bt06_023_sac_mill_summon_bank' ||
         effect.kind === 'bt10_038_attack_banish_top2' ||
+        effect.kind === 'bt12_016_hitter_summon' ||
         effect.kind === 'cc03_019_mammoth_juti'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
