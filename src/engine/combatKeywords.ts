@@ -1013,7 +1013,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     // The attacker left the field during its own declaration window (e.g. a React
     // Magic destroyed it): the declared battle ends immediately and its cleanup
     // still runs, so no battleContext or END_OF_BATTLE modifier dangles.
-    const closed = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(state)), 'END_OF_BATTLE');
+    const closed = transferLayerFourModifiers(expireModifiersAt(recomputeContinuousEffects(state), 'END_OF_BATTLE'));
     const { battleContext: _battleContext, ...closedState } = closed;
     return { ok: true, state: closedState, events: ['The attacking Avatar left the field; the declared attack ended.'] };
   }
@@ -1046,7 +1046,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       ? next.players[targetPlayerId]?.constructZone.find(card => card.instanceId === redirectedTarget.instanceId)
       : undefined;
   if (redirectedTarget.type !== 'LIFE' && (!resolvedTarget || resolvedTarget.controllerId !== targetPlayerId)) {
-    next = expireModifiersAt(transferLayerFourModifiers(next), 'END_OF_BATTLE');
+    next = transferLayerFourModifiers(expireModifiersAt(next, 'END_OF_BATTLE'));
     const { battleContext: _battleContext, ...closed } = next;
     return { ok: true, state: closed, events: ['The declared attack ended because its target left the field.'] };
   }
@@ -1342,7 +1342,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     }
   }
 
-  next = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(next)), 'END_OF_BATTLE');
+  next = transferLayerFourModifiers(expireModifiersAt(recomputeContinuousEffects(next), 'END_OF_BATTLE'));
   const { battleContext: _battleContext, ...closedState } = next;
   let finalState = appendGameEvents(closedState, [{
     type: 'BATTLE_ENDED',

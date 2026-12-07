@@ -725,7 +725,7 @@ interface CombatResolution {
 
 function closePendingBattle(state: GameState): GameState {
   if (!state.battleContext) return state;
-  const closed = expireModifiersAt(transferLayerFourModifiers(recomputeContinuousEffects(state)), 'END_OF_BATTLE');
+  const closed = transferLayerFourModifiers(expireModifiersAt(recomputeContinuousEffects(state), 'END_OF_BATTLE'));
   const { battleContext: _battleContext, ...rest } = closed;
   return rest;
 }

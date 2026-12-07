@@ -72,7 +72,10 @@ export function mainPhaseAdvanceLabel(state: GameState, playerId: string): strin
 export function transitionGamePhase(state: GameState, playerId: string, nextPhase: GameState['currentPhase']): GameState {
   if (!state.players[playerId] || state.playerOrder[state.currentTurnPlayerIndex] !== playerId || state.currentPhase === nextPhase) return state;
   const nextTurnNumber = nextPhase === 'DRAW' && state.currentPhase === 'END' ? state.turnNumber + 1 : state.turnNumber;
-  const transitioned = recomputeContinuousEffects({ ...state, currentPhase: nextPhase });
+  const cleanedState = !state.battleContext && (state.currentPhase === 'BATTLE' || nextPhase !== 'BATTLE')
+    ? expireModifiersAt(state, 'END_OF_BATTLE')
+    : state;
+  const transitioned = recomputeContinuousEffects({ ...cleanedState, currentPhase: nextPhase });
   return appendGameEvents(transitioned, [
     { type: 'PHASE_ENDED', phase: state.currentPhase, playerId, turnNumber: state.turnNumber, eventId: `${state.id}:phase-ended:${state.currentPhase}:${state.turnNumber}:${playerId}` },
     { type: 'PHASE_STARTED', phase: nextPhase, playerId, turnNumber: nextTurnNumber, eventId: `${state.id}:phase-started:${nextPhase}:${nextTurnNumber}:${playerId}` }
@@ -89,7 +92,8 @@ export function executeDrawPhase(inputState: GameState): GameState {
   }
 
   const transaction = runGameTransaction(inputState, draft => {
-    const expiredState = clearAiActivatedClausesForTurn(expireModifiersAt(draft, 'DRAW_PHASE', currentTurnPlayerId));
+    const cleanedDraft = draft.battleContext ? draft : expireModifiersAt(draft, 'END_OF_BATTLE');
+    const expiredState = clearAiActivatedClausesForTurn(expireModifiersAt(cleanedDraft, 'DRAW_PHASE', currentTurnPlayerId));
     const state: GameState = {
       ...expiredState,
       players: Object.fromEntries(Object.entries(expiredState.players).map(([playerId, player]) => [playerId, {
@@ -469,7 +473,8 @@ export function finishEndPhaseTurn(state: GameState): GameState {
     prepared = recomputeContinuousEffects(prepared);
   }
   const transaction = runGameTransaction(prepared, draft => {
-    let nextState = clearEndOfTurnModifiers(draft);
+    const battleCleaned = draft.battleContext ? draft : expireModifiersAt(draft, 'END_OF_BATTLE');
+    let nextState = clearEndOfTurnModifiers(battleCleaned);
     for (const playerId of state.playerOrder) {
       const player = nextState.players[playerId];
       if (!player) continue;

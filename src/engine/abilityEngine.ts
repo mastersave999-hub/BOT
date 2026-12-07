@@ -728,11 +728,13 @@ export function executeCardAbility(
 export function transferLayerFourModifiers(state: GameState): GameState {
   const transferCard = (card: CardInstance): CardInstance => ({
     ...card,
-    layerModifiers: card.layerModifiers.map(modifier => {
-      if (modifier.layer !== 4) return modifier;
-      const { expiresAt: _expiresAt, transferToLayer, ...status } = modifier;
-      return { ...status, layer: transferToLayer ?? 1 };
-    }),
+    layerModifiers: card.layerModifiers
+      .filter(modifier => modifier.expiresAt !== 'END_OF_BATTLE')
+      .map(modifier => {
+        if (modifier.layer !== 4) return modifier;
+        const { transferToLayer, ...status } = modifier;
+        return { ...status, layer: transferToLayer ?? 1 };
+      }),
     attachedInstances: card.attachedInstances.map(transferCard)
   });
   const players = Object.fromEntries(Object.entries(state.players).map(([playerId, player]) => [playerId, {
