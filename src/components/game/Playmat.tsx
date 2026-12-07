@@ -510,9 +510,11 @@ const AvatarStatusChips: React.FC<{
   const delta = netPower - avatar.card.power;
   const blanked = turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber);
   const cannotBeTargeted = !blanked && Boolean(avatar.attackTargetPolicy?.cannotBeTargeted);
+  const colorImmunities = !blanked ? (avatar.attackTargetPolicy?.cannotBeTargetedByColors ?? []) : [];
+  const immuneToAllMagic = !blanked && Boolean(avatar.immuneToAllMagic);
   const keywords = blanked ? [] : AVATAR_KEYWORDS.filter(kw => avatarHasKeyword(avatar, kw));
   const attachments = avatar.attachedInstances ?? [];
-  if (delta === 0 && !blanked && !cannotBeTargeted && keywords.length === 0 && attachments.length === 0) return null;
+  if (delta === 0 && !blanked && !cannotBeTargeted && colorImmunities.length === 0 && !immuneToAllMagic && keywords.length === 0 && attachments.length === 0) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 -bottom-1 z-20 flex max-w-[9rem] flex-wrap justify-center gap-0.5">
       {blanked && (
@@ -523,6 +525,16 @@ const AvatarStatusChips: React.FC<{
       {cannotBeTargeted && (
         <span className="rounded border border-sky-400/70 bg-sky-950/95 px-1 text-[7px] font-black leading-tight text-sky-200">
           โจมตีไม่ได้
+        </span>
+      )}
+      {colorImmunities.map(color => (
+        <span key={color} className="rounded border border-purple-400/70 bg-purple-950/95 px-1 text-[7px] font-black leading-tight text-purple-200">
+          กันสี{color}
+        </span>
+      ))}
+      {immuneToAllMagic && (
+        <span className="rounded border border-emerald-400/70 bg-emerald-950/95 px-1 text-[7px] font-black leading-tight text-emerald-200">
+          กันเวทย์
         </span>
       )}
       {delta !== 0 && (
@@ -2712,7 +2724,10 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       if (!confirmed.ok) return { state, events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
       declared = confirmed.state;
     }
-    const snapshotPower = declared.battleContext!.snapshotPower;
+    if (!declared.battleContext) {
+      return { state: declared, events: [`${target.card.name} ถูกส่งลงนรกก่อนการต่อสู้!`] };
+    }
+    const snapshotPower = declared.battleContext.snapshotPower;
     const preview = resolveAvatarCombat(attacker, target, battlePower(snapshotPower, attacker), declared.turnNumber);
     const leavingAvatars = [
       ...(preview.attackerDestroyed ? [attacker] : []),
@@ -3473,6 +3488,7 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       return;
     }
     const wasJutiDeckSummon = Boolean(gameState.pendingDeckChoice?.summonWithJuti);
+    const continuation = gameState.pendingChoiceContinuation;
     const beforeAvatarIds = new Set((gameState.players[actorId]?.avatarZone ?? []).map(c => c.instanceId));
     let nextState = recomputeContinuousAuras(resolved.state);
     nextState = appendLogs(nextState, [`${gameState.players[actorId]?.name ?? actorId} เลือกการ์ดเสร็จสิ้น`], 'DECK_CHOICE', actorId);
@@ -3482,6 +3498,14 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       if ((wasJutiDeckSummon && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card)) {
         const jutiRes = executeCardAbility(nextState, actorId, summoned, 'SUMMON_JUTI');
         nextState = appendLogs(recomputeContinuousAuras(jutiRes.state), jutiRes.logs, 'ABILITY', actorId);
+      }
+    }
+    if (!nextState.pendingDeckChoice && continuation?.kind === 'POST_SUMMON_COST_FOLLOWUP' && continuation.deferredSummonJuti) {
+      const deferred = continuation.deferredSummonJuti;
+      const deferredAvatar = nextState.players[continuation.actorId]?.avatarZone.find(c => c.instanceId === deferred.summonedInstanceId);
+      if (deferredAvatar) {
+        const jutiRes = executeCardAbility(nextState, continuation.actorId, deferredAvatar, 'SUMMON_JUTI');
+        nextState = appendLogs(recomputeContinuousAuras(jutiRes.state), jutiRes.logs, 'ABILITY', continuation.actorId);
       }
     }
     setGameState(openAvatarSummonedWindowForNewAvatars(gameState, nextState));
@@ -3900,6 +3924,26 @@ export const Playmat: React.FC<PlaymatProps> = ({ initialState, currentUserId, i
       ((paidCost && parsed.hasJuti) || summonHints.hasOnSummon || parsed.hasContinuous);
 
     const hasSummonTrigger = (paidCost && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card);
+    if (nextState.pendingDeckChoice && hasSummonTrigger && !parsed.needsTargetAvatar) {
+      const existingCont = nextState.pendingChoiceContinuation;
+      nextState = {
+        ...nextState,
+        pendingChoiceContinuation: existingCont?.kind === 'POST_SUMMON_COST_FOLLOWUP'
+          ? {
+              ...existingCont,
+              deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost }
+            }
+          : {
+              kind: 'POST_SUMMON_COST_FOLLOWUP',
+              actorId: meId,
+              playerId: meId,
+              deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost }
+            }
+      };
+      setGameState(nextState);
+      showNotification(`อัญเชิญ "${handCard.card.name}" — กรุณาเลือกผลของการ์ด Cost ก่อน`);
+      return;
+    }
     const summonWindow = openReactionWindow(
       nextState,
       {

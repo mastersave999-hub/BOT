@@ -21,6 +21,23 @@ export function isCardAbilitiesBlanked(card: CardInstance, turnNumber: number): 
     card.abilitiesBlankedUntilTurnNumber >= turnNumber;
 }
 
+/** Counts distinct Avatar names in `playerId`'s Hell whose effective name matches `nameQuery`. */
+export function countDistinctNamedAvatarsInHell(
+  state: Pick<GameState, 'players'>,
+  playerId: string,
+  nameQuery: string
+): number {
+  const player = state.players[playerId];
+  if (!player) return 0;
+  const distinctNames = new Set<string>();
+  for (const card of player.hell) {
+    if (card.card.type !== 'Avatar') continue;
+    if (!cardMatchesName(card, nameQuery, false)) continue;
+    distinctNames.add((card.nameOverride ?? card.card.name).trim());
+  }
+  return distinctNames.size;
+}
+
 function activeFieldCards(state: GameState): CardInstance[] {
   return [
     ...state.playerOrder.flatMap(playerId => {
@@ -255,6 +272,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   if (target.card.type !== 'Avatar') return [];
   const result: Array<{ layer: 1 | 2; powerMod: number; sourceCardId: string }> = [];
   for (const attached of target.attachedInstances) {
+    if (target.immuneToAllMagic && attached.card.type === 'Magic') continue;
     if (attached.aiCompiledContinuousEffects?.length) continue;
     const text = attached.card.mainEffect ?? '';
     // Skip conditional-grant Modifications (e.g. BT11-064 ดาบแห่งแสงอรุณ & นัทคาลิเบอร์)
@@ -279,6 +297,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     }
   }
   for (const source of sources) {
+    if (target.immuneToAllMagic && source.card.type === 'Magic') continue;
     const text = source.card.mainEffect ?? '';
     // A source whose continuous text is already covered by the parser or by a
     // Phase 9.3 AI registration must not ALSO contribute a legacy heuristic
@@ -298,7 +317,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     }
   }
   const land = state.landMagicZone;
-  if (land) {
+  if (land && !target.immuneToAllMagic) {
     const text = land.card.mainEffect ?? '';
     if (land.cardTextContinuousEffects?.length || land.aiCompiledContinuousEffects?.length ||
       (text.includes('ต่อเนื่อง') && !land.registeredContinuousAbilities?.length)) return result;
@@ -320,16 +339,19 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       !modifier.sourceCardId.startsWith('continuous:') && !modifier.sourceCardId.startsWith('card-text-continuous:') &&
       !modifier.sourceCardId.startsWith('ai-continuous:') && !modifier.sourceCardId.startsWith('aura-')
     );
-    const typed = sources.flatMap(source => [
+    const applicableSources = target.immuneToAllMagic
+      ? sources.filter(source => source.card.type !== 'Magic')
+      : sources;
+    const typed = applicableSources.flatMap(source => [
       ...(source.continuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
-        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect, target),
+        layer: effect.layer, powerMod: dynamicPowerMod(state, applicableSources, source, effect, target),
         ...(effect.costMod !== undefined ? { costMod: effect.costMod } : {}),
         ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
         ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
         sourceCardId: `continuous:${source.instanceId}:${index}`
       }] : []),
       ...(source.cardTextContinuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
-        layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect, target),
+        layer: effect.layer, powerMod: dynamicPowerMod(state, applicableSources, source, effect, target),
         ...(effect.costMod !== undefined ? { costMod: effect.costMod } : {}),
         ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
         ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
@@ -341,7 +363,7 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       // legacy modifier ids.
       ...(source.aiCompiledContinuousEffects ?? []).flatMap((effect, index) =>
         isApplicableAiContinuousEffect(source, effect) && isEffectTarget(state, source, effect, target) ? [{
-          layer: effect.layer, powerMod: dynamicPowerMod(state, sources, source, effect, target),
+          layer: effect.layer, powerMod: dynamicPowerMod(state, applicableSources, source, effect, target),
           ...(effect.costMod !== undefined ? { costMod: effect.costMod } : {}),
           ...(effect.symbolMod ? { symbolMod: effect.symbolMod } : {}),
           ...(effect.symbolAdd ? { symbolAdd: effect.symbolAdd } : {}),
@@ -352,7 +374,7 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
     // alongside the stat auras so combat keyword checks see them immediately.
     const grantedKeywords = isCardAbilitiesBlanked(target, state.turnNumber)
       ? []
-      : [...new Set(sources.flatMap(source => [
+      : [...new Set(applicableSources.flatMap(source => [
           ...(source.continuousEffects ?? []),
           ...(source.cardTextContinuousEffects ?? []),
           ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
@@ -363,12 +385,12 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
           if (effect.grantKeywords?.length) list.push(...effect.grantKeywords);
           return list;
         })))];
-    const auraControlImmune = sources.some(source => [
+    const auraControlImmune = applicableSources.some(source => [
       ...(source.continuousEffects ?? []),
       ...(source.cardTextContinuousEffects ?? []),
       ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
     ].some(effect => effect.grantControlChangeImmune === true && isEffectTarget(state, source, effect, target)));
-    const derived = [...legacyAuras(state, sources, target), ...typed]
+    const derived = [...legacyAuras(state, applicableSources, target), ...typed]
       .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
     return {
       ...target,
@@ -634,6 +656,18 @@ export function recomputeContinuousEffects(state: GameState): GameState {
           excludeSelf: true
         });
       }
+      // BT06-022 แบงค์ผู้พิชิต: POWER +2 while controller has >= 5 distinct-named "แบงค์" Avatars in Hell.
+      if (card.card.printId === 'BT06-022' || /ได้รับความสามารถเพิ่มตามจำนวน\s*Avatar\s*"แบงค์"\s*ที่ชื่อต่างกันในนรกเรา[\s\S]*5\s*ชื่อ\s*Avatar\s*ใบนี้\s*POWER\s*\+2/.test(card.card.mainEffect ?? '')) {
+        if (countDistinctNamedAvatarsInHell(legallyEquippedState, card.controllerId, 'แบงค์') >= 5) {
+          continuousEffectsList.push({
+            layer: 1,
+            powerMod: 2,
+            targetCardType: 'Avatar',
+            targetController: 'SOURCE_CONTROLLER',
+            targetSelf: true
+          });
+        }
+      }
     }
 
     // P1.1: Recompute continuous attack restriction ("การ์ดใบนี้โจมตีไม่ได้") and target policies.
@@ -674,13 +708,27 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       })();
     const hasUnconditionalPrintedCannotBeTargeted = onAvatarZone && !blanked &&
       rawText.split(/\r?\n/).some(line =>
-        !/ตราบเท่าที่|ถ้า|หาก/.test(line) &&
+        !/ตราบเท่าที่|ถ้า|หาก|สี(?:แดง|ฟ้า|เขียว|ม่วง|ไร้สี)/.test(line) &&
         /(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:ไม่สามารถ|จะไม่สามารถ)\s*(?:ถูก\s*เลือกเป็นเป้าหมายการโจมตี|ตกเป็นเป้า(?:หมาย)?การโจมตี)/.test(line)
       );
+    const cannotBeTargetedByColors = onAvatarZone && !blanked
+      ? [...new Set(
+          rawText.split(/\r?\n/)
+            .map(line => line.match(/ต่อเนื่อง\s+Avatar\s+สี(แดง|ฟ้า|เขียว|ม่วง|ไร้สี)\s+ของฝ่ายตรงข้ามจะไม่สามารถเลือก\s*Avatar\s*ใบนี้\s*เป็นเป้าหมายการโจมตีได้/)?.[1])
+            .filter((color): color is string => Boolean(color))
+        )]
+      : [];
     const cannotBeTargeted = hasAiCannotBeTargeted || hasBt10045CannotBeTargeted || hasUnconditionalPrintedCannotBeTargeted;
-    const attackTargetPolicy = mustTargetThisFirst || cannotBeTargeted
-      ? { ...(mustTargetThisFirst ? { mustTargetThisFirst: true } : {}), ...(cannotBeTargeted ? { cannotBeTargeted: true } : {}) }
+    const attackTargetPolicy = mustTargetThisFirst || cannotBeTargeted || cannotBeTargetedByColors.length > 0
+      ? {
+          ...(mustTargetThisFirst ? { mustTargetThisFirst: true } : {}),
+          ...(cannotBeTargeted ? { cannotBeTargeted: true } : {}),
+          ...(cannotBeTargetedByColors.length > 0 ? { cannotBeTargetedByColors } : {})
+        }
       : undefined;
+    const immuneToAllMagic = onAvatarZone && !blanked &&
+      (card.card.printId === 'BT10-038' || /ได้รับความสามารถตามจำนวน\s*Avatar\s*"แบงค์"\s*ที่ชื่อต่างกันในนรกเรา[\s\S]*8\s*ชื่อ[\s\S]*ไม่รับผลของ\s*Magic Card/.test(rawText)) &&
+      countDistinctNamedAvatarsInHell(legallyEquippedState, card.controllerId, 'แบงค์') >= 8;
 
     const ownDerivedTriggers = parsed?.status === 'PARSED_READY' && !blanked
       ? parsed.clauses
@@ -700,6 +748,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       ...base,
       ...(hasPrintedCannotAttack ? { cannotAttackContinuous: true } : { cannotAttackContinuous: undefined }),
       ...(attackTargetPolicy ? { attackTargetPolicy } : { attackTargetPolicy: undefined }),
+      ...(immuneToAllMagic ? { immuneToAllMagic: true } : { immuneToAllMagic: undefined }),
       ...(additionalNames.length ? { additionalNames } : {}),
       ...(allNewShields.length || filteredShields !== undefined
         ? { preventionShields: [...(filteredShields ?? []), ...allNewShields] }

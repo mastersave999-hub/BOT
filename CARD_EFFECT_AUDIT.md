@@ -43,6 +43,22 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.3 — Real Deck Certification #2 ("เด็คแบงค์ / Bank Multiverse", 34 / 34 = 100% Tier 1 `VERIFIED_WORKING`)
+
+- **Deck Readiness ("เด็คแบงค์ / Bank Multiverse"):**
+  - **34 / 34 unique printIds (100%)** execute synchronously in **Tier 1 (`VERIFIED_WORKING` / `ENGINE_VERIFIED`)** at **0ms / Zero-API**, preserving `EFFECT_COMPILER_PROMPT_VERSION = '9'` and strict 1-to-1 registry parity (`VERIFIED_AI_CARD_REGISTRY` = `81`, `VERIFIED_STATIC_AST_REGISTRY` = `81`).
+  - **11 previously `MANUAL` cards upgraded to Tier 1 `VERIFIED_WORKING` (+ reprints):**
+    - `BT05-040`, `SD07-009` (`ลูกฮึด` / combat keyword clauses exempted from trigger-word false positive in `abilityEngine.ts`).
+    - `BT09-029`, `BT09-028`: color-specific attack-target immunity (`cannotBeTargetedByColors`, blankable), `BT09-028` Red-defender pre-battle send-to-Hell (`combatKeywords.ts`, `Playmat.tsx`, `aiDriver.ts`).
+    - `BT10-038`: distinct-named `"แบงค์"` Hell thresholds — `>= 4` attack banish top 2 opponent deck cards (`bt10_038_attack_banish_top2` with deck-out win), `>= 8` `immuneToAllMagic` (`prevention.ts`, `equipLegality.ts`, `effectResolver.ts`, `continuousEffects.ts`).
+    - `BT06-022`: distinct-named `"แบงค์"` Hell thresholds — `>= 5` `+2 POWER` (duplicate static parse guarded in `cardTextAdapter.ts`), `>= 7` LIFE flip on battle kill (`combatKeywords.ts`), `>= 10` block opponent React Magic (`hasAttackBlockReactMagic`), plus 4-Bank sacrifice Hell summon (`bt06_022_hell_summon`, even at 4/4 Avatar Zone).
+    - `CC02-002` (`cc02_002_hell_summon`), `PRMO-114` & `BT07-021` (`prmo_114_hand_summon` exact positive-GEM subset sum = 3 + starting POWER 3 + `ActivateAbilityModal`), `BT06-023` (`bt06_023_sac_mill_summon_bank`), `BT10-021` (`bt10_021_modal_search` + `BT10_021_CHOICE`), `BT07-058` (`bt07_058_bank_portal` + `BT07_058_STEP2_HELL` + Avatar Zone `"แบงค์"` gate).
+  - **3 already-`VERIFIED_WORKING` Bank cards audited & fixed live:**
+    - `CC02-036` / `BT04-023`: summon-cost scout-1 defers `SUMMON_JUTI` via `POST_SUMMON_COST_FOLLOWUP` (`gameRules.ts`, `deckOperations.ts`, `Playmat.tsx`, `aiDriver.ts`).
+    - `PRMO-012` / `BT02-022` / `CC01-030`: `topOrderAllowed` top-3 reorder Juti (`DeckChoiceModal` auto-selects all 3).
+    - `BT06-061` (`สภาแบงค์`): symmetrical Land Magic aura for all players (`isBankCouncilActive`).
+- Verified in `tests/phase13_3BankDeckCertification.test.ts` (10/10 passing).
+
 ## Phase 13.2b — Tier 1 Deterministic Support for `BT01-042 ริกกี้ นักปลอมแปลง` (26 / 26 = 100% Auto Police Deck)
 
 - **Deck Readiness Update ("ตำรวจลาดตระเวนสนามบิน (ตำรวจ V.2)"):**

@@ -340,6 +340,7 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
   if (!pending || pending.authorizedViewerId !== aiPlayerId) {
     return { kind: 'WAITING', state, logs: [], reason: 'Deck choice is not authorized for the AI' };
   }
+  const continuation = state.pendingChoiceContinuation;
   const deckOwner = state.players[pending.deckOwnerId];
   const selectableIds = pending.selectableInstanceIds ?? pending.candidateInstanceIds;
   const candidates = selectableIds
@@ -365,12 +366,24 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
       .filter(Boolean).map(name => `"${name}"`).join(', ')
     : 'ไม่เลือกการ์ด';
   const logs = [`${state.players[aiPlayerId]?.name ?? aiPlayerId} เลือกการ์ดจาก ${pending.kind === 'SCOUT' ? 'Scout' : 'Deck Search'}: ${chosenNames}`];
-  const deckOut = detectDeckOut(result.state);
+  let resolvedState = result.state;
+  if (!resolvedState.pendingDeckChoice && continuation?.kind === 'POST_SUMMON_COST_FOLLOWUP' && continuation.deferredSummonJuti) {
+    const deferred = continuation.deferredSummonJuti;
+    const deferredAvatar = resolvedState.players[continuation.actorId]?.avatarZone.find(c => c.instanceId === deferred.summonedInstanceId);
+    if (deferredAvatar) {
+      const parsed = parseCardAbility(deferredAvatar.card);
+      const targetId = parsed.needsTargetAvatar ? chooseAbilityTarget(resolvedState, continuation.actorId, parsed) : undefined;
+      const jutiRes = executeCardAbility(resolvedState, continuation.actorId, deferredAvatar, 'SUMMON_JUTI', targetId);
+      resolvedState = appendEventLog(recomputeContinuousAuras(jutiRes.state), jutiRes.logs, 'ABILITY', continuation.actorId);
+      logs.push(...jutiRes.logs);
+    }
+  }
+  const deckOut = detectDeckOut(resolvedState);
   return {
-    kind: result.state.winnerId ? 'DONE' : 'APPLIED',
+    kind: deckOut.state.winnerId ? 'DONE' : 'APPLIED',
     state: appendEventLog(deckOut.state, logs, 'DECK_CHOICE', aiPlayerId),
     logs,
-    winnerId: result.state.winnerId ?? result.winnerId ?? deckOut.winnerId
+    winnerId: deckOut.state.winnerId ?? result.winnerId ?? deckOut.winnerId
   };
 }
 
@@ -749,6 +762,13 @@ function resolveAiCombat(
       return { state: closePendingBattle(pending), events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
     }
     declared = confirmed.state;
+  }
+
+  if (!declared.battleContext) {
+    return {
+      state: declared,
+      events: [`เป้าหมายถูกส่งลงนรกก่อนการต่อสู้`]
+    };
   }
 
   const attacker = declared.players[attackerPlayerId]?.avatarZone.find(card => card.instanceId === attackerInstanceId);
@@ -1516,7 +1536,23 @@ export function applyHandAction(
     if (summonWindow !== nextState) {
       return { state: summonWindow, logs };
     }
-    if (hasSummonTrigger && !nextState.pendingDeckChoice) {
+    if (hasSummonTrigger && nextState.pendingDeckChoice) {
+      const existingCont = nextState.pendingChoiceContinuation;
+      nextState = {
+        ...nextState,
+        pendingChoiceContinuation: existingCont?.kind === 'POST_SUMMON_COST_FOLLOWUP'
+          ? {
+              ...existingCont,
+              deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost }
+            }
+          : {
+              kind: 'POST_SUMMON_COST_FOLLOWUP',
+              actorId: aiPlayerId,
+              playerId: aiPlayerId,
+              deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost }
+            }
+      };
+    } else if (hasSummonTrigger && !nextState.pendingDeckChoice) {
       const targetId = parsed.needsTargetAvatar ? chooseAbilityTarget(nextState, aiPlayerId, parsed) : undefined;
       const result = executeCardAbility(nextState, aiPlayerId, summoned, 'SUMMON_JUTI', targetId);
       nextState = appendEventLog(result.state, result.logs, 'ABILITY', aiPlayerId);

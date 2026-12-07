@@ -6,6 +6,7 @@ import { cardMatchesName } from './layers';
 import {
   applyKd01015DeckStep,
   cleanupResolvingMagicToHell,
+  deterministicModalRandom,
   isKd01015EligibleAvatar
 } from './modalContinuation';
 import type { GameState, PendingHellChoice } from './types';
@@ -388,6 +389,66 @@ export function resolveModalChoice(
           eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:opp-hand-reveal-top:${chosenCard.instanceId}`
         });
         return next;
+      }
+
+      if (pending.kind === 'BT10_021_CHOICE') {
+        const player = next.players[pending.playerId];
+        if (!player) return null;
+        const excludeOnlyOne = chosenOption.index === 1;
+        const destination = chosenOption.index === 1 ? 'hand' as const : 'hell' as const;
+        const matches = player.deck.filter(card =>
+          card.card.type === 'Avatar' &&
+          cardMatchesName(card, 'แบงค์', false) &&
+          (!excludeOnlyOne || !card.card.isOnlyOne)
+        );
+        if (matches.length > 0) {
+          return {
+            ...next,
+            pendingDeckChoice: {
+              kind: 'SEARCH',
+              deckOwnerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              candidateInstanceIds: matches.map(card => card.instanceId),
+              minSelect: 1,
+              maxSelect: 1,
+              destination,
+              unselectedDeckPosition: 'shuffle',
+              scoutSourceName: pending.sourceCardName,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+        const deck = [...player.deck];
+        const random = deterministicModalRandom(
+          `${state.id}:${state.turnNumber}:${state.eventLog.length}:${state.stateRevision ?? 0}:bt10-021:${chosenOption.index}`
+        );
+        for (let index = deck.length - 1; index > 0; index -= 1) {
+          const swapIndex = Math.floor(random() * (index + 1));
+          [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
+        }
+        next = {
+          ...next,
+          players: { ...next.players, [pending.playerId]: { ...player, deck } }
+        };
+        const baseSeq = (state.gameEvents?.length ?? 0) + events.length;
+        events.push(
+          {
+            type: 'DECK_SEARCHED',
+            deckOwnerId: pending.playerId,
+            actorId: pending.actorId,
+            destination,
+            found: false,
+            eventId: `${state.id}:${baseSeq}:bt10-021-search-none:${chosenOption.index}`
+          },
+          {
+            type: 'DECK_SHUFFLED',
+            playerId: pending.playerId,
+            cardCount: deck.length,
+            eventId: `${state.id}:${baseSeq + 1}:bt10-021-shuffle:${chosenOption.index}`
+          }
+        );
+        return recomputeContinuousEffects(next);
       }
 
       return null;

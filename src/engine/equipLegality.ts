@@ -76,6 +76,9 @@ export function checkModificationEquip(
   casterPlayerId?: string
 ): EquipLegalityResult {
   if (target.type !== 'Avatar') return { legal: false, restricted: true, reason: 'Modification Magic can only equip an Avatar' };
+  if (hostInstance?.immuneToAllMagic) {
+    return { legal: false, restricted: true, reason: 'Avatar ใบนี้ไม่รับผลของ Magic Card' };
+  }
   const restriction = equipRestriction(modification);
   if (restriction === null) return { legal: true, restricted: false };
   if (!restriction) return { legal: false, restricted: true, reason: 'Equip restriction is not fully parseable' };

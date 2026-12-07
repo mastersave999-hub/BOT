@@ -10,6 +10,7 @@ import type { AiEffectAst } from './ai/effectAst';
 import { analyzeAstClauseRequirements, isActivatedAstClause } from './ai/astEngineAdapter';
 import { getRuntimeExecutionMode, modeAllowsAutoExecution, peekRuntimeCompileStatus } from './ai/runtimeFallback';
 import { getVerifiedStaticAst, toRawAiEffectAst } from './ai/verifiedStaticAsts';
+import { cardMatchesName } from './layers';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -40,6 +41,7 @@ export interface ActivatedAbilityCostSpec {
   maxCount: number;
   candidateIds: string[];
   promptTh: string;
+  requiredExactGemSum?: number;
 }
 
 export interface ActivatedAbilityTargetSpec {
@@ -608,7 +610,7 @@ export function deriveLegalActivatedAbilities(
   for (let abilityIndex = 0; abilityIndex < activatedClauses.length; abilityIndex += 1) {
     const clause = activatedClauses[abilityIndex];
     const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
-    const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source);
+    const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) || /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source);
     const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
     const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก\s*Magic Zone/.test(clause.source);
     if (sourceZone === 'hand' && !isHandActivation) continue;
@@ -996,6 +998,168 @@ export function deriveLegalActivatedAbilities(
         usedThisTurn,
         canActivate: true,
         costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt06_022_hell_summon') {
+      const bankAvatars = player.avatarZone.filter(c => cardMatchesName(c, 'แบงค์', false));
+      if (bankAvatars.length < 4) {
+        results.push(buildBlocked(`ต้องมี Avatar "แบงค์" บน Avatar Zone อย่างน้อย 4 ใบ (มี ${bankAvatars.length})`));
+        continue;
+      }
+      const summonErr = validateAvatarSummonRules(state, playerId, sourceCard, { fromZone: 'hell' });
+      if (summonErr) {
+        results.push(buildBlocked(summonErr));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'sacrifice_avatar',
+          minCount: 4,
+          maxCount: 4,
+          candidateIds: bankAvatars.map(c => c.instanceId),
+          promptTh: 'เลือก Avatar "แบงค์" บน Avatar Zone 4 ใบเพื่อส่งลงนรก'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc02_002_hell_summon') {
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const sourceName = sourceCard.nameOverride ?? sourceCard.card.name;
+      if (player.avatarZone.some(c => (c.nameOverride ?? c.card.name) === sourceName)) {
+        results.push(buildBlocked('มี Avatar ชื่อนี้อยู่บน Avatar Zone แล้ว'));
+        continue;
+      }
+      const summonErr = validateAvatarSummonRules(state, playerId, sourceCard, { fromZone: 'hell' });
+      if (summonErr) {
+        results.push(buildBlocked(summonErr));
+        continue;
+      }
+      if (player.hand.length === 0) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือให้ทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดบนมือ 1 ใบเพื่อทิ้ง'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'prmo_114_hand_summon') {
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const summonErr = validateAvatarSummonRules(state, playerId, sourceCard, { fromZone: 'hand', viaSourceCardId: sourceCard.instanceId });
+      if (summonErr) {
+        results.push(buildBlocked(summonErr));
+        continue;
+      }
+      const otherPositiveGemCards = player.hand.filter(c => c.instanceId !== sourceCard.instanceId && (c.card.gem ?? 0) > 0);
+      const reachable = new Set<number>([0]);
+      for (const card of otherPositiveGemCards) {
+        const g = card.card.gem ?? 0;
+        for (const sum of [...reachable]) {
+          if (sum + g <= 3) reachable.add(sum + g);
+        }
+      }
+      if (!reachable.has(3)) {
+        results.push(buildBlocked('ไม่มีการ์ดที่มี GEM บนมือที่รวม GEM ให้เท่ากับ 3 ได้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: otherPositiveGemCards.length,
+          candidateIds: otherPositiveGemCards.map(c => c.instanceId),
+          requiredExactGemSum: 3,
+          promptTh: 'เลือกทิ้งการ์ดอื่นจากมือที่มี GEM ให้ GEM รวมกันเท่ากับ 3'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt06_023_sac_mill_summon_bank') {
+      if (player.deck.length < 3) {
+        results.push(buildBlocked('Deck มีการ์ดไม่พอสำหรับ ธรณีสูบ 3 ใบ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt10_021_modal_search') {
+      if (player.hand.length === 0) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือให้ทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดบนมือ 1 ใบเพื่อทิ้ง'
+        },
         targetSpec: null
       });
       continue;

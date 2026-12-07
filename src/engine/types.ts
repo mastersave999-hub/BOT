@@ -217,6 +217,8 @@ export interface CardInstance {
   abilitiesBlankedUntilTurnNumber?: number;
   /** Turn through which this Avatar is unaffected by opponent Magic Cards ("วีรชนชีวภาพ" BT05-042). */
   immuneToOpponentMagicUntilTurnNumber?: number;
+  /** Recomputed continuous Magic-card immunity while active on field ("แบงค์ Miner" BT10-038 at >= 8 distinct names). */
+  immuneToAllMagic?: boolean;
   /** Field Avatar instance IDs locking this Avatar from waking while they remain on Avatar Zone ("หมวดเงียบ" CC01-019). */
   wakeLockedByInstanceIds?: string[];
   /** Turn number when this card was placed on the Magic Zone ("หนังสือเอาตัวรอดของกุ่ย"). */
@@ -231,6 +233,7 @@ export interface CardInstance {
   attackTargetPolicy?: {
     mustTargetThisFirst?: boolean;
     cannotBeTargeted?: boolean;
+    cannotBeTargetedByColors?: string[];
   };
   /** P0.1: Redirect destination when destroyed (e.g. มะม่วง -> Magic Zone instead of Hell). */
   destructionRedirect?: {
@@ -627,7 +630,7 @@ export interface ModalChoiceOption {
 }
 
 export interface PendingModalChoice {
-  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON' | 'OPPONENT_HAND_REVEAL_TO_DECK_TOP';
+  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON' | 'OPPONENT_HAND_REVEAL_TO_DECK_TOP' | 'BT10_021_CHOICE';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -658,6 +661,21 @@ export type PendingChoiceContinuation =
       actorId: string;
       playerId: string;
       sourceCardInstanceId?: string;
+    }
+  | {
+      kind: 'BT07_058_STEP2_HELL';
+      actorId: string;
+      playerId: string;
+      remainingCandidateIds: string[];
+      sourceCardInstanceId?: string;
+      cleanupMagicToHell?: boolean;
+    }
+  | {
+      kind: 'POST_SUMMON_COST_FOLLOWUP';
+      actorId: string;
+      playerId: string;
+      remainingWilaiwanCount?: number;
+      deferredSummonJuti?: { summonedInstanceId: string; paidCost: boolean };
     }
   | {
       kind: 'MAGIC_CLEANUP_TO_HELL';

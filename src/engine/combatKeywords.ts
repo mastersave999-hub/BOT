@@ -4,7 +4,7 @@ import { calculateEffectiveColor, calculateNetPower, calculateSnapshotPower, car
 import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
-import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
+import { countDistinctNamedAvatarsInHell, isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { openReactionWindow } from './reactionEngine';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
 
@@ -40,12 +40,17 @@ function isBt06014(card: CardInstance): boolean {
     /เมื่อการ์ดใบนี้\s*ทำลาย\s*Avatar\s*ฝ่ายตรงข้าม\s*จากการต่อสู้และส่งลงนรก/.test(card.card.mainEffect ?? '');
 }
 
-function hasAttackBlockReactMagic(avatar: CardInstance, turnNumber: number): boolean {
+function hasAttackBlockReactMagic(state: GameState, avatar: CardInstance, turnNumber: number): boolean {
   if (isCardAbilitiesBlanked(avatar, turnNumber)) return false;
-  return avatar.attachedInstances.some(att =>
+  if (avatar.attachedInstances.some(att =>
     att.card.type === 'Magic' && att.card.subtype === 'Modification' &&
     !isCardAbilitiesBlanked(att, turnNumber) &&
-    /ไม่สามารถใช้งาน\s*React\s*Magic/i.test(att.card.mainEffect ?? ''));
+    /ไม่สามารถใช้งาน\s*React\s*Magic/i.test(att.card.mainEffect ?? ''))) {
+    return true;
+  }
+  const isBt06022 = avatar.card.printId === 'BT06-022' ||
+    /10\s*ชื่อ\s*อัตโนมัติ\s*เมื่อ\s*Avatar\s*ใบนี้โจมตี\s*:\s*ฝ่ายตรงข้ามไม่สามารถใช้งาน\s*React\s*Magic\s*ได้/.test(avatar.card.mainEffect ?? '');
+  return isBt06022 && countDistinctNamedAvatarsInHell(state, avatar.controllerId, 'แบงค์') >= 10;
 }
 
 function hasBt05065WakeOnDestroy(avatar: CardInstance, turnNumber: number): boolean {
@@ -206,6 +211,26 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
     applySirNatVsPurple(curDefender4, curAttacker4);
   }
 
+  // 3) BT09-028 แบงค์ ตัวแดง: automatically sends a Red Avatar attack target to Hell.
+  const curAttacker5 = findAvatar(next, context.attackerInstanceId);
+  const curDefender5 = findAvatar(next, context.targetInstanceId);
+  if (curAttacker5 && curDefender5 && !isCardAbilitiesBlanked(curAttacker5.avatar, next.turnNumber)) {
+    const isBt09028 = curAttacker5.avatar.card.printId === 'BT09-028' ||
+      /เมื่อ\s*Avatar\s*ใบนี้โจมตี\s*Avatar\s*สีแดง\s*:\s*ส่ง\s*Avatar\s*ใบที่เป็นเป้าการโจมตีลงนรก/.test(curAttacker5.avatar.card.mainEffect ?? '');
+    if (isBt09028 && calculateEffectiveColor(curDefender5.avatar) === 'แดง') {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: curDefender5.avatar.instanceId,
+        actorId: curAttacker5.playerId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(curDefender5.avatar),
+        effectMove: true,
+        cause: 'EFFECT',
+        preventionContext: { sourceCardType: 'Avatar' }
+      });
+      if (moved.ok) next = moved.state;
+    }
+  }
+
   return next;
 }
 
@@ -324,6 +349,12 @@ export function validateAttackTarget(state: GameState, attackerId: string, targe
     if (defender.attackTargetPolicy?.cannotBeTargeted) {
       return `Avatar "${defender.card.name}" ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้`;
     }
+    if (!isCardAbilitiesBlanked(defender, state.turnNumber) && defender.attackTargetPolicy?.cannotBeTargetedByColors?.length) {
+      const attackerColor = calculateEffectiveColor(found.avatar);
+      if (defender.attackTargetPolicy.cannotBeTargetedByColors.includes(attackerColor)) {
+        return `Avatar สี${attackerColor} ของฝ่ายตรงข้ามไม่สามารถเลือก "${defender.card.name}" เป็นเป้าหมายการโจมตีได้`;
+      }
+    }
     return null;
   }
   if (target.type === 'CONSTRUCT') {
@@ -432,7 +463,7 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
       step: 1,
       snapshotPower: calculateSnapshotPower(attackerAfterBuff),
       unityHelpers: [],
-      ...(hasAttackBlockReactMagic(found.avatar, state.turnNumber) ? { blockOpponentReactMagic: true } : {})
+      ...(hasAttackBlockReactMagic(state, found.avatar, state.turnNumber) ? { blockOpponentReactMagic: true } : {})
     }
   };
   const engaged = target?.type === 'AVATAR' ? applyCombatEngagementTriggers(next) : next;
@@ -504,7 +535,7 @@ export function parseLinkPartnerNames(avatar: CardInstance): string[] {
   }
   const dashMatch = text.match(/คู่หู\s*[-–:]\s*([^\n(]+)/u);
   if (dashMatch?.[1]) {
-    const cleaned = dashMatch[1].replace(/^["“]|["”]$/g, '').trim();
+    const cleaned = dashMatch[1].replace(/\]/g, '').replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim();
     if (cleaned) names.push(cleaned);
   }
   return [...new Set(names)];
@@ -1266,6 +1297,48 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       eventId: `${eventIdBase}:bt09-061-life:${topLife.instanceId}`
     }]);
     logs.push(`ทะลุบ้านทะลุโกศ: หงาย LIFE Card ใบบนสุดของ ${opp.name} 1 ใบ`);
+    }
+  }
+
+  // "แบงค์ผู้พิชิต" (BT06-022): >= 7 distinct-named "แบงค์" Avatars in controller's Hell:
+  // when this Avatar destroys an opponent's Avatar in battle, flip 1 opponent LIFE card face-up.
+  if (redirected.target.type === 'AVATAR' && destroyedDefender && !attackerWasBlanked) {
+    const isBt06022 = currentAttacker.card.printId === 'BT06-022' ||
+      /7\s*ชื่อ\s*อัตโนมัติ\s*เมื่อ\s*Avatar\s*ใบนี้\s*ทำลาย\s*Avatar\s*ของฝ่ายตรงข้ามจากการต่อสู้สำเร็จ\s*:\s*หงาย\s*LIFE Card\s*ฝ่ายตรงข้าม\s*1\s*ใบ/.test(currentAttacker.card.mainEffect ?? '');
+    const distinctBankCount = countDistinctNamedAvatarsInHell(state, attackerPlayerId, 'แบงค์');
+    if (isBt06022 && distinctBankCount >= 7) {
+      const opp = next.players[targetPlayerId];
+      const topIndex = opp ? opp.lifeDeck.findIndex(card => !card.isFaceUp) : -1;
+      if (opp && topIndex !== -1) {
+        const topLife = opp.lifeDeck[topIndex];
+        const updatedLifeDeck = opp.lifeDeck.map((card, index) =>
+          index === topIndex ? { ...card, isFaceUp: true } : card
+        );
+        const allFaceUp = updatedLifeDeck.every(card => card.isFaceUp);
+        const triggersNextMain = !/ถูกหงายจากการโจมตี/.test(topLife.card.mainEffect ?? '');
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [targetPlayerId]: {
+              ...opp,
+              lifeDeck: updatedLifeDeck,
+              isCritical: opp.isCritical || allFaceUp,
+              ...(triggersNextMain
+                ? { pendingLifeEffects: [...(opp.pendingLifeEffects ?? []), topLife.instanceId] }
+                : {})
+            }
+          }
+        };
+        next = appendGameEvents(next, [{
+          type: 'LIFE_REVEALED',
+          instanceId: topLife.instanceId,
+          playerId: targetPlayerId,
+          actorId: attackerPlayerId,
+          eventId: `${eventIdBase}:bt06-022-life:${topLife.instanceId}`
+        }]);
+        logs.push(`${currentAttacker.card.name} (7 ชื่อ): ทำลาย Avatar จากการต่อสู้สำเร็จ — หงาย LIFE Card ของ ${opp.name} 1 ใบ`);
+      }
     }
   }
 

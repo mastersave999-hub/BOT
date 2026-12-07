@@ -462,6 +462,13 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'cc03_020_tony_juti': return `${source.name}: นำ Magic Card "เครื่องบิน Super Air" จากมิติมืดขึ้นมือ`;
     case 'cc03_044_bkk_moon': return `${source.name}: ทำลาย "เครื่องบิน Super Air" ฝ่ายเรา ส่ง Avatar ฝ่ายตรงข้ามไว้บนสุดของ Deck และอัญเชิญ Avatar "Super Air" จากมือ`;
     case 'bt01_042_ricky_counterfeiter': return `${source.name}: เปลี่ยนการควบคุม Avatar ในสภาพนอนของฝ่ายตรงข้ามมาฝ่ายเรา และนำการ์ดใบนี้ไปเป็น Modification Magic`;
+    case 'bt10_038_attack_banish_top2': return `${source.name} (4 ชื่อ): เนรเทศการ์ดใบบนสุดของ Deck ฝ่ายตรงข้าม 2 ใบ`;
+    case 'bt06_022_hell_summon': return `${source.name}: ส่ง Avatar "แบงค์" 4 ใบจาก Avatar Zone ลงนรก อัญเชิญจากนรก`;
+    case 'cc02_002_hell_summon': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ อัญเชิญจากนรก`;
+    case 'prmo_114_hand_summon': return `${source.name}: ทิ้งการ์ด GEM รวม 3 อัญเชิญจากมือ (POWER ตั้งต้น 3)`;
+    case 'bt06_023_sac_mill_summon_bank': return `${source.name}: เซ่นไหว้ตัวเอง ธรณีสูบ 3 ใบ ค้นหา Avatar "แบงค์" (ไม่ใช่ Only #1) จาก Deck อัญเชิญ`;
+    case 'bt10_021_modal_search': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ เลือกปฏิบัติค้นหา Avatar "แบงค์" จาก Deck`;
+    case 'bt07_058_bank_portal': return `${source.name}: สอดแนม 5 ใบ เลือก Avatar "แบงค์" 1 ใบขึ้นมือ และ 1 ใบลงนรก`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -690,7 +697,7 @@ export function executeCardAbility(
     addEffect('นรก', { kind: 'summon_from_hell', playerId: actorId, instanceId: candidates[0].instanceId });
   }
   effectDefinitions.sort((left, right) => left.position - right.position);
-  const resolved = resolveEffectPlan(state, { actorId, effects: effectDefinitions.map(item => item.effect) });
+  const resolved = resolveEffectPlan(state, { actorId, sourceCardType: sourceCard.card.type, effects: effectDefinitions.map(item => item.effect) });
   if (!resolved.ok) {
     logs.push(`${sourceCard.card.name}: Effect Resolver ปฏิเสธผลทั้งหมด (${resolved.reason})`);
     return { state, logs };
@@ -827,7 +834,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
-      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police')) &&
+      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal')) &&
+      !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
         effect.kind === 'bt11_003_negate_opponent_ability' ||
@@ -845,10 +853,13 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'bt11_069_malware_zone' ||
         effect.kind === 'bt09_030_lapine_hell_activate' ||
         effect.kind === 'bt09_031_lucene_copy_magic' ||
+        effect.kind === 'bt06_023_sac_mill_summon_bank' ||
+        effect.kind === 'bt10_038_attack_banish_top2' ||
         effect.kind === 'cc03_019_mammoth_juti'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
       !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&
+      !(clause.keywordSpecs.length > 0 && clause.keywordSpecs.every(spec => spec.kind === 'COMBAT_KEYWORD')) &&
       !clause.keywordSpecs.some(spec => ['TRIGGER', 'CONTINUOUS', 'ONCE_PER_TURN', 'ACTIVATED'].includes(spec.kind))) return false;
     return true;
   });

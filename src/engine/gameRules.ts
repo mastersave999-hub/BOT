@@ -3,7 +3,7 @@ import { appendGameEvents, type GameEvent } from './gameEvents';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
-import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName } from './layers';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { findDestructionReplacementCandidates, findMandatoryDestructionRedirect } from './replacement';
 
@@ -28,10 +28,10 @@ export function getRegisteredLandMagicHook(card: Card): LandMagicContinuousHook 
   return REGISTERED_LAND_MAGIC_HOOKS.find(hook => hook.printId === card.printId) ?? null;
 }
 
-/** True while "สภาแบงค์" (BT06-061) is active in the Land Magic Zone under `playerId`'s control. */
-export function isBankCouncilActive(state: Pick<GameState, 'landMagicZone'>, playerId: string): boolean {
+/** True while "สภาแบงค์" (BT06-061) is active in the shared Land Magic Zone (applies to all players per Rulebook p.2). */
+export function isBankCouncilActive(state: Pick<GameState, 'landMagicZone'>, _playerId?: string): boolean {
   const land = state.landMagicZone;
-  return !!land && land.controllerId === playerId && land.card.printId === 'BT06-061';
+  return !!land && land.card.printId === 'BT06-061';
 }
 
 /** 'Avatar "แบงค์" ทุกใบบนมือ' — any Avatar whose name contains แบงค์. */
@@ -342,6 +342,15 @@ export function validateMagicPlay(
     }
   }
   if (!canUseMagicTypeThisTurn(player, subtype, card)) return `${subtype} Magic has already been used this turn`;
+  if (card) {
+    const requiredAvatarMatch = card.card.mainEffect?.match(/ใช้ได้เมื่อบน\s*Avatar Zone\s*ฝ่ายเรา\s*มี\s*["“]([^"”]+)["”]\s*อยู่เท่านั้น/);
+    if (requiredAvatarMatch?.[1]) {
+      const requiredName = requiredAvatarMatch[1].trim();
+      if (!player.avatarZone.some(avatar => cardMatchesName(avatar, requiredName, false))) {
+        return `ใช้ได้เมื่อบน Avatar Zone ฝ่ายเรามี "${requiredName}" อยู่เท่านั้น`;
+      }
+    }
+  }
   if (card && /สามารถใช้การ์ดนี้ได้ถ้าในเทิร์นนี้เรายังไม่ได้อัญเชิญ\s*Avatar\s*หรือ\s*อัญเชิญแค่\s*Avatar\s*"Super Air"\s*เท่านั้น/.test(card.card.mainEffect ?? '')) {
     const summonedNames = player.summonedAvatarNamesThisTurn ?? [];
     if (summonedNames.some(name => !name.includes('Super Air'))) {
@@ -560,7 +569,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -578,6 +587,8 @@ export function validateGameState(state: GameState): string | null {
     if (!state.players[cont.actorId] ||
       (cont.kind === 'KD01_015_STEP2' && !state.players[cont.playerId]) ||
       (cont.kind === 'BT11_057_POST_SUMMON' && !state.players[cont.playerId]) ||
+      (cont.kind === 'BT07_058_STEP2_HELL' && (!state.players[cont.playerId] || !Array.isArray(cont.remainingCandidateIds))) ||
+      (cont.kind === 'POST_SUMMON_COST_FOLLOWUP' && !state.players[cont.playerId]) ||
       (cont.kind === 'MAGIC_CLEANUP_TO_HELL' && (typeof cont.sourceCardInstanceId !== 'string' || !cont.sourceCardInstanceId))) {
       return 'Invalid pending choice continuation';
     }
@@ -848,6 +859,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       summonedByCardName: undefined,
       basePowerMod: undefined,
       abilitiesBlankedUntilTurnNumber: undefined,
+      immuneToAllMagic: undefined,
       placedOnMagicZoneTurn: undefined,
       readySuppressTurn: undefined,
       cannotAttackUntilTurnNumber: undefined,
@@ -1294,6 +1306,67 @@ export function applySummonCostHooks(
       logs.push(`${paidCard.card.name}: สอดแนมใบบนสุดของ Deck ${opp.name} 1 ใบ และนำกลับไปไว้ที่เดิม (เห็นเฉพาะผู้สอดแนม)`);
     } else {
       logs.push(`${paidCard.card.name}: Deck ฝ่ายตรงข้ามว่าง — ไม่มีการ์ดให้สอดแนม`);
+    }
+  }
+
+  // "วิไลวรรณ แม่แบงค์" (CC02-036 / BT04-023): เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ Avatar สีม่วง :
+  // สอดแนม 1 ใบ หลังจากนั้นเลือกนำการ์ดใบนั้นไว้บนสุดของ Deck หรือ ส่งลงนรก
+  const wilaiwanCards = paidCards.filter(card =>
+    card.card.printId === 'CC02-036' ||
+    card.card.printId === 'BT04-023' ||
+    /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*สีม่วง\s*:\s*สอดแนม\s*1\s*ใบ\s*หลังจากนั้นเลือกนำการ์ดใบนั้นไว้บนสุดของ\s*Deck\s*หรือ\s*ส่งลงนรก/.test(card.card.mainEffect ?? '')
+  );
+  if (wilaiwanCards.length > 0 && calculateEffectiveColor(summonedAvatar) === 'ม่วง') {
+    const actor = nextState.players[actorId];
+    const hasPendingChoice = Boolean(
+      nextState.pendingDeckChoice ||
+      nextState.pendingHellChoice ||
+      nextState.pendingModalChoice ||
+      nextState.pendingTopDeckGuess ||
+      nextState.pendingDeckSearchVerification ||
+      nextState.pendingEndPhaseDiscardPlayerId ||
+      nextState.reactionWindow
+    );
+    const top = actor?.deck[0];
+    if (actor && top && !hasPendingChoice) {
+      const nextRevision = (nextState.stateRevision ?? 0) + 1;
+      nextState = appendGameEvents(nextState, [{
+        type: 'DECK_SCOUTED',
+        deckOwnerId: actorId,
+        viewerId: actorId,
+        cardInstanceIds: [top.instanceId],
+        eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:wilaiwan-scout:${wilaiwanCards[0].instanceId}:${top.instanceId}`
+      }]);
+      nextState = {
+        ...nextState,
+        stateRevision: nextRevision,
+        pendingDeckChoice: {
+          kind: 'SCOUT',
+          deckOwnerId: actorId,
+          actorId,
+          authorizedViewerId: actorId,
+          candidateInstanceIds: [top.instanceId],
+          minSelect: 0,
+          maxSelect: 1,
+          destination: 'hell',
+          unselectedDeckPosition: 'top',
+          scoutSourceName: wilaiwanCards[0].card.name,
+          expectedRevision: nextRevision
+        },
+        ...(wilaiwanCards.length > 1
+          ? {
+              pendingChoiceContinuation: {
+                kind: 'POST_SUMMON_COST_FOLLOWUP' as const,
+                actorId,
+                playerId: actorId,
+                remainingWilaiwanCount: wilaiwanCards.length - 1
+              }
+            }
+          : {})
+      };
+      logs.push(`${wilaiwanCards[0].card.name}: สอดแนมใบบนสุดของ Deck 1 ใบ — เลือกวางไว้บนสุดของ Deck หรือส่งลงนรก`);
+    } else if (!top) {
+      logs.push(`${wilaiwanCards[0].card.name}: Deck ว่าง — ไม่มีการ์ดให้สอดแนม`);
     }
   }
 

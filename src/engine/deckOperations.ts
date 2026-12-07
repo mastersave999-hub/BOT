@@ -2,6 +2,7 @@ import { recomputeContinuousEffects } from './continuousEffects';
 import type { GameEvent } from './gameEvents';
 import { moveCardBetweenZones } from './gameRules';
 import { runGameTransaction, type TransactionResult } from './gameTransaction';
+import { cardMatchesName } from './layers';
 import { cleanupResolvingMagicToHell } from './modalContinuation';
 import type { Card, CardInstance, GameState, PendingDeckChoice } from './types';
 
@@ -309,6 +310,90 @@ function applyChoice(
       continuation.sourceCardInstanceId
     );
   }
+  if (continuation?.kind === 'BT07_058_STEP2_HELL') {
+    const ownerDeck = next.players[continuation.playerId]?.deck ?? [];
+    const step2Candidates = continuation.remainingCandidateIds.filter(
+      id => !selectedIds.includes(id) && ownerDeck.some(card => card.instanceId === id)
+    );
+    const step2Selectable = step2Candidates.filter(id => {
+      const card = ownerDeck.find(item => item.instanceId === id);
+      return Boolean(card && card.card.type === 'Avatar' && cardMatchesName(card, 'แบงค์', false));
+    });
+    if (step2Selectable.length > 0 && (selectedIds.length === 1 || selectedIds.length === 0)) {
+      const step2Rev = (initial.stateRevision ?? 0) + 1;
+      next = {
+        ...next,
+        pendingDeckChoice: {
+          kind: 'SCOUT',
+          deckOwnerId: continuation.playerId,
+          actorId: continuation.actorId,
+          authorizedViewerId: continuation.actorId,
+          candidateInstanceIds: step2Candidates,
+          selectableInstanceIds: step2Selectable,
+          minSelect: selectedIds.length === 1 ? 1 : 0,
+          maxSelect: 1,
+          destination: 'hell',
+          unselectedDeckPosition: 'shuffle',
+          scoutSourceName: 'แบงค์ Portal (ขั้น 2/2: เลือก Avatar "แบงค์" 1 ใบส่งลงนรก)',
+          expectedRevision: step2Rev
+        },
+        ...(continuation.cleanupMagicToHell && continuation.sourceCardInstanceId
+          ? {
+              pendingChoiceContinuation: {
+                kind: 'MAGIC_CLEANUP_TO_HELL' as const,
+                actorId: continuation.actorId,
+                sourceCardInstanceId: continuation.sourceCardInstanceId
+              }
+            }
+          : {})
+      };
+    } else {
+      const shuffledState = shuffleInside(next, continuation.playerId, options, events);
+      if (!shuffledState) return null;
+      next = shuffledState;
+      if (continuation.cleanupMagicToHell && continuation.sourceCardInstanceId) {
+        next = cleanupResolvingMagicToHell(next, continuation.actorId, continuation.sourceCardInstanceId);
+      }
+    }
+  }
+  if (continuation?.kind === 'POST_SUMMON_COST_FOLLOWUP') {
+    const remainingCount = continuation.remainingWilaiwanCount ?? 0;
+    const owner = next.players[continuation.playerId];
+    const nextTop = owner?.deck[0];
+    if (remainingCount > 0 && owner && nextTop) {
+      const nextRev = (initial.stateRevision ?? 0) + 1;
+      events.push({
+        type: 'DECK_SCOUTED',
+        deckOwnerId: continuation.playerId,
+        viewerId: continuation.actorId,
+        cardInstanceIds: [nextTop.instanceId],
+        eventId: eventId(next, `wilaiwan-followup:${nextTop.instanceId}:${remainingCount}`)
+      });
+      next = {
+        ...next,
+        pendingDeckChoice: {
+          kind: 'SCOUT',
+          deckOwnerId: continuation.playerId,
+          actorId: continuation.actorId,
+          authorizedViewerId: continuation.actorId,
+          candidateInstanceIds: [nextTop.instanceId],
+          minSelect: 0,
+          maxSelect: 1,
+          destination: 'hell',
+          unselectedDeckPosition: 'top',
+          scoutSourceName: 'วิไลวรรณ แม่แบงค์',
+          expectedRevision: nextRev
+        },
+        pendingChoiceContinuation: {
+          kind: 'POST_SUMMON_COST_FOLLOWUP',
+          actorId: continuation.actorId,
+          playerId: continuation.playerId,
+          remainingWilaiwanCount: remainingCount - 1,
+          ...(continuation.deferredSummonJuti ? { deferredSummonJuti: continuation.deferredSummonJuti } : {})
+        }
+      };
+    }
+  }
   if (pending.kind === 'SCOUT' && pending.scoutSourceName === 'สุวรรณ') {
     const ownerDeck = next.players[pending.deckOwnerId]?.deck ?? [];
     const scoutedMephisto = unselected
@@ -393,12 +478,13 @@ export function scoutCards(
   const selectableCount = selectableInstanceIds ? selectableInstanceIds.length : candidates.length;
   const hasExplicitDestination = options.destination !== undefined;
   const destination = options.destination ?? 'deck';
-  const minSelect = selectableInstanceIds ? Math.min(options.minSelect ?? 0, selectableCount) : (options.minSelect ?? 0);
-  const maxSelect = selectableInstanceIds
-    ? Math.min(options.maxSelect ?? selectableCount, selectableCount)
-    : (options.maxSelect ?? (hasExplicitDestination ? candidates.length : 0));
+  const rawMin = options.minSelect ?? 0;
+  const rawMax = options.maxSelect ?? (hasExplicitDestination ? candidates.length : 0);
   if (!hasExplicitDestination && (options.minSelect !== undefined || options.maxSelect !== undefined || options.selectedDeckPosition ||
     options.unselectedDeckPosition || options.topOrderAllowed || options.bottomOrderAllowed || options.selectableInstanceIds)) return { ok: false, state, reason: 'Scout resolution requires an explicit effect destination' };
+  if (!Number.isSafeInteger(rawMin) || !Number.isSafeInteger(rawMax) || rawMin < 0 || rawMax < rawMin) return { ok: false, state, reason: 'Invalid Scout selection limits' };
+  const minSelect = Math.min(rawMin, selectableCount);
+  const maxSelect = Math.min(rawMax, selectableCount);
   if (!Number.isSafeInteger(minSelect) || !Number.isSafeInteger(maxSelect) || minSelect < 0 || maxSelect < minSelect || maxSelect > selectableCount) return { ok: false, state, reason: 'Invalid Scout selection limits' };
   if (options.selectedDeckPosition && destination !== 'deck') return { ok: false, state, reason: 'Deck position only applies when Scout cards return to Deck' };
   if (options.topOrderAllowed && (destination !== 'deck' || options.selectedDeckPosition !== 'top')) return { ok: false, state, reason: 'Chosen top order requires an explicit top-Deck destination' };

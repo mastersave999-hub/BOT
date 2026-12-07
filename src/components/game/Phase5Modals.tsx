@@ -228,10 +228,20 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
   const [bottomOrder, setBottomOrder] = useState<string[]>([]);
   const dialogRef = useDialogA11y({ isOpen: true });
   useEffect(() => {
-    setSelected([]);
-    setTopOrder([]);
+    if (
+      pending.topOrderAllowed &&
+      !pending.selectableInstanceIds &&
+      pending.minSelect === pending.maxSelect &&
+      pending.maxSelect === pending.candidateInstanceIds.length
+    ) {
+      setSelected(pending.candidateInstanceIds);
+      setTopOrder(pending.candidateInstanceIds);
+    } else {
+      setSelected([]);
+      setTopOrder([]);
+    }
     setBottomOrder(pending.candidateInstanceIds);
-  }, [pending.expectedRevision, pending.candidateInstanceIds]);
+  }, [pending.expectedRevision, pending.candidateInstanceIds, pending.topOrderAllowed, pending.selectableInstanceIds, pending.minSelect, pending.maxSelect]);
 
   const candidates = findInstances(state, pending.deckOwnerId, 'deck', pending.candidateInstanceIds);
   const cardById = new Map(pending.candidateInstanceIds.map((id, i) => [id, candidates[i]]));
@@ -258,7 +268,10 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
   const destinationLabel = pending.destination === 'avatarZone'
     ? (pending.summonWithJuti ? 'เลือกอัญเชิญ จุติ ลง Avatar Zone' : 'เลือกอัญเชิญลง Avatar Zone')
     : pending.destination === 'hand' ? 'เลือกไปไว้บนมือ'
-      : pending.destination === 'hell' ? 'เลือกเพื่อส่งลงนรก'
+      : pending.destination === 'hell'
+        ? (pending.minSelect === 0 && pending.unselectedDeckPosition === 'top'
+            ? 'เลือกเพื่อส่งลงนรก (หากไม่เลือกจะวางกลับบนสุดของ Deck)'
+            : 'เลือกเพื่อส่งลงนรก')
         : pending.selectedDeckPosition === 'top' ? 'เลือกวางกลับด้านบนสุดของ Deck'
           : pending.selectedDeckPosition === 'bottom' ? 'เลือกวางกลับด้านล่างสุดของ Deck' : 'เลือกวางกลับใน Deck';
   const canConfirm = !submitted && selected.length >= pending.minSelect && selected.length <= pending.maxSelect;
@@ -274,7 +287,12 @@ export const DeckChoiceModal: React.FC<DeckChoiceModalProps> = ({ pending, state
         className="bot-modal-in rounded-2xl border border-amber-500/60 bg-slate-900 max-w-lg w-full p-4 space-y-3 max-h-[85dvh] overflow-y-auto shadow-2xl outline-none"
       >
         <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
-          <h3 id="deck-choice-title" className="font-bold text-sm text-amber-400">{label} — เลือก {pending.minSelect === pending.maxSelect ? pending.minSelect : `${pending.minSelect}-${pending.maxSelect}`} ใบ</h3>
+          <div>
+            <h3 id="deck-choice-title" className="font-bold text-sm text-amber-400">{label} — เลือก {pending.minSelect === pending.maxSelect ? pending.minSelect : `${pending.minSelect}-${pending.maxSelect}`} ใบ</h3>
+            {pending.scoutSourceName && (
+              <p className="text-[11px] text-amber-200/90 mt-0.5">{pending.scoutSourceName}</p>
+            )}
+          </div>
         </div>
         <p className="text-[11px] text-slate-300">{destinationLabel} (ด้านบนสุดของ Deck ก่อน)</p>
         <div className="grid grid-cols-1 gap-2">
@@ -1547,6 +1565,10 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
     }
   };
 
+  const selectedCostGemSum = ability.costSpec?.requiredExactGemSum !== undefined
+    ? selectedCosts.reduce((sum, id) => sum + (findCardInstanceAnywhere(state, id)?.card.card.gem ?? 0), 0)
+    : 0;
+
   const costValid = (() => {
     if (isSurvivalBook) {
       return Boolean(selectedBlueAvatar && survivalGemValidation?.valid);
@@ -1561,7 +1583,12 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
       }
       return true;
     }
-    return selectedCosts.length >= ability.costSpec.minCount && selectedCosts.length <= ability.costSpec.maxCount;
+    const countValid = selectedCosts.length >= ability.costSpec.minCount && selectedCosts.length <= ability.costSpec.maxCount;
+    if (!countValid) return false;
+    if (ability.costSpec.requiredExactGemSum !== undefined) {
+      return selectedCostGemSum === ability.costSpec.requiredExactGemSum;
+    }
+    return true;
   })();
 
   const targetValid = (() => {
@@ -1633,7 +1660,9 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
           <div className="space-y-1.5">
             <p className="text-[11px] font-bold text-amber-200">
               {ability.costSpec.promptTh}
-              {' '}({selectedCosts.length}/{ability.costSpec.maxCount})
+              {ability.costSpec.requiredExactGemSum !== undefined
+                ? ` (GEM รวม: ${selectedCostGemSum}/${ability.costSpec.requiredExactGemSum})`
+                : ` (${selectedCosts.length}/${ability.costSpec.maxCount})`}
             </p>
             {isGalHandSummon && (
               <p className="text-[10px] text-sky-300">
@@ -1663,6 +1692,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                       <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
                       <span className="text-[10px] text-slate-400">
                         {info.zoneLabel} · {info.card.card.type} · Cost {info.card.card.cost} · POWER {info.card.card.power}
+                        {ability.costSpec?.requiredExactGemSum !== undefined ? ` · GEM ${info.card.card.gem}` : ''}
                       </span>
                     </span>
                   </button>

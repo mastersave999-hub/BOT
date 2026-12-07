@@ -88,6 +88,9 @@ function matchesCause(shield: PreventionShield, cause: 'EFFECT' | 'COMBAT' | 'PL
 export function preventTargeting(state: GameState, actorId: string, targetId: string, sourceCardType?: string): PreventionResult {
   const found = findTarget(state, targetId);
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
+  if (sourceCardType === 'Magic' && found.card.immuneToAllMagic) {
+    return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
+  }
   if (
     sourceCardType === 'Magic' &&
     actorId !== found.card.controllerId &&
@@ -138,6 +141,13 @@ export function preventDestruction(
 ): PreventionResult {
   const found = findTarget(state, targetId);
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
+  if (
+    cause === 'EFFECT' &&
+    context.sourceCardType === 'Magic' &&
+    found.card.immuneToAllMagic
+  ) {
+    return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
+  }
   if (
     cause === 'EFFECT' &&
     context.sourceCardType === 'Magic' &&
