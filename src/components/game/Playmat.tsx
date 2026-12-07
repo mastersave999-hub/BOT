@@ -834,14 +834,21 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const seenStrikeIdsRef = useRef<Set<string>>(new Set());
   const strikeTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   // Combat Juice v2 — UI-only visual & audio state (never mutates GameState)
-  const [lungingAvatars, setLungingAvatars] = useState<Record<string, 'up' | 'down'>>({});
+  const [lungingAvatars, setLungingAvatars] = useState<Record<string, { direction: 'up' | 'down'; seq: number }>>({});
   const [powerDeltas, setPowerDeltas] = useState<Record<string, PowerDeltaPopup[]>>({});
   const [boardImpact, setBoardImpact] = useState<BoardImpactEffect | null>(null);
   const [neonBanner, setNeonBanner] = useState<NeonEventBanner | null>(null);
   const [summonPopIds, setSummonPopIds] = useState<Record<string, true>>({});
   const prevAvatarPowerRef = useRef<Map<string, number>>(collectAvatarPowerMap(initialState));
   const prevBoardCardIdsRef = useRef<Set<string>>(collectFieldCardIds(initialState));
-  const prevBattleAttackerRef = useRef<string | null>(initialState.battleContext?.attackerInstanceId ?? null);
+  const prevBattleKeyRef = useRef<string | null>(
+    initialState.battleContext
+      ? `${initialState.battleContext.attackerInstanceId}:${initialState.battleContext.targetType}:${initialState.battleContext.targetInstanceId ?? initialState.battleContext.targetPlayerId ?? ''}`
+      : null
+  );
+  const lungeSeqRef = useRef<number>(0);
+  const lungeTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const lastLungeAtRef = useRef<Map<string, number>>(new Map());
   const seenLungeEventIdsRef = useRef<Set<string>>(new Set());
   const seenImpactEventIdsRef = useRef<Set<string>>(new Set());
   const juiceTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
@@ -887,11 +894,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const initialGameStateRef = useRef<GameState>(gameState);
   const lastAuthoritativeResyncAtRef = useRef<number>(0);
 
+  // Viewer identity is strictly pinned to the local/human seat (`currentUserId`)
+  // and MUST NEVER follow `activePlayerId` / `currentTurnPlayerIndex`.
   const meId = currentUserId;
   const isMulliganPending = gameState.pendingMulliganPlayerId === meId && !winnerName;
   useEffect(() => { setMulliganSelection([]); }, [gameState.pendingMulliganPlayerId]);
   const [focusedOpponentId, setFocusedOpponentId] = useState<string | null>(null);
-  const opponentIds = gameState.playerOrder.filter(id => id !== meId);
+  const opponentIds = useMemo(
+    () => gameState.playerOrder.filter(id => id !== meId),
+    [gameState.playerOrder, meId]
+  );
   const opponentId =
     focusedOpponentId && opponentIds.includes(focusedOpponentId)
       ? focusedOpponentId
@@ -1554,7 +1566,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
         prevReactionWindowIdRef.current = nextState.reactionWindow?.id ?? null;
         prevAvatarPowerRef.current = collectAvatarPowerMap(nextState);
         prevBoardCardIdsRef.current = collectFieldCardIds(nextState);
-        prevBattleAttackerRef.current = nextState.battleContext?.attackerInstanceId ?? null;
+        prevBattleKeyRef.current = nextState.battleContext
+          ? `${nextState.battleContext.attackerInstanceId}:${nextState.battleContext.targetType}:${nextState.battleContext.targetInstanceId ?? nextState.battleContext.targetPlayerId ?? ''}`
+          : null;
         setSubmittedChoiceRevision(null);
         setSubmittedDiscardRevision(null);
         setPendingSummonSlot(null);
@@ -1815,7 +1829,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
     return timer;
   };
 
-  const triggerAttackLunge = (attackerInstanceId: string, attackerOwnerId: string, eventId?: string) => {
+  const triggerAttackLunge = (
+    attackerInstanceId: string,
+    attackerOwnerId?: string,
+    eventId?: string,
+    forceRetrigger = false
+  ) => {
     if (!attackerInstanceId) return;
     if (eventId) {
       if (seenLungeEventIdsRef.current.has(eventId)) return;
@@ -1825,17 +1844,47 @@ export const Playmat: React.FC<PlaymatProps> = ({
         if (oldest !== undefined) seenLungeEventIdsRef.current.delete(oldest);
       }
     }
-    const direction: 'up' | 'down' = attackerOwnerId === meId ? 'up' : 'down';
-    setLungingAvatars(prev => ({ ...prev, [attackerInstanceId]: direction }));
+    const now = Date.now();
+    const lastFiredAt = lastLungeAtRef.current.get(attackerInstanceId) ?? 0;
+    if (!forceRetrigger && now - lastFiredAt < 110) return;
+    lastLungeAtRef.current.set(attackerInstanceId, now);
+
+    const liveState = latestGameStateRef.current;
+    const isViewerAvatar =
+      attackerOwnerId === meId ||
+      (liveState.players[meId]?.avatarZone.some(card => card.instanceId === attackerInstanceId) ?? false);
+    const direction: 'up' | 'down' = isViewerAvatar ? 'up' : 'down';
+    const seq = ++lungeSeqRef.current;
+
+    const prevTimer = lungeTimersRef.current.get(attackerInstanceId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      lungeTimersRef.current.delete(attackerInstanceId);
+    }
+
+    setLungingAvatars(prev => ({ ...prev, [attackerInstanceId]: { direction, seq } }));
     playJuiceSfx('attackWhoosh');
-    scheduleJuiceTimer(() => {
+
+    const cleanupTimer = setTimeout(() => {
+      lungeTimersRef.current.delete(attackerInstanceId);
       setLungingAvatars(prev => {
-        if (!(attackerInstanceId in prev)) return prev;
+        const current = prev[attackerInstanceId];
+        if (!current || current.seq !== seq) return prev;
         const next = { ...prev };
         delete next[attackerInstanceId];
         return next;
       });
-    }, 300);
+    }, 340);
+    lungeTimersRef.current.set(attackerInstanceId, cleanupTimer);
+  };
+
+  const getAvatarLungeClass = (instanceId: string, defaultDirection: 'up' | 'down'): string => {
+    const entry = lungingAvatars[instanceId];
+    if (!entry) return '';
+    const dir = entry.direction ?? defaultDirection;
+    const useAlt = entry.seq % 2 === 1;
+    if (dir === 'up') return useAlt ? 'bot-attack-lunge-up-alt' : 'bot-attack-lunge-up';
+    return useAlt ? 'bot-attack-lunge-down-alt' : 'bot-attack-lunge-down';
   };
 
   const triggerBoardImpact = (tone: 'crimson' | 'amber', withHitSfx = true, eventId?: string) => {
@@ -1959,7 +2008,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
     prevWinnerRef.current = null;
     prevAvatarPowerRef.current = collectAvatarPowerMap(recomputed);
     prevBoardCardIdsRef.current = collectFieldCardIds(recomputed);
-    prevBattleAttackerRef.current = recomputed.battleContext?.attackerInstanceId ?? null;
+    prevBattleKeyRef.current = recomputed.battleContext
+      ? `${recomputed.battleContext.attackerInstanceId}:${recomputed.battleContext.targetType}:${recomputed.battleContext.targetInstanceId ?? recomputed.battleContext.targetPlayerId ?? ''}`
+      : null;
+    lungeTimersRef.current.forEach(clearTimeout);
+    lungeTimersRef.current.clear();
+    lastLungeAtRef.current.clear();
     juiceTimersRef.current.forEach(clearTimeout);
     juiceTimersRef.current.clear();
     setLungingAvatars({});
@@ -2097,7 +2151,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
         if (event.type === 'AVATAR_DESTROYED' || event.type === 'TOKEN_DESTROYED' || event.type === 'LIFE_REVEALED') {
           seenImpactEventIdsRef.current.add(event.eventId);
         }
-        if (event.type === 'ATTACK_DECLARED') seenLungeEventIdsRef.current.add(event.eventId);
+        if (event.type === 'ATTACK_DECLARED' || event.type === 'ATTACK_TARGET_CONFIRMED') {
+          seenLungeEventIdsRef.current.add(event.eventId);
+        }
       }
     }
     const unsubAudio = attachBattleAudioSubscriber(meId);
@@ -2105,7 +2161,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
       enqueueStrikeEvents([event]);
       if (event.type === 'ATTACK_DECLARED') {
         triggerAttackLunge(event.attackerId, event.playerId, event.eventId);
+      } else if (event.type === 'ATTACK_TARGET_CONFIRMED') {
+        triggerAttackLunge(event.attackerId, event.playerId, event.eventId, true);
       } else if (event.type === 'BATTLE_ENDED') {
+        triggerAttackLunge(event.attackerId, event.playerId, `${event.eventId}:lunge`);
         const heavy = event.targetType === 'LIFE' || event.destroyedDefender || event.destroyedAttacker;
         triggerBoardImpact(heavy ? 'crimson' : 'amber', true, event.eventId);
       } else if (event.type === 'AVATAR_DESTROYED' || event.type === 'TOKEN_DESTROYED') {
@@ -2121,6 +2180,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
       unsubStrikes();
       strikeTimersRef.current.forEach(clearTimeout);
       strikeTimersRef.current = [];
+      lungeTimersRef.current.forEach(clearTimeout);
+      lungeTimersRef.current.clear();
       juiceTimersRef.current.forEach(clearTimeout);
       juiceTimersRef.current.clear();
     };
@@ -2154,15 +2215,19 @@ export const Playmat: React.FC<PlaymatProps> = ({
     });
     prevBoardCardIdsRef.current = nextFieldIds;
 
-    const activeBattleAttacker = gameState.battleContext?.attackerInstanceId ?? null;
-    if (activeBattleAttacker && activeBattleAttacker !== prevBattleAttackerRef.current) {
+    const bc = gameState.battleContext;
+    const nextBattleKey = bc
+      ? `${bc.attackerInstanceId}:${bc.targetType}:${bc.targetInstanceId ?? bc.targetPlayerId ?? ''}`
+      : null;
+    if (bc && nextBattleKey !== prevBattleKeyRef.current) {
       const attackerOwnerId =
-        Object.values(gameState.players).find(p => p.avatarZone.some(a => a.instanceId === activeBattleAttacker))?.id ??
+        Object.values(gameState.players).find(p => p.avatarZone.some(a => a.instanceId === bc.attackerInstanceId))?.id ??
         gameState.playerOrder[gameState.currentTurnPlayerIndex] ??
         meId;
-      triggerAttackLunge(activeBattleAttacker, attackerOwnerId);
+      const isTargetLocked = bc.targetType !== 'PENDING';
+      triggerAttackLunge(bc.attackerInstanceId, attackerOwnerId, undefined, isTargetLocked);
     }
-    prevBattleAttackerRef.current = activeBattleAttacker;
+    prevBattleKeyRef.current = nextBattleKey;
   }, [gameState, meId]);
 
   // Drive Sound Effects, AttackVFX (including peer-synced GameEvents) & Combat VFX from state transitions.
@@ -2182,7 +2247,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
         for (const ev of freshEngineEvents) {
           if (ev.type === 'ATTACK_DECLARED') {
             triggerAttackLunge(ev.attackerId, ev.playerId, ev.eventId);
+          } else if (ev.type === 'ATTACK_TARGET_CONFIRMED') {
+            triggerAttackLunge(ev.attackerId, ev.playerId, ev.eventId, true);
           } else if (ev.type === 'BATTLE_ENDED') {
+            triggerAttackLunge(ev.attackerId, ev.playerId, `${ev.eventId}:lunge`);
             const heavy = ev.targetType === 'LIFE' || ev.destroyedDefender || ev.destroyedAttacker;
             triggerBoardImpact(heavy ? 'crimson' : 'amber', true, ev.eventId);
           } else if (ev.type === 'AVATAR_DESTROYED' || ev.type === 'TOKEN_DESTROYED') {
@@ -4663,6 +4731,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       return;
     }
     setAttackCommittedId(avatar.instanceId);
+    triggerAttackLunge(avatar.instanceId, meId, undefined, true);
 
     const attackWindow = openReactionWindow(
       declared,
@@ -5268,6 +5337,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
   // heights when 2-3 opponent boards share the row; the zone relationships
   // (Deck/Hell | Magic + Avatar | LIFE) stay identical to the official playmat.
   const renderOpponentBoard = (boardPlayerId: string, compact: boolean) => {
+    // Hard UI invariant: the top Opponent Board must NEVER render the local viewer's seat.
+    if (!boardPlayerId || boardPlayerId === meId) return null;
     const boardPlayer = gameState.players[boardPlayerId];
     if (!boardPlayer) return null;
     const revealedTopDeck =
@@ -5388,7 +5459,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
               </div>
             </div>
             {/* Avatars + played Magic chips (scrollable when crowded) */}
-            <div className="bot-zone flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar rounded-lg px-1 py-1">
+            <div
+              data-testid="opponent-avatar-zone"
+              data-zone-owner={boardPlayerId}
+              className="bot-zone flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar rounded-lg px-1 py-2"
+            >
               {boardPlayer.avatarZone.length === 0 ? (
                 canAttackOpponentLife(boardPlayerId) ? (
                   <button
@@ -5410,30 +5485,32 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       playerId: boardPlayerId,
                       instanceId: avatar.instanceId
                     }) === null);
-                  const lungeClass =
-                    lungingAvatars[avatar.instanceId] === 'down'
-                      ? 'bot-attack-lunge-down'
-                      : lungingAvatars[avatar.instanceId] === 'up'
-                        ? 'bot-attack-lunge-up'
-                        : '';
+                  const lungeClass = getAvatarLungeClass(avatar.instanceId, 'down');
                   const summonPopClass = summonPopIds[avatar.instanceId] ? 'bot-card-summon-pop' : '';
                   return (
-                    <div key={avatar.instanceId} className={`relative flex flex-col items-center ${lungeClass} ${summonPopClass}`}>
-                      <CardView
-                        cardInstance={avatar}
-                        size="xs"
-                        isRested={avatar.isRested}
-                        isOpponent
-                        onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
-                        onInspect={() => setInspectedCard(avatar)}
-                      />
-                      <FloatingPowerPopups deltas={powerDeltas[avatar.instanceId]} />
-                      <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
-                      {(isAvatarAttackTarget || pendingAbility) && (
-                        <div className="pointer-events-none absolute -bottom-1 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] text-white shadow">
-                          เป้าหมาย
-                        </div>
-                      )}
+                    <div
+                      key={avatar.instanceId}
+                      data-testid="avatar-lunge-wrapper"
+                      data-lunge-active={lungeClass ? 'true' : 'false'}
+                      className={`relative inline-flex shrink-0 flex-col items-center ${lungeClass}`}
+                    >
+                      <div className={`relative flex flex-col items-center ${summonPopClass}`}>
+                        <CardView
+                          cardInstance={avatar}
+                          size="xs"
+                          isRested={avatar.isRested}
+                          isOpponent
+                          onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
+                          onInspect={() => setInspectedCard(avatar)}
+                        />
+                        <FloatingPowerPopups deltas={powerDeltas[avatar.instanceId]} />
+                        <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
+                        {(isAvatarAttackTarget || pendingAbility) && (
+                          <div className="pointer-events-none absolute -bottom-1 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1 py-px text-[7px] text-white shadow">
+                            เป้าหมาย
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -5710,7 +5787,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
             </div>
 
             {/* Opponent Avatar Zone (Avatar max 4, total with Tokens max 6 — Rule Book 3.2 Board Area 1) */}
-            <div className={`bot-zone relative flex items-center justify-center gap-2 rounded-xl p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}>
+            <div
+              data-testid="opponent-avatar-zone"
+              data-zone-owner={boardPlayerId}
+              className={`bot-zone relative flex items-center justify-center gap-2 overflow-visible rounded-xl p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}
+            >
               {boardPlayer.avatarZone.length === 0 ? (
                 canAttackOpponentLife(boardPlayerId) ? (
                   <button
@@ -5732,30 +5813,32 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       playerId: boardPlayerId,
                       instanceId: avatar.instanceId
                     }) === null);
-                  const lungeClass =
-                    lungingAvatars[avatar.instanceId] === 'down'
-                      ? 'bot-attack-lunge-down'
-                      : lungingAvatars[avatar.instanceId] === 'up'
-                        ? 'bot-attack-lunge-up'
-                        : '';
+                  const lungeClass = getAvatarLungeClass(avatar.instanceId, 'down');
                   const summonPopClass = summonPopIds[avatar.instanceId] ? 'bot-card-summon-pop' : '';
                   return (
-                    <div key={avatar.instanceId} className={`relative flex flex-col items-center ${lungeClass} ${summonPopClass}`}>
-                      <CardView
-                        cardInstance={avatar}
-                        size="sm"
-                        isRested={avatar.isRested}
-                        isOpponent
-                        onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
-                        onInspect={() => setInspectedCard(avatar)}
-                      />
-                      <FloatingPowerPopups deltas={powerDeltas[avatar.instanceId]} />
-                      <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
-                      {(isAvatarAttackTarget || pendingAbility) && (
-                        <div className="pointer-events-none absolute -bottom-1.5 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1.5 py-0.5 text-[8px] text-white shadow">
-                          เป้าหมาย
-                        </div>
-                      )}
+                    <div
+                      key={avatar.instanceId}
+                      data-testid="avatar-lunge-wrapper"
+                      data-lunge-active={lungeClass ? 'true' : 'false'}
+                      className={`relative inline-flex shrink-0 flex-col items-center ${lungeClass}`}
+                    >
+                      <div className={`relative flex flex-col items-center ${summonPopClass}`}>
+                        <CardView
+                          cardInstance={avatar}
+                          size="sm"
+                          isRested={avatar.isRested}
+                          isOpponent
+                          onClick={() => handleAvatarClick(avatar, false, boardPlayerId)}
+                          onInspect={() => setInspectedCard(avatar)}
+                        />
+                        <FloatingPowerPopups deltas={powerDeltas[avatar.instanceId]} />
+                        <AvatarStatusChips avatar={avatar} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
+                        {(isAvatarAttackTarget || pendingAbility) && (
+                          <div className="pointer-events-none absolute -bottom-1.5 left-1/2 z-30 -translate-x-1/2 rounded bg-red-600 px-1.5 py-0.5 text-[8px] text-white shadow">
+                            เป้าหมาย
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -6346,8 +6429,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
               {/* CENTER COLUMN: AVATAR ZONE (TOP) + MAGIC ZONE (BOTTOM) */}
               <div className={`min-w-0 ${isCompactViewport ? 'col-span-6' : 'col-span-8'} flex flex-col gap-1 sm:gap-2`}>
                 {/* AVATAR ZONE — two separate limits (Rule Book 3.2 Board Area 1):
-                    normal Avatars max 4, Avatar+Token total max 6. */}
-                <div className="bot-zone min-w-0 min-h-[4.25rem] sm:min-h-[124px] flex-[2] rounded-xl p-1 sm:p-2 flex flex-col justify-between relative">
+                    normal Avatars max 4, Avatar+Token total max 6. Always bound strictly to `me` (local viewer). */}
+                <div
+                  data-testid="viewer-avatar-zone"
+                  data-zone-owner={meId}
+                  className="bot-zone min-w-0 min-h-[4.25rem] sm:min-h-[124px] flex-[2] overflow-visible rounded-xl p-1 sm:p-2 flex flex-col justify-between relative"
+                >
                   <div className="flex items-center justify-between gap-1 text-[10px]">
                     <span className="font-black tracking-wider text-amber-300 text-xs">AVATAR</span>
                     <span className="flex items-center gap-1 whitespace-nowrap font-mono text-slate-200">
@@ -6360,7 +6447,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   {/* Distinct tappable Avatar slots (ช่อง 1..4, 1..6 with Tokens).
                       While a summon awaits placement, tapping a legal slot places
                       the card exactly there (inserted before that slot's occupant). */}
-                  <div className="flex-1 flex min-w-0 items-center justify-start sm:justify-center gap-1 sm:gap-3 py-1 overflow-x-auto no-scrollbar" aria-label="ช่อง Avatar Zone (ช่อง 1 ถึง ช่อง 6)">
+                  <div className="flex-1 flex min-w-0 items-center justify-start sm:justify-center gap-1 sm:gap-3 py-2.5 sm:py-1.5 overflow-x-auto sm:overflow-visible no-scrollbar" aria-label="ช่อง Avatar Zone (ช่อง 1 ถึง ช่อง 6)">
                     {Array.from({ length: summonSlotCount }, (_, slotIndex) => slotIndex + 1).map(slot => {
                       const occupant = slot <= me.avatarZone.length ? me.avatarZone[slot - 1] : null;
                       const legal = pendingSummonSlot ? pendingSummonLegalSlots.includes(slot) : false;
@@ -6375,70 +6462,72 @@ export const Playmat: React.FC<PlaymatProps> = ({
                           !pendingSummonSlot && !pendingAbility
                             ? deriveLegalActivatedAbilities(gameState, meId, occupant, 'avatarZone').filter(a => a.canActivate)
                             : [];
-                        const lungeClass =
-                          lungingAvatars[occupant.instanceId] === 'up'
-                            ? 'bot-attack-lunge-up'
-                            : lungingAvatars[occupant.instanceId] === 'down'
-                              ? 'bot-attack-lunge-down'
-                              : '';
+                        const lungeClass = getAvatarLungeClass(occupant.instanceId, 'up');
                         const summonPopClass = summonPopIds[occupant.instanceId] ? 'bot-card-summon-pop' : '';
                         return (
-                          <div key={slot} className={`relative flex flex-col items-center ${lungeClass} ${summonPopClass}`}>
-                            <CardView
-                              cardInstance={occupant}
-                              size={isCompactViewport ? 'xs' : 'sm'}
-                              isRested={occupant.isRested}
-                              className={`${selectedAttackerId === occupant.instanceId ? 'bot-attack-glow' : ''} ${pendingSummonSlot && legal ? 'ring-2 ring-amber-300/70' : ''}`}
-                              onClick={pendingSummonSlot && legal ? placeHere : () => handleAvatarClick(occupant, true)}
-                              onInspect={() => setInspectedCard(occupant)}
-                            />
-                            <FloatingPowerPopups deltas={powerDeltas[occupant.instanceId]} />
-                            <AvatarStatusChips avatar={occupant} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
-                            <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-slate-950/80 px-0.5 text-[7px] font-bold leading-tight text-amber-300/80">
-                              {slot}
-                            </span>
-                            {readyAvatarAbilities.length > 0 && (
-                              <button
-                                type="button"
-                                onPointerDown={e => e.stopPropagation()}
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  if (readyAvatarAbilities.length === 1) {
-                                    startActivateEngineAbility(occupant, readyAvatarAbilities[0]);
-                                  } else {
-                                    setInspectedCard(occupant);
-                                  }
-                                }}
-                                title={readyAvatarAbilities.length === 1
-                                  ? readyAvatarAbilities[0].label
-                                  : `มี ${readyAvatarAbilities.length} ความสามารถสั่งใช้ — แตะเพื่อเลือก`}
-                                className="absolute -top-2 right-0 z-30 inline-flex min-h-[22px] items-center gap-0.5 rounded bg-amber-500 px-2 py-0.5 text-[9px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
-                              >
-                                <Zap className="h-2.5 w-2.5" />
-                                {readyAvatarAbilities.length > 1 ? `สั่งใช้ (${readyAvatarAbilities.length})` : 'สั่งใช้'}
-                              </button>
-                            )}
-                            {selectedAttackerId === occupant.instanceId && (
-                              <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-black text-[8px] px-1.5 py-0.5 rounded shadow">
-                                โจมตี!
-                              </div>
-                            )}
-                            {selectedAttackerId && selectedAttackerId !== occupant.instanceId && !occupant.isRested && avatarHasKeyword(occupant, 'สามัคคี', gameState.turnNumber) && !isUnityBlockedByConstruct(gameState, meId) && (
-                              <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-red-600 text-white font-bold text-[8px] px-1.5 py-0.5 rounded shadow animate-bounce">
-                                คลิกใช้สามัคคี
-                              </div>
-                            )}
+                          <div
+                            key={occupant.instanceId}
+                            data-testid="avatar-lunge-wrapper"
+                            data-lunge-active={lungeClass ? 'true' : 'false'}
+                            className={`relative inline-flex shrink-0 flex-col items-center ${lungeClass}`}
+                          >
+                            <div className={`relative flex flex-col items-center ${summonPopClass}`}>
+                              <CardView
+                                cardInstance={occupant}
+                                size={isCompactViewport ? 'xs' : 'sm'}
+                                isRested={occupant.isRested}
+                                className={`${selectedAttackerId === occupant.instanceId ? 'bot-attack-glow' : ''} ${pendingSummonSlot && legal ? 'ring-2 ring-amber-300/70' : ''}`}
+                                onClick={pendingSummonSlot && legal ? placeHere : () => handleAvatarClick(occupant, true)}
+                                onInspect={() => setInspectedCard(occupant)}
+                              />
+                              <FloatingPowerPopups deltas={powerDeltas[occupant.instanceId]} />
+                              <AvatarStatusChips avatar={occupant} turnNumber={gameState.turnNumber} onInspectAttachment={setInspectedCard} />
+                              <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-slate-950/80 px-0.5 text-[7px] font-bold leading-tight text-amber-300/80">
+                                {slot}
+                              </span>
+                              {readyAvatarAbilities.length > 0 && (
+                                <button
+                                  type="button"
+                                  onPointerDown={e => e.stopPropagation()}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    if (readyAvatarAbilities.length === 1) {
+                                      startActivateEngineAbility(occupant, readyAvatarAbilities[0]);
+                                    } else {
+                                      setInspectedCard(occupant);
+                                    }
+                                  }}
+                                  title={readyAvatarAbilities.length === 1
+                                    ? readyAvatarAbilities[0].label
+                                    : `มี ${readyAvatarAbilities.length} ความสามารถสั่งใช้ — แตะเพื่อเลือก`}
+                                  className="absolute -top-2 right-0 z-30 inline-flex min-h-[22px] items-center gap-0.5 rounded bg-amber-500 px-2 py-0.5 text-[9px] font-black text-slate-950 shadow-md ring-1 ring-amber-200/70 transition hover:bg-amber-400"
+                                >
+                                  <Zap className="h-2.5 w-2.5" />
+                                  {readyAvatarAbilities.length > 1 ? `สั่งใช้ (${readyAvatarAbilities.length})` : 'สั่งใช้'}
+                                </button>
+                              )}
+                              {selectedAttackerId === occupant.instanceId && (
+                                <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-black text-[8px] px-1.5 py-0.5 rounded shadow">
+                                  โจมตี!
+                                </div>
+                              )}
+                              {selectedAttackerId && selectedAttackerId !== occupant.instanceId && !occupant.isRested && avatarHasKeyword(occupant, 'สามัคคี', gameState.turnNumber) && !isUnityBlockedByConstruct(gameState, meId) && (
+                                <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-red-600 text-white font-bold text-[8px] px-1.5 py-0.5 rounded shadow animate-bounce">
+                                  คลิกใช้สามัคคี
+                                </div>
+                              )}
+                            </div>
                           </div>
                         );
                       }
                       return (
                         <button
-                          key={slot}
+                          key={`empty-slot-${slot}`}
                           type="button"
                           disabled={!pendingSummonSlot || !legal}
                           aria-label={`ช่องที่ ${slot}${pendingSummonSlot ? (legal ? ' — แตะเพื่ออัญเชิญที่นี่' : ' — อัญเชิญที่ช่องนี้ไม่ได้') : ' (ช่องว่าง)'}`}
                           onClick={placeHere}
-                          className={`flex ${isCompactViewport ? 'h-[clamp(3.25rem,11dvh,4.5rem)] w-[clamp(2.5rem,8dvh,3.25rem)]' : 'h-24 w-16'} flex-col items-center justify-center gap-0.5 rounded-lg border-2 border-dashed text-center transition ${
+                          className={`flex ${isCompactViewport ? 'h-[clamp(3.25rem,11dvh,4.5rem)] w-[clamp(2.5rem,8dvh,3.25rem)]' : 'h-24 w-16'} shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border-2 border-dashed text-center transition ${
                             pendingSummonSlot && legal
                               ? 'animate-pulse cursor-pointer border-amber-400 bg-amber-950/30 hover:bg-amber-900/40'
                               : 'border-slate-800 bg-slate-950/40'
