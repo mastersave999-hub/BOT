@@ -30,6 +30,7 @@ import {
   canCancelMagicCard,
   effectiveMagicSubtype,
   finalizeResolvedMagic,
+  findBt12065Candidates,
   findStealableRestedOpponentAvatars,
   getEligibleReactionCards,
   isRuleTextProtected,
@@ -482,7 +483,15 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
     return { kind: 'WAITING', state, logs: [], reason: 'No legal modal choice option available' };
   }
   let chosen = legalOptions[0];
-  if (pending.kind === 'KD01_015' && legalOptions.length > 1) {
+  if (pending.kind === 'BT09_032_KEEP_ONE' && legalOptions.length > 1) {
+    const owner = state.players[aiPlayerId];
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const av = cardId ? owner?.avatarZone.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: av ? calculateNetPower(av) * 10 + (av.card.cost ?? 0) : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'KD01_015' && legalOptions.length > 1) {
     const owner = state.players[pending.playerId];
     const bestHellScore = (owner?.hell ?? [])
       .filter(isKd01015EligibleAvatar)
@@ -547,6 +556,7 @@ function resolveManualOverrideForAi(state: GameState, aiPlayerId: string): AiSte
 interface ReactionDecision {
   play: CardInstance;
   targetAvatarId?: string;
+  costAttachmentId?: string;
   reason: string;
 }
 
@@ -610,6 +620,24 @@ export function chooseAiReaction(state: GameState, aiPlayerId: string): Reaction
       return { play: blankReact, targetAvatarId: trigger.sourceInstanceId, reason: 'ปิดความสามารถของ Avatar ฝ่ายตรงข้ามจนจบเทิร์น' };
     }
     return null;
+  }
+
+  // AVATAR_TARGETED: BT12-065 (ถ้าเป็นฮิมไลน์ก็คงทำแบบนี้) redirects an attack on another own Avatar to "ฮิมไลน์".
+  if (trigger.type === 'AVATAR_TARGETED' && targetIsOwnAvatar) {
+    const bt12065 = eligible.find(card => /เปลี่ยนเป้าหมายการโจมตีมาที่\s*"ฮิมไลน์"\s*แทน/.test(card.card.mainEffect ?? ''));
+    if (bt12065) {
+      const candidates = findBt12065Candidates(state, aiPlayerId);
+      const targetAv = state.players[aiPlayerId]?.avatarZone.find(c => c.instanceId === trigger.targetInstanceId);
+      const best = [...candidates].sort((a, b) => calculateNetPower(b.himlein) - calculateNetPower(a.himlein))[0];
+      if (best && (!targetAv || calculateNetPower(best.himlein) >= calculateNetPower(targetAv))) {
+        return {
+          play: bt12065,
+          targetAvatarId: best.himlein.instanceId,
+          costAttachmentId: best.mod.instanceId,
+          reason: `ตอบโต้ด้วย ${bt12065.card.name} เปลี่ยนเป้าหมายการโจมตีมาที่ "${best.himlein.card.name}"`
+        };
+      }
+    }
   }
 
   // AVATAR_DESTROYED_IN_BATTLE: BT01-042 (ริกกี้ นักปลอมแปลง) steals highest-POWER rested opponent Avatar.
@@ -688,10 +716,46 @@ function runAiReactionStep(state: GameState, aiPlayerId: string): AiStepOutcome 
   }
   const decision = chooseAiReaction(state, aiPlayerId);
   if (decision) {
-    const queued = queueReactionCard(state, aiPlayerId, decision.play.instanceId, decision.targetAvatarId);
+    const queued = queueReactionCard(
+      state,
+      aiPlayerId,
+      decision.play.instanceId,
+      decision.targetAvatarId,
+      decision.costAttachmentId ? { costAttachmentId: decision.costAttachmentId } : undefined
+    );
     if (queued.ok) {
       const logs = [`${ai.name} ตอบโต้ด้วย "${decision.play.card.name}" — ${decision.reason}`];
       return { kind: 'APPLIED', state: appendEventLog(queued.state, logs, 'REACTION', aiPlayerId), logs };
+    }
+  }
+  // Check reactive hand-activated abilities (BT09-032 Wendigo on opponent's 3rd+ summon, RM01-021 Manao on Manao destruction).
+  if (!window.pendingReaction) {
+    for (const handCard of ai.hand) {
+      const abilities = deriveLegalActivatedAbilities(state, aiPlayerId, handCard, 'hand').filter(ab => ab.canActivate);
+      for (const ab of abilities) {
+        let costInstanceIds: string[] = [];
+        if (ab.costSpec?.kind === 'rm01_021_gem_payment') {
+          const reqCost = getEffectiveCost(state, aiPlayerId, handCard);
+          const colorlessIds = getColorlessGemInstanceIds(state, aiPlayerId, ai.hand);
+          const payment = selectGemPayment(ai.hand, handCard, reqCost, colorlessIds);
+          if (!payment) continue;
+          costInstanceIds = payment;
+        } else if (ab.costSpec !== null || ab.targetSpec !== null) {
+          continue;
+        }
+        const activated = activateRegisteredCardTextAbility(state, handCard.instanceId, ab.abilityIndex, {
+          actorId: aiPlayerId,
+          ...(costInstanceIds.length > 0 ? { costInstanceIds } : {})
+        });
+        if (activated.ok) {
+          const logs = [`${ai.name} สั่งใช้จากบนมือ "${handCard.card.name}"`];
+          return {
+            kind: 'APPLIED',
+            state: appendEventLog(recomputeContinuousAuras(activated.state), logs, 'ABILITY', aiPlayerId),
+            logs
+          };
+        }
+      }
     }
   }
   const passed = passReactionPriority(state, aiPlayerId);
@@ -741,14 +805,16 @@ function resolveAiCombat(
 ): CombatResolution {
   const context = state.battleContext;
   let declared: GameState;
+  let freshlyTargeted = false;
   if (context && context.attackerInstanceId === attackerInstanceId && context.targetType === 'PENDING') {
     const confirmed = confirmAttackTarget(state, { type: 'AVATAR', playerId: targetPlayerId, instanceId: targetAvatarId });
     if (!confirmed.ok) {
       return { state: closePendingBattle(state), events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
     }
     declared = confirmed.state;
+    freshlyTargeted = true;
   } else if (context && context.attackerInstanceId === attackerInstanceId && context.targetType !== 'PENDING') {
-    // Re-entry after a deferred AVATAR_WOULD_BE_DESTROYED Reaction Window: target is already confirmed.
+    // Re-entry after a deferred AVATAR_TARGETED or AVATAR_WOULD_BE_DESTROYED Reaction Window: target is already confirmed.
     if (context.targetPlayerId !== targetPlayerId || context.targetInstanceId !== targetAvatarId) {
       return { state: closePendingBattle(state), events: ['เป้าหมายของการโจมตีที่ประกาศไว้ไม่ตรงกัน'] };
     }
@@ -762,6 +828,7 @@ function resolveAiCombat(
       return { state: closePendingBattle(pending), events: ['reason' in confirmed ? confirmed.reason : 'เป้าหมายการโจมตีไม่ถูกต้อง'] };
     }
     declared = confirmed.state;
+    freshlyTargeted = true;
   }
 
   if (!declared.battleContext) {
@@ -779,6 +846,32 @@ function resolveAiCombat(
       state: closed.ok ? closed.state : closePendingBattle(declared),
       events: [`${attacker?.card.name ?? 'Avatar'} — เป้าหมายไม่อยู่บนสนาม การโจมตีสิ้นสุดลง`]
     };
+  }
+
+  if (freshlyTargeted) {
+    const targetWindow = openReactionWindow(
+      declared,
+      {
+        type: 'AVATAR_TARGETED',
+        actorId: attackerPlayerId,
+        targetInstanceId: target.instanceId,
+        targetCardName: target.card.name,
+        sourceCardName: attacker.card.name
+      },
+      {
+        type: 'RESOLVE_COMBAT',
+        actorId: attackerPlayerId,
+        sourceCard: attacker,
+        targetPlayerId,
+        targetAvatarId: target.instanceId
+      }
+    );
+    if (targetWindow !== declared) {
+      return {
+        state: targetWindow,
+        events: [`${attacker.card.name} เลือกโจมตี "${target.card.name}" — เปิด Reaction Window`]
+      };
+    }
   }
 
   const preview = resolveAvatarCombat(
@@ -2171,8 +2264,8 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
     const targetAvatar = ai.avatarZone.find(a => a.instanceId === pending.targetCardId);
     const targetPower = targetAvatar ? calculateNetPower(targetAvatar) : 0;
     const bestCandidate = [...pending.candidates].sort((a, b) => {
-      if (a.sourceZone === 'attached' && b.sourceZone !== 'attached') return -1;
-      if (b.sourceZone === 'attached' && a.sourceZone !== 'attached') return 1;
+      const rank = (zone: typeof a.sourceZone) => (zone === 'hell' ? 0 : zone === 'attached' ? 1 : 2);
+      if (rank(a.sourceZone) !== rank(b.sourceZone)) return rank(a.sourceZone) - rank(b.sourceZone);
       const aCard = a.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === a.substituteInstanceId) : undefined;
       const bCard = b.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === b.substituteInstanceId) : undefined;
       return (aCard ? calculateNetPower(aCard) : 0) - (bCard ? calculateNetPower(bCard) : 0);
@@ -2187,7 +2280,11 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
       state,
       aiPlayerId,
       useSubstitute
-        ? { choice: 'SUBSTITUTE', substituteInstanceId: bestCandidate.substituteInstanceId }
+        ? {
+            choice: 'SUBSTITUTE',
+            substituteInstanceId: bestCandidate.substituteInstanceId,
+            ...(bestCandidate.action === 'EQUIP_FROM_HELL_REPLACEMENT' ? { wakeTarget: true } : {})
+          }
         : { choice: 'DECLINE' },
       pending.expectedRevision
     );

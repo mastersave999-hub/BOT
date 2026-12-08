@@ -78,7 +78,7 @@ export function validateAvatarSummonRules(
   if (!player) return 'Player does not exist';
   const mainEffect = card.card.mainEffect ?? '';
   if (card.card.type === 'Avatar' &&
-    /#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(mainEffect) &&
+    /#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก(?:จาก)?\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(mainEffect) &&
     (!options?.viaSourceCardId || options.viaSourceCardId !== card.instanceId)) {
     return `#Avatar "${card.card.name}" ไม่สามารถอัญเชิญได้ นอกจากความสามารถของ Avatar ใบนี้`;
   }
@@ -371,7 +371,75 @@ export function validateMagicPlay(
       return 'Avatar Zone เต็ม ไม่สามารถอัญเชิญ "เครื่องบิน Super Air" ลงสนามได้';
     }
   }
+  if (card) {
+    const treasureLimitError = validateSacredTreasureControlLimit(state, playerId, card);
+    if (treasureLimitError) return treasureLimitError;
+  }
   return null;
+}
+
+/** Counts controlled "สมบัติศักดิ์สิทธิ์" cards across Magic Zone and attached Modifications on Avatar Zone. */
+export function countControlledSacredTreasures(
+  player: Pick<PlayerState, 'magicZone' | 'avatarZone'>,
+  excludeInstanceId?: string
+): number {
+  let count = 0;
+  for (const m of player.magicZone) {
+    if (excludeInstanceId && m.instanceId === excludeInstanceId) continue;
+    if (cardMatchesName(m, 'สมบัติศักดิ์สิทธิ์', false)) count += 1;
+  }
+  for (const av of player.avatarZone) {
+    for (const att of av.attachedInstances ?? []) {
+      if (excludeInstanceId && att.instanceId === excludeInstanceId) continue;
+      if (cardMatchesName(att, 'สมบัติศักดิ์สิทธิ์', false)) count += 1;
+    }
+  }
+  return count;
+}
+
+/** Enforces `#สามารถควบคุม "สมบัติศักดิ์สิทธิ์" ได้สูงสุด 2 ใบใน Magic Zone` (BT12-068 / Sacred Treasure rule). */
+export function validateSacredTreasureControlLimit(
+  state: Pick<GameState, 'players'>,
+  playerId: string,
+  card: Pick<CardInstance, 'card' | 'layerModifiers' | 'symbolOverride'> & { instanceId?: string; nameOverride?: string } | Card
+): string | null {
+  const player = state.players[playerId];
+  if (!player) return null;
+  const isInstance = 'card' in card;
+  const rawCard = isInstance ? card.card : card;
+  const matchesTreasure = isInstance
+    ? ('ownerId' in card ? cardMatchesName(card as CardInstance, 'สมบัติศักดิ์สิทธิ์', false) : (card.nameOverride ?? rawCard.name).includes('สมบัติศักดิ์สิทธิ์'))
+    : rawCard.name.includes('สมบัติศักดิ์สิทธิ์');
+  if (!matchesTreasure) return null;
+  const hasLimitRule = /#\s*สามารถควบคุม\s*["“]สมบัติศักดิ์สิทธิ์["”]\s*ได้สูงสุด\s*2\s*ใบ/.test(rawCard.mainEffect ?? '') ||
+    rawCard.subtype === 'Modification';
+  if (!hasLimitRule) return null;
+  const existing = countControlledSacredTreasures(player, isInstance ? card.instanceId : undefined);
+  if (existing >= 2) {
+    return 'สามารถควบคุม "สมบัติศักดิ์สิทธิ์" ได้สูงสุด 2 ใบใน Magic Zone เท่านั้น';
+  }
+  return null;
+}
+
+function seededShuffleCards(cards: CardInstance[], seedText: string): CardInstance[] {
+  let hash = 2166136261;
+  for (let i = 0; i < seedText.length; i += 1) {
+    hash ^= seedText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  let stateVal = hash >>> 0 || 1;
+  const nextRand = () => {
+    stateVal = (stateVal + 0x6D2B79F5) | 0;
+    let t = Math.imul(stateVal ^ (stateVal >>> 15), 1 | stateVal);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const copy = [...cards];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
 }
 
 function validateCardMechanics(card: CardInstance): string | null {
@@ -580,7 +648,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -870,8 +938,11 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       symbolOverride: undefined,
       summonedByCardName: undefined,
       basePowerMod: undefined,
+      basePowerOverride: undefined,
+      usedDestructionReplacementOncePerSummon: undefined,
       abilitiesBlankedUntilTurnNumber: undefined,
       immuneToAllMagic: undefined,
+      immuneToCardSymbols: undefined,
       placedOnMagicZoneTurn: undefined,
       readySuppressTurn: undefined,
       cannotAttackUntilTurnNumber: undefined,
@@ -879,6 +950,9 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       attackTargetPolicy: undefined,
       aiCompiledContinuousEffects: undefined,
       aiActivatedClausesThisTurn: undefined
+    } : {}),
+    ...(request.destination === 'avatarZone' && sourceZone !== 'avatarZone' ? {
+      usedDestructionReplacementOncePerSummon: undefined
     } : {}),
     // The hand is always a face-up zone for its owner: cards arriving from the
     // Deck (face-down) must not stay face-down once they enter a hand.
@@ -960,12 +1034,51 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       ...(nextSummonedNames !== undefined ? { summonedAvatarNamesThisTurn: nextSummonedNames } : {})
     };
   }
+  const hostWasDestroyed =
+    sourceZone === 'avatarZone' &&
+    request.destination === 'hell' &&
+    (exitCause === 'EFFECT' || exitCause === 'COMBAT') &&
+    !request.playerMandated;
+  const attachedDestinations = new Map<string, 'hell' | 'deck' | 'removedFromGame'>();
+  const decksToShuffle = new Set<string>();
   for (const attached of detachedAttachments) {
-    const owner = players[getOriginalOwnerId(attached)];
+    const ownerId = getOriginalOwnerId(attached);
+    const owner = players[ownerId];
     if (!owner) return { ok: false, state, reason: 'Attached card owner does not exist' };
-    if (request.destination !== 'removedFromGame') {
-      players[owner.id] = { ...owner, hell: [...owner.hell, attached] };
+    if (request.destination === 'removedFromGame') {
+      attachedDestinations.set(attached.instanceId, 'removedFromGame');
+      continue;
     }
+    const returnsToDeckOnHostDestroy =
+      hostWasDestroyed &&
+      !isCardAbilitiesBlanked(attached, state.turnNumber) &&
+      (attached.card.printId === 'BT12-068' ||
+        /เมื่อ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้ถูกทำลาย\s*:\s*นำการ์ดใบนี้กลับเข้า\s*Deck\s*แทนการถูกทำลาย/.test(attached.card.mainEffect ?? ''));
+    if (returnsToDeckOnHostDestroy) {
+      const deckCard: CardInstance = {
+        ...attached,
+        controllerId: owner.id,
+        isFaceUp: false,
+        isRested: false,
+        layerModifiers: [],
+        attachedInstances: []
+      };
+      players[owner.id] = { ...owner, deck: [...owner.deck, deckCard] };
+      attachedDestinations.set(attached.instanceId, 'deck');
+      decksToShuffle.add(owner.id);
+    } else {
+      players[owner.id] = { ...owner, hell: [...owner.hell, attached] };
+      attachedDestinations.set(attached.instanceId, 'hell');
+    }
+  }
+  for (const shuffleOwnerId of decksToShuffle) {
+    const owner = players[shuffleOwnerId];
+    if (!owner) continue;
+    const shuffledDeck = seededShuffleCards(
+      owner.deck,
+      `${state.id}:${state.turnNumber}:${state.gameEvents?.length ?? 0}:bt12-068-return-shuffle:${shuffleOwnerId}`
+    );
+    players[shuffleOwnerId] = { ...owner, deck: shuffledDeck };
   }
   if (sourceZone === 'avatarZone' && request.destination !== 'avatarZone' && card.duoWithInstanceId) {
     for (const playerId of Object.keys(players)) {
@@ -994,19 +1107,28 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:CARD_MOVED:${exposeIdentity ? card.instanceId : 'hidden'}:${sourcePlayerId ?? attachedHost?.playerId ?? 'shared'}:${sourceZone ?? (attachedHost ? 'attached' : 'landMagicZone')}:${destinationPlayerId ?? 'shared'}:${request.destination}:${request.actorId}`
   });
   detachedAttachments.forEach((attached, index) => {
+    const attDest = attachedDestinations.get(attached.instanceId) ?? (request.destination === 'removedFromGame' ? 'removedFromGame' : 'hell');
     events.push({
       type: 'CARD_MOVED', instanceId: attached.instanceId, ownerId: attached.ownerId,
       controllerId: attached.controllerId, from: `${sourcePlayerId}:attached`,
-      to: request.destination === 'removedFromGame' ? 'removedFromGame' : `${getOriginalOwnerId(attached)}:hell`,
+      to: attDest === 'removedFromGame' ? 'removedFromGame' : `${getOriginalOwnerId(attached)}:${attDest}`,
       actorId: request.actorId,
-      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:attached:${index}:${attached.instanceId}:${request.destination}:${request.actorId}`
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:attached:${index}:${attached.instanceId}:${attDest}:${request.actorId}`
     });
     events.push({
       type: 'CARD_LEFT_FIELD', instanceId: attached.instanceId, ownerId: getOriginalOwnerId(attached),
       controllerId: attached.controllerId, actorId: request.actorId,
-      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:attached-left-field:${index}:${attached.instanceId}:${request.destination}`
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:attached-left-field:${index}:${attached.instanceId}:${attDest}`
     });
   });
+  for (const shuffleOwnerId of decksToShuffle) {
+    events.push({
+      type: 'DECK_SHUFFLED',
+      playerId: shuffleOwnerId,
+      cardCount: players[shuffleOwnerId]?.deck.length ?? 0,
+      eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt12-068-deck-shuffled:${shuffleOwnerId}`
+    });
+  }
   if (sourceZone === 'constructZone' && sourcePlayerId) events.push({
     type: 'CONSTRUCT_LEFT', instanceId: card.instanceId, name: card.card.name, playerId: sourcePlayerId,
     ...(request.destination === 'hell' && (exitCause === 'EFFECT' || exitCause === 'COMBAT') ? { destroyed: true } : {}),

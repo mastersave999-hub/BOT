@@ -241,6 +241,12 @@ export interface CardInstance {
     destinationController: 'self' | 'owner';
     expiresAt?: EffectDuration;
   };
+  /** Continuous base POWER override (e.g. BT12-014 ฮิมไลน์: base POWER becomes 7 while equipped with "สมบัติศักดิ์สิทธิ์"). */
+  basePowerOverride?: number;
+  /** Once-per-summon destruction replacement tracker (e.g. BT12-014 ฮิมไลน์); cleared when leaving avatarZone or freshly summoned. */
+  usedDestructionReplacementOncePerSummon?: boolean;
+  /** Continuous immunity to card abilities from cards with any of these Symbols (e.g. BT12-068 แอสคาลอน: ['นรก']). */
+  immuneToCardSymbols?: string[];
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
@@ -287,6 +293,14 @@ export interface ReactionTrigger {
   sourceInstanceId?: string;
   nextPhase?: Phase;
   destroyedControllerIds?: string[];
+  /** Metadata for each Avatar destroyed in the triggering battle or effect (used by RM01-021 etc.). */
+  destroyedAvatars?: Array<{
+    instanceId: string;
+    name: string;
+    controllerId: string;
+    cost: number;
+    isOnlyOne?: boolean;
+  }>;
 }
 
 export type DeferredReactionAction =
@@ -333,6 +347,7 @@ export type DeferredReactionAction =
       actorId: string;
       targetAvatarId: string;
       sourceCardType?: CardType;
+      sourceCardSymbol?: string;
     }
   | {
       type: 'RESOLVE_ABILITY';
@@ -465,10 +480,10 @@ export interface PendingExitPrevention {
 
 export interface DestructionReplacementCandidate {
   substituteInstanceId: string;
-  sourceZone: 'avatarZone' | 'constructZone' | 'attached';
+  sourceZone: 'avatarZone' | 'constructZone' | 'attached' | 'hell';
   hostInstanceId?: string;
   label: string;
-  action: 'SEND_SUBSTITUTE_TO_HELL' | 'REDIRECT_TARGET';
+  action: 'SEND_SUBSTITUTE_TO_HELL' | 'REDIRECT_TARGET' | 'EQUIP_FROM_HELL_REPLACEMENT';
   redirectDestination?: 'magicZone' | 'hand' | 'darkDimension';
 }
 
@@ -630,7 +645,7 @@ export interface ModalChoiceOption {
 }
 
 export interface PendingModalChoice {
-  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON' | 'OPPONENT_HAND_REVEAL_TO_DECK_TOP' | 'BT10_021_CHOICE';
+  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON' | 'OPPONENT_HAND_REVEAL_TO_DECK_TOP' | 'BT10_021_CHOICE' | 'BT09_032_KEEP_ONE';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;

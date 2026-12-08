@@ -565,13 +565,19 @@ export interface PlayerSetup {
 }
 
 export interface ReactionCommand {
-  kind: 'PASS' | 'PLAY';
+  kind: 'PASS' | 'PLAY' | 'ACTIVATE_ABILITY';
   playerId: string;
   windowId: string;
   expectedRevision?: number;
   commandId?: string;
   cardInstanceId?: string;
   targetInstanceId?: string;
+  /** BT12-065: Modification Magic detached from "ฮิมไลน์" to the bottom of Deck as reaction cost. */
+  costAttachmentId?: string;
+  /** Reactive hand/field activated ability fields (e.g. BT09-032, RM01-021, BT11-024). */
+  abilityIndex?: number;
+  costInstanceIds?: string[];
+  targetInstanceIds?: string[];
 }
 
 export interface EndPhaseDiscardCommand {
@@ -595,6 +601,8 @@ export interface DestructionReplacementCommand {
   commandId: string;
   expectedRevision: number;
   substituteInstanceId?: string;
+  /** Optional wake choice for BT12-014 EQUIP_FROM_HELL_REPLACEMENT. */
+  wakeTarget?: boolean;
 }
 
 export interface DeckChoiceCommand {
@@ -663,6 +671,7 @@ export function isDestructionReplacementCommandCurrent(
     command.commandId.length > 0 && command.commandId.length <= 128 && Number.isSafeInteger(command.expectedRevision) &&
     command.expectedRevision === state.stateRevision && command.expectedRevision === pending.expectedRevision &&
     !(state.processedCommandIds ?? []).includes(command.commandId) &&
+    (command.wakeTarget === undefined || typeof command.wakeTarget === 'boolean') &&
     (command.kind === 'DECLINE_DESTRUCTION_REPLACEMENT'
       ? command.substituteInstanceId === undefined
       : command.kind === 'USE_DESTRUCTION_REPLACEMENT' &&
@@ -962,7 +971,7 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (!message.command || typeof message.command !== 'object' || Array.isArray(message.command)) return null;
       const command = message.command as Record<string, unknown>;
       if (
-        (command.kind !== 'PASS' && command.kind !== 'PLAY') ||
+        (command.kind !== 'PASS' && command.kind !== 'PLAY' && command.kind !== 'ACTIVATE_ABILITY') ||
         typeof command.playerId !== 'string' ||
         typeof command.windowId !== 'string' ||
         !Number.isSafeInteger(command.expectedRevision) ||
@@ -970,7 +979,11 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
         (command.commandId !== undefined && typeof command.commandId !== 'string') ||
         (command.cardInstanceId !== undefined && typeof command.cardInstanceId !== 'string') ||
         (command.targetInstanceId !== undefined && typeof command.targetInstanceId !== 'string') ||
-        (command.kind === 'PLAY' && typeof command.cardInstanceId !== 'string')
+        (command.costAttachmentId !== undefined && typeof command.costAttachmentId !== 'string') ||
+        (command.abilityIndex !== undefined && (!Number.isSafeInteger(command.abilityIndex) || (command.abilityIndex as number) < 0)) ||
+        (command.costInstanceIds !== undefined && (!Array.isArray(command.costInstanceIds) || !command.costInstanceIds.every(id => typeof id === 'string'))) ||
+        (command.targetInstanceIds !== undefined && (!Array.isArray(command.targetInstanceIds) || !command.targetInstanceIds.every(id => typeof id === 'string'))) ||
+        ((command.kind === 'PLAY' || command.kind === 'ACTIVATE_ABILITY') && typeof command.cardInstanceId !== 'string')
       ) return null;
       return decoded as NetMessage;
     }
@@ -1000,6 +1013,7 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
         typeof command.playerId !== 'string' || typeof command.commandId !== 'string' || command.commandId.length === 0 || command.commandId.length > 128 ||
         !Number.isSafeInteger(command.expectedRevision) || (command.expectedRevision as number) < 0 ||
         (command.substituteInstanceId !== undefined && typeof command.substituteInstanceId !== 'string') ||
+        (command.wakeTarget !== undefined && typeof command.wakeTarget !== 'boolean') ||
         (command.kind === 'USE_DESTRUCTION_REPLACEMENT' && (typeof command.substituteInstanceId !== 'string' || command.substituteInstanceId.length === 0)) ||
         (command.kind === 'DECLINE_DESTRUCTION_REPLACEMENT' && command.substituteInstanceId !== undefined)) return null;
       return decoded as NetMessage;

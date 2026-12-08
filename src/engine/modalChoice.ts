@@ -451,6 +451,48 @@ export function resolveModalChoice(
         return recomputeContinuousEffects(next);
       }
 
+      if (pending.kind === 'BT09_032_KEEP_ONE') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenCardId) return null;
+        const opp = next.players[pending.playerId];
+        if (!opp) return null;
+        const keptAvatar = opp.avatarZone.find(card => card.instanceId === chosenCardId);
+        if (!keptAvatar) return null;
+        const toSend = opp.avatarZone.filter(card => card.instanceId !== chosenCardId);
+        for (const avatar of toSend) {
+          const moved = moveCardBetweenZones(next, {
+            instanceId: avatar.instanceId,
+            actorId: pending.actorId,
+            destination: 'hell',
+            destinationPlayerId: getOriginalOwnerId(avatar),
+            effectMove: true,
+            playerMandated: true,
+            cause: 'EFFECT'
+          });
+          if (!moved.ok) return null;
+          next = moved.state;
+        }
+        next = {
+          ...recomputeContinuousEffects(next),
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT',
+              description: `${pending.sourceCardName}: ${opp.name} เลือกคง "${keptAvatar.nameOverride ?? keptAvatar.card.name}" ไว้บนสนาม และส่ง Avatar ใบอื่น ${toSend.length} ใบลงนรก`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'bt09_032_wendigo_wipe',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt09-032-keep:${chosenCardId}`
+        });
+        return next;
+      }
+
       return null;
     },
     events,

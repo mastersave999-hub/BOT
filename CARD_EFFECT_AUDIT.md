@@ -43,6 +43,18 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.4b — Complete Real Deck Certification #3 ("ฟรีแลนซ์ ห้ามป่วย ห้ามพัก ห้ามรักฮิมไลน์", 28 / 28 = 100% Tier 1 `VERIFIED_WORKING`)
+
+- **Deck Readiness (28 unique printIds across 55-card deck):**
+  - **28 / 28 unique printIds (100%)** execute synchronously at **0ms / Zero-API** in **Tier 1 (`VERIFIED_WORKING` / `ENGINE_VERIFIED`)**, preserving strict 1-to-1 registry parity (`VERIFIED_AI_CARD_REGISTRY` = `81`, `VERIFIED_STATIC_AST_REGISTRY` = `81`), `EFFECT_COMPILER_PROMPT_VERSION = '9'`, `AI_EFFECT_AST_SCHEMA_VERSION = '1'`, synchronous `triggerEngine.ts`, and untouched Phase 11.1 `checkSemanticCompleteness`.
+  - **Final 5 `MANUAL` cards upgraded to Tier 1 (`VERIFIED_WORKING`):**
+    - `BT12-014` (`ฮิมไลน์ ผู้กล้าแห่งปาร์ตี้ผู้กล้า`): continuous `basePowerOverride = 7` while equipped with `"สมบัติศักดิ์สิทธิ์"` (`continuousEffects.ts`, `layers.ts`) + once-per-summon `EQUIP_FROM_HELL_REPLACEMENT` equipping a `"สมบัติศักดิ์สิทธิ์"` `{mod}` from Hell instead of destruction with optional wake (`wakeTarget`, `replacement.ts`, `Playmat.tsx`, `aiDriver.ts`, `multiplayer.ts`).
+    - `BT12-068` (`สมบัติศักดิ์สิทธิ์ แอสคาลอน`): `"ฮิมไลน์"` host-conditional `+2 POWER` until end of battle vs `{Symbol นรก}` (`combatKeywords.ts`), full `{Symbol นรก}` card-ability immunity (`immuneToCardSymbols` across `continuousEffects.ts`, `prevention.ts`, `equipLegality.ts`, `effectResolver.ts`, `Playmat.tsx`), host-destruction return-to-Deck replacement with deterministic shuffle (`gameRules.ts`), and `#` max-2 `"สมบัติศักดิ์สิทธิ์"` control limit (`validateSacredTreasureControlLimit`).
+    - `BT12-065` (`ถ้าเป็นฮิมไลน์ก็คงทำแบบนี้`): `AVATAR_TARGETED` React Magic (`bt12_065_himlein_redirect`) detaching 1 `{mod}` from `"ฮิมไลน์"` to the bottom of Deck (`costAttachmentId`) and redirecting `battleContext` + deferred `RESOLVE_COMBAT` to `"ฮิมไลน์"` (`reactionEngine.ts`, `effectResolver.ts`, `Playmat.tsx`, `aiDriver.ts`, `multiplayer.ts`).
+    - `BT09-032` (`วินดิโก้`): `#` summon restriction (`validateAvatarSummonRules`), opponent 3rd+ summon hand-activation (`bt09_032_wendigo_hand_summon`), synchronous on-summon trigger (`bt09_032_wendigo_wipe`) opening opponent-authorized Zero-Leak `BT09_032_KEEP_ONE` modal (`modalChoice.ts`, `multiplayer.ts`, `aiDriver.ts`) sending all other opponent Avatars to Hell (`playerMandated: true`).
+    - `RM01-021` (`จ่ามะนาวแขนเหล็ก`): multi-keyword line support (`โล่มนุษย์ สามัคคี` in `cardTextAdapter.ts`), post-destruction (`AVATAR_DESTROYED` & `AVATAR_DESTROYED_IN_BATTLE`) hand activation (`rm01_021_manao_hand_summon`) when own Cost `<= 3` `"จ่ามะนาว"` is destroyed, with Critical free summon or `rm01_021_gem_payment` GEM validation (`legalActions.ts`, `Phase5Modals.tsx`, `aiDriver.ts`).
+- Verified in `tests/phase13_4bFreelanceRemaining5.test.ts` and `tests/phase13_4FreelanceDeckCertification.test.ts`.
+
 ## Phase 13.4 — Lean Real Deck Certification #3 ("ฟรีแลนซ์ ห้ามป่วย ห้ามพัก ห้ามรักฮิมไลน์", 23 / 28 `VERIFIED_WORKING`)
 
 - **Deck Readiness (28 unique printIds across 55-card deck):**

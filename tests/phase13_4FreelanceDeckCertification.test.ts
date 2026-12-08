@@ -98,18 +98,15 @@ const NEWLY_CERTIFIED_PHASE_13_4 = [
   'BT12-056',
   'CC02-035',
   'SL02-003',
-  'SD07-022'
+  'SD07-022',
+  'BT12-014',
+  'BT12-068',
+  'BT12-065',
+  'BT09-032',
+  'RM01-021'
 ];
 
-const EXPECTED_MANUAL_FAIL_CLOSED = new Set([
-  'BT09-032',
-  'BT12-014',
-  'BT12-065',
-  'BT12-068',
-  'RM01-021'
-]);
-
-describe('Phase 13.4 — Lean Real Deck Certification #3 (Freelance Deck)', () => {
+describe('Phase 13.4 + 13.4b — Complete Real Deck Certification #3 (Freelance Deck 28/28 Auto 0ms)', () => {
   it('validates full 55-card deck readiness with empty EffectCache (0 AI calls) and strict 81-entry 1-to-1 registry parity', () => {
     const emptyCache = new EffectCache(new InMemoryLruEffectCacheStore(16));
     const all28 = [...FREELANCE_MAIN_UNIQUE, ...FREELANCE_LIFE_UNIQUE];
@@ -138,11 +135,7 @@ describe('Phase 13.4 — Lean Real Deck Certification #3 (Freelance Deck)', () =
     for (const id of all28) {
       const card = getRealCard(id);
       const ui = resolveCardUiExecutionStatus(card, emptyCache);
-      if (EXPECTED_MANUAL_FAIL_CLOSED.has(id)) {
-        expect(ui.tier, `${id} expected MANUAL fail-closed`).toBe('MANUAL');
-      } else {
-        expect(ui.tier, `${id} expected ENGINE_VERIFIED`).toBe('ENGINE_VERIFIED');
-      }
+      expect(ui.tier, `${id} expected ENGINE_VERIFIED (28/28 100% Auto 0ms)`).toBe('ENGINE_VERIFIED');
     }
 
     const aiIds = listAutoVerifiedPrintIds().sort();

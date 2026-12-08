@@ -1,10 +1,11 @@
 import type { CardInstance, GameState } from './types';
 import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
-import { calculateEffectiveColor, calculateNetPower, calculateSnapshotPower, cardMatchesName } from './layers';
+import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName } from './layers';
 import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
 import { countDistinctNamedAvatarsInHell, isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
+import { registerCombatEngagementTriggerApplier } from './effectResolver';
 import { openReactionWindow } from './reactionEngine';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
 
@@ -211,6 +212,57 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
     applySirNatVsPurple(curDefender4, curAttacker4);
   }
 
+  // 2b) BT12-068 สมบัติศักดิ์สิทธิ์ แอสคาลอน: when equipped to "ฮิมไลน์" battling an Avatar {Symbol นรก}, POWER +2 until end of battle.
+  const applyAscalonVsHell = (
+    sourceMatch: { playerId: string; avatar: CardInstance },
+    opponentMatch: { playerId: string; avatar: CardInstance }
+  ) => {
+    if (isCardAbilitiesBlanked(sourceMatch.avatar, next.turnNumber)) return;
+    if (!cardMatchesName(sourceMatch.avatar, 'ฮิมไลน์', false)) return;
+    const oppSymbol = calculateEffectiveSymbol(opponentMatch.avatar);
+    if (!oppSymbol || !oppSymbol.includes('นรก')) return;
+    const ascalons = sourceMatch.avatar.attachedInstances.filter(att =>
+      !isCardAbilitiesBlanked(att, next.turnNumber) &&
+      (att.card.printId === 'BT12-068' ||
+        /เมื่อ\s*Avatar\s*ใบนี้ต่อสู้กับ\s*Avatar\s*\{\s*[Ss]ymbol\s+นรก\s*\}\s*:\s*Avatar\s*ใบนี้\s*POWER\s*\+2\s*จนจบการต่อสู้/i.test(att.card.mainEffect ?? ''))
+    );
+    if (ascalons.length === 0) return;
+    const newMods: CardInstance['layerModifiers'] = [];
+    for (const ascalon of ascalons) {
+      const sourceKey = `bt12-068-vs-hell:${ascalon.instanceId}:${opponentMatch.avatar.instanceId}`;
+      if (sourceMatch.avatar.layerModifiers.some(mod => mod.sourceCardId === sourceKey)) continue;
+      newMods.push({ layer: 4 as const, powerMod: 2, sourceCardId: sourceKey, expiresAt: 'END_OF_BATTLE' as const });
+    }
+    if (newMods.length === 0) return;
+    const srcPlayer = next.players[sourceMatch.playerId];
+    if (!srcPlayer) return;
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [sourceMatch.playerId]: {
+          ...srcPlayer,
+          avatarZone: srcPlayer.avatarZone.map(item =>
+            item.instanceId === sourceMatch.avatar.instanceId
+              ? { ...item, layerModifiers: [...item.layerModifiers, ...newMods] }
+              : item
+          )
+        }
+      }
+    };
+  };
+
+  const curAttackerAscalon = findAvatar(next, context.attackerInstanceId);
+  const curDefenderAscalon = findAvatar(next, context.targetInstanceId);
+  if (curAttackerAscalon && curDefenderAscalon) {
+    applyAscalonVsHell(curAttackerAscalon, curDefenderAscalon);
+    const postAttackerAscalon = findAvatar(next, context.attackerInstanceId);
+    const postDefenderAscalon = findAvatar(next, context.targetInstanceId);
+    if (postAttackerAscalon && postDefenderAscalon) {
+      applyAscalonVsHell(postDefenderAscalon, postAttackerAscalon);
+    }
+  }
+
   // 3) BT09-028 แบงค์ ตัวแดง: automatically sends a Red Avatar attack target to Hell.
   const curAttacker5 = findAvatar(next, context.attackerInstanceId);
   const curDefender5 = findAvatar(next, context.targetInstanceId);
@@ -218,6 +270,7 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
     const isBt09028 = curAttacker5.avatar.card.printId === 'BT09-028' ||
       /เมื่อ\s*Avatar\s*ใบนี้โจมตี\s*Avatar\s*สีแดง\s*:\s*ส่ง\s*Avatar\s*ใบที่เป็นเป้าการโจมตีลงนรก/.test(curAttacker5.avatar.card.mainEffect ?? '');
     if (isBt09028 && calculateEffectiveColor(curDefender5.avatar) === 'แดง') {
+      const attackerSymbol = calculateEffectiveSymbol(curAttacker5.avatar) ?? undefined;
       const moved = moveCardBetweenZones(next, {
         instanceId: curDefender5.avatar.instanceId,
         actorId: curAttacker5.playerId,
@@ -225,7 +278,7 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
         destinationPlayerId: getOriginalOwnerId(curDefender5.avatar),
         effectMove: true,
         cause: 'EFFECT',
-        preventionContext: { sourceCardType: 'Avatar' }
+        preventionContext: { sourceCardType: 'Avatar', ...(attackerSymbol ? { sourceCardSymbol: attackerSymbol } : {}) }
       });
       if (moved.ok) next = moved.state;
     }
@@ -1361,9 +1414,28 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   }]);
   if (redirected.target.type === 'AVATAR' && (destroyedAttacker || destroyedDefender)) {
     const destroyedControllerIds: string[] = [];
-    if (destroyedAttacker) destroyedControllerIds.push(attackerPlayerId);
-    if (destroyedDefender && !destroyedControllerIds.includes(targetPlayerId)) {
-      destroyedControllerIds.push(targetPlayerId);
+    const destroyedAvatars: NonNullable<import('./types').ReactionTrigger['destroyedAvatars']> = [];
+    if (destroyedAttacker) {
+      destroyedControllerIds.push(attackerPlayerId);
+      destroyedAvatars.push({
+        instanceId: currentAttacker.instanceId,
+        name: currentAttacker.nameOverride ?? currentAttacker.card.name,
+        controllerId: attackerPlayerId,
+        cost: currentAttacker.card.cost,
+        isOnlyOne: currentAttacker.card.isOnlyOne
+      });
+    }
+    if (destroyedDefender && resolvedTarget) {
+      if (!destroyedControllerIds.includes(targetPlayerId)) {
+        destroyedControllerIds.push(targetPlayerId);
+      }
+      destroyedAvatars.push({
+        instanceId: resolvedTarget.instanceId,
+        name: resolvedTarget.nameOverride ?? resolvedTarget.card.name,
+        controllerId: targetPlayerId,
+        cost: calculateEffectiveCost(resolvedTarget),
+        isOnlyOne: resolvedTarget.card.isOnlyOne
+      });
     }
     const primaryDestroyed = destroyedDefender && resolvedTarget
       ? { instanceId: resolvedTarget.instanceId, name: resolvedTarget.card.name }
@@ -1375,8 +1447,11 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       sourceCardName: currentAttacker.card.name,
       targetInstanceId: primaryDestroyed.instanceId,
       targetCardName: primaryDestroyed.name,
-      destroyedControllerIds
+      destroyedControllerIds,
+      destroyedAvatars
     });
   }
   return { ok: true, state: finalState, events: logs };
 }
+
+registerCombatEngagementTriggerApplier(applyCombatEngagementTriggers);

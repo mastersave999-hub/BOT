@@ -79,6 +79,13 @@ export function checkModificationEquip(
   if (hostInstance?.immuneToAllMagic) {
     return { legal: false, restricted: true, reason: 'Avatar ใบนี้ไม่รับผลของ Magic Card' };
   }
+  if (
+    hostInstance?.immuneToCardSymbols?.length &&
+    modification.symbol &&
+    hostInstance.immuneToCardSymbols.some(sym => modification.symbol.includes(sym))
+  ) {
+    return { legal: false, restricted: true, reason: `Avatar ใบนี้ไม่รับผลความสามารถจากการ์ด {Symbol ${modification.symbol}}` };
+  }
   const restriction = equipRestriction(modification);
   if (restriction === null) return { legal: true, restricted: false };
   if (!restriction) return { legal: false, restricted: true, reason: 'Equip restriction is not fully parseable' };

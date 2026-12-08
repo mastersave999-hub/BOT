@@ -24,6 +24,7 @@ import {
   canUseNormalMagicAsReactOnOwnBattle,
   effectiveMagicSubtype,
   queueReactionCard,
+  findBt12065Candidates,
   findStealableRestedOpponentAvatars,
   getEligibleReactionCards,
   getReactionEligibility,
@@ -559,9 +560,10 @@ const AvatarStatusChips: React.FC<{
   const cannotBeTargeted = !blanked && Boolean(avatar.attackTargetPolicy?.cannotBeTargeted);
   const colorImmunities = !blanked ? (avatar.attackTargetPolicy?.cannotBeTargetedByColors ?? []) : [];
   const immuneToAllMagic = !blanked && Boolean(avatar.immuneToAllMagic);
+  const symbolImmunities = !blanked ? (avatar.immuneToCardSymbols ?? []) : [];
   const keywords = blanked ? [] : AVATAR_KEYWORDS.filter(kw => avatarHasKeyword(avatar, kw));
   const attachments = avatar.attachedInstances ?? [];
-  if (delta === 0 && !blanked && !cannotBeTargeted && colorImmunities.length === 0 && !immuneToAllMagic && keywords.length === 0 && attachments.length === 0) return null;
+  if (delta === 0 && !blanked && !cannotBeTargeted && colorImmunities.length === 0 && !immuneToAllMagic && symbolImmunities.length === 0 && keywords.length === 0 && attachments.length === 0) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 -bottom-1 z-20 flex max-w-[9rem] flex-wrap justify-center gap-0.5">
       {blanked && (
@@ -584,6 +586,11 @@ const AvatarStatusChips: React.FC<{
           กันเวทย์
         </span>
       )}
+      {symbolImmunities.map(sym => (
+        <span key={sym} className="rounded border border-cyan-400/70 bg-cyan-950/95 px-1 text-[7px] font-black leading-tight text-cyan-200">
+          กัน {sym}
+        </span>
+      ))}
       {delta !== 0 && (
         <span
           className={`rounded border px-1 text-[8px] font-black leading-tight ${
@@ -820,6 +827,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const [pendingActivateAbility, setPendingActivateAbility] = useState<{
     sourceCard: CardInstance;
     ability: LegalActivatedAbility;
+  } | null>(null);
+  const [pendingBt12065Choice, setPendingBt12065Choice] = useState<{
+    handCard: CardInstance;
+    candidates: Array<{ himlein: CardInstance; mod: CardInstance }>;
   } | null>(null);
   const [pendingCost, setPendingCost] = useState<PendingCostPayment | null>(null);
   // Rule Book 3.2: the summoning player chooses the Avatar Zone slot (1..4, or 1..6 with Tokens).
@@ -1260,7 +1271,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
           gameState,
           senderPlayerId,
           msg.command.kind === 'USE_DESTRUCTION_REPLACEMENT'
-            ? { choice: 'SUBSTITUTE', substituteInstanceId: msg.command.substituteInstanceId! }
+            ? {
+                choice: 'SUBSTITUTE',
+                substituteInstanceId: msg.command.substituteInstanceId!,
+                ...(msg.command.wakeTarget !== undefined ? { wakeTarget: msg.command.wakeTarget } : {})
+              }
             : { choice: 'DECLINE' },
           msg.command.expectedRevision
         );
@@ -1293,9 +1308,53 @@ export const Playmat: React.FC<PlaymatProps> = ({
           return;
         }
 
+        if (msg.command.kind === 'ACTIVATE_ABILITY') {
+          const cardInstanceId = msg.command.cardInstanceId;
+          const senderPlayer = gameState.players[senderPlayerId];
+          const sourceCard = cardInstanceId && senderPlayer
+            ? [
+                ...senderPlayer.hand,
+                ...senderPlayer.avatarZone,
+                ...senderPlayer.magicZone,
+                ...senderPlayer.constructZone,
+                ...senderPlayer.hell,
+                ...senderPlayer.darkDimension
+              ].find(c => c.instanceId === cardInstanceId)
+            : undefined;
+          if (!sourceCard) {
+            sendAuthoritativeResync();
+            return;
+          }
+          const outcome = runEngineActivatedAbility(
+            gameState,
+            senderPlayerId,
+            sourceCard,
+            msg.command.abilityIndex ?? 0,
+            {
+              ...(msg.command.costInstanceIds?.length ? { costInstanceIds: msg.command.costInstanceIds } : {}),
+              ...(msg.command.targetInstanceIds?.length ? { targetInstanceIds: msg.command.targetInstanceIds } : {})
+            }
+          );
+          if (!outcome.ok) {
+            sendAuthoritativeResync();
+            return;
+          }
+          const processed = msg.command.commandId
+            ? [...(outcome.state.processedCommandIds ?? []), msg.command.commandId].slice(-128)
+            : outcome.state.processedCommandIds;
+          setGameState({ ...outcome.state, ...(processed ? { processedCommandIds: processed } : {}) });
+          return;
+        }
+
         const cardInstanceId = msg.command.cardInstanceId;
         if (!cardInstanceId) return;
-        const queued = queueReactionCard(gameState, msg.command.playerId, cardInstanceId, msg.command.targetInstanceId);
+        const queued = queueReactionCard(
+          gameState,
+          msg.command.playerId,
+          cardInstanceId,
+          msg.command.targetInstanceId,
+          msg.command.costAttachmentId ? { costAttachmentId: msg.command.costAttachmentId } : undefined
+        );
         if (!queued.ok) {
           sendAuthoritativeResync();
           return;
@@ -2751,7 +2810,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       actorId
     );
     const newlySummoned = (nextState.players[actorId]?.avatarZone ?? []).find(c => !beforeAvatarIds.has(c.instanceId));
-    if (newlySummoned && actorId === meId) {
+    if (newlySummoned && actorId === meId && !nextState.reactionWindow && !nextState.pendingModalChoice) {
       const parsed = parseCardAbility(newlySummoned.card);
       if (parsed.hasJuti || hasOnSummonAutoAbility(newlySummoned.card)) {
         if (parsed.needsTargetAvatar) {
@@ -2780,6 +2839,23 @@ export const Playmat: React.FC<PlaymatProps> = ({
     setPendingActivateAbility(null);
     setInspectedCard(null);
     const cardLabel = sourceCard.nameOverride ?? sourceCard.card.name;
+    if (!isHost && link && gameState.reactionWindow && gameState.reactionWindow.priorityPlayerId === meId) {
+      link.send({
+        type: 'REACTION_COMMAND',
+        command: {
+          kind: 'ACTIVATE_ABILITY',
+          playerId: meId,
+          windowId: gameState.reactionWindow.id,
+          expectedRevision: gameState.reactionWindow.revision,
+          commandId: globalThis.crypto.randomUUID(),
+          cardInstanceId: sourceCard.instanceId,
+          abilityIndex: ability.abilityIndex,
+          ...(bindings.costInstanceIds?.length ? { costInstanceIds: bindings.costInstanceIds } : {}),
+          ...(bindings.targetInstanceIds?.length ? { targetInstanceIds: bindings.targetInstanceIds } : {})
+        }
+      });
+      return;
+    }
     const abilityWindow = openReactionWindow(
       gameState,
       {
@@ -3675,6 +3751,60 @@ export const Playmat: React.FC<PlaymatProps> = ({
     const window = gameState.reactionWindow;
     if (!window) return;
 
+    const submitBt12065Reaction = (
+      card: CardInstance,
+      himleinId: string,
+      attachmentId: string
+    ) => {
+      const currentWin = gameState.reactionWindow;
+      if (!currentWin) return;
+      setPendingBt12065Choice(null);
+      if (!isHost && link) {
+        link.send({
+          type: 'REACTION_COMMAND',
+          command: {
+            kind: 'PLAY',
+            playerId: meId,
+            windowId: currentWin.id,
+            expectedRevision: currentWin.revision,
+            cardInstanceId: card.instanceId,
+            targetInstanceId: himleinId,
+            costAttachmentId: attachmentId
+          }
+        });
+        setSelectedHandCardId(null);
+        return;
+      }
+      const queued = queueReactionCard(gameState, meId, card.instanceId, himleinId, { costAttachmentId: attachmentId });
+      if ('reason' in queued) {
+        showNotification(queued.reason);
+        return;
+      }
+      setSelectedHandCardId(null);
+      setGameState(appendLogs(
+        queued.state,
+        [`${card.card.name} วางลงบน Chain — เตรียมเปลี่ยนเป้าหมายการโจมตีมาที่ "ฮิมไลน์"`],
+        'REACTION',
+        meId
+      ));
+    };
+
+    const isBt12065 = /เปลี่ยนเป้าหมายการโจมตีมาที่\s*"ฮิมไลน์"\s*แทน/.test(handCard.card.mainEffect ?? '');
+    if (isBt12065) {
+      const candidates = findBt12065Candidates(gameState, meId);
+      if (candidates.length === 0) {
+        showNotification('ไม่มี {mod} ที่สวมใส่อยู่บน "ฮิมไลน์" เพื่อนำกลับเข้าใต้ Deck');
+        return;
+      }
+      if (candidates.length === 1) {
+        submitBt12065Reaction(handCard, candidates[0].himlein.instanceId, candidates[0].mod.instanceId);
+        return;
+      }
+      setPendingBt12065Choice({ handCard, candidates });
+      setSelectedHandCardId(null);
+      return;
+    }
+
     const isBt01042 = /เปลี่ยนการควบคุม\s*Avatar\s*ที่อยู่ในสภาพนอน\s*จากบนสนามอีกฝ่ายมาบนสนามฝ่ายเรา/.test(handCard.card.mainEffect ?? '');
     if (isBt01042) {
       const candidates = findStealableRestedOpponentAvatars(gameState, meId);
@@ -3898,7 +4028,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
     setGameState(result.state);
   };
 
-  const resolveDestructionReplacementChoice = (substituteInstanceId?: string) => {
+  const resolveDestructionReplacementChoice = (substituteInstanceId?: string, wakeTarget?: boolean) => {
     const pending = gameState.pendingDestructionReplacement;
     if (!pending || pending.decisionPlayerId !== meId) return;
     if (link && !isHost) {
@@ -3909,7 +4039,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
           playerId: meId,
           commandId: globalThis.crypto.randomUUID(),
           expectedRevision: pending.expectedRevision,
-          ...(substituteInstanceId ? { substituteInstanceId } : {})
+          ...(substituteInstanceId ? { substituteInstanceId } : {}),
+          ...(wakeTarget !== undefined ? { wakeTarget } : {})
         }
       });
       return;
@@ -3917,7 +4048,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
     const result = resolveDestructionReplacement(
       gameState,
       meId,
-      substituteInstanceId ? { choice: 'SUBSTITUTE', substituteInstanceId } : { choice: 'DECLINE' },
+      substituteInstanceId
+        ? {
+            choice: 'SUBSTITUTE',
+            substituteInstanceId,
+            ...(wakeTarget !== undefined ? { wakeTarget } : {})
+          }
+        : { choice: 'DECLINE' },
       pending.expectedRevision
     );
     if (!result.ok) {
@@ -5965,17 +6102,36 @@ export const Playmat: React.FC<PlaymatProps> = ({
             className="z-30 flex flex-wrap items-center gap-2 border-b border-amber-400/50 bg-amber-950/95 px-3 py-2 text-xs text-amber-100"
           >
             <p className="mr-auto font-medium">
-              {target?.card.name ?? 'Avatar'} กำลังจะถูกทำลาย — เลือกการ์ดที่ต้องการให้ลงนรกแทน
+              {target?.card.name ?? 'Avatar'} กำลังจะถูกทำลาย — เลือกการ์ดแทนการถูกทำลาย
             </p>
             {pending.candidates.map(candidate => (
-              <button
-                key={candidate.substituteInstanceId}
-                type="button"
-                onClick={() => resolveDestructionReplacementChoice(candidate.substituteInstanceId)}
-                className="rounded bg-amber-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-300"
-              >
-                {candidate.label}
-              </button>
+              candidate.action === 'EQUIP_FROM_HELL_REPLACEMENT' && target?.isRested ? (
+                <React.Fragment key={candidate.substituteInstanceId}>
+                  <button
+                    type="button"
+                    onClick={() => resolveDestructionReplacementChoice(candidate.substituteInstanceId, true)}
+                    className="rounded bg-amber-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-300"
+                  >
+                    {candidate.label} + ตื่น
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resolveDestructionReplacementChoice(candidate.substituteInstanceId, false)}
+                    className="rounded border border-amber-300/80 bg-amber-900/70 px-3 py-1.5 font-bold text-amber-100 hover:bg-amber-800/80"
+                  >
+                    {candidate.label} (คงสภาพนอน)
+                  </button>
+                </React.Fragment>
+              ) : (
+                <button
+                  key={candidate.substituteInstanceId}
+                  type="button"
+                  onClick={() => resolveDestructionReplacementChoice(candidate.substituteInstanceId)}
+                  className="rounded bg-amber-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-300"
+                >
+                  {candidate.label}
+                </button>
+              )
             ))}
             <button
               type="button"
@@ -5987,6 +6143,69 @@ export const Playmat: React.FC<PlaymatProps> = ({
           </section>
         );
       })()}
+
+      {pendingBt12065Choice && gameState.reactionWindow?.priorityPlayerId === meId && (
+        <section
+          aria-label="BT12-065 attachment cost choice"
+          aria-live="polite"
+          className="z-30 flex flex-wrap items-center gap-2 border-b border-sky-400/50 bg-sky-950/95 px-3 py-2 text-xs text-sky-100"
+        >
+          <p className="mr-auto font-medium">
+            {pendingBt12065Choice.handCard.card.name}: เลือก {'{mod}'} บน &quot;ฮิมไลน์&quot; 1 ใบกลับเข้าใต้ Deck เพื่อเปลี่ยนเป้าหมายการโจมตี
+          </p>
+          {pendingBt12065Choice.candidates.map(({ himlein, mod }) => (
+            <button
+              key={mod.instanceId}
+              type="button"
+              onClick={() => {
+                const win = gameState.reactionWindow;
+                if (!win) {
+                  setPendingBt12065Choice(null);
+                  return;
+                }
+                const handCard = pendingBt12065Choice.handCard;
+                setPendingBt12065Choice(null);
+                if (!isHost && link) {
+                  link.send({
+                    type: 'REACTION_COMMAND',
+                    command: {
+                      kind: 'PLAY',
+                      playerId: meId,
+                      windowId: win.id,
+                      expectedRevision: win.revision,
+                      cardInstanceId: handCard.instanceId,
+                      targetInstanceId: himlein.instanceId,
+                      costAttachmentId: mod.instanceId
+                    }
+                  });
+                  return;
+                }
+                const queued = queueReactionCard(gameState, meId, handCard.instanceId, himlein.instanceId, { costAttachmentId: mod.instanceId });
+                if ('reason' in queued) {
+                  showNotification(queued.reason);
+                  return;
+                }
+                setGameState(appendLogs(
+                  queued.state,
+                  [`${handCard.card.name} วางลงบน Chain — เตรียมเปลี่ยนเป้าหมายการโจมตีมาที่ "${himlein.card.name}"`],
+                  'REACTION',
+                  meId
+                ));
+              }}
+              className="rounded bg-sky-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-sky-300"
+            >
+              เก็บ {mod.card.name} ใต้ Deck → รับแทนด้วย {himlein.card.name}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setPendingBt12065Choice(null)}
+            className="rounded border border-sky-300/70 px-3 py-1.5 hover:bg-sky-900/60"
+          >
+            ยกเลิก
+          </button>
+        </section>
+      )}
 
       {gameState.pendingEndPhaseDiscardPlayerId === meId && pendingEndPhaseDiscards !== null && (
         <section aria-label="End Phase hand discard" aria-live="polite" className={`z-40 flex items-center gap-2 bg-amber-950/95 px-3 py-2 text-xs text-amber-100 ${isCompactViewport ? 'fixed inset-x-1 top-11 flex-nowrap rounded-lg border border-amber-400/40 shadow-lg' : 'flex-wrap border-b border-amber-400/40'}`}>

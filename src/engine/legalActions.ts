@@ -1,7 +1,7 @@
 import type { CardInstance, GameState } from './types';
 import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn } from './gameRules';
 import { canPayCost } from './gemPayment';
-import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype } from './reactionEngine';
+import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger } from './reactionEngine';
 import { classifyCard } from './hybridMode';
 import { matchesCardName, parseCardNameRules, parseCardText, type CardTextCondition, type CardTextEffect, type CardTextSelector, type CardTextZone, type ParsedCardTextClause } from './cardTextAdapter';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
@@ -36,7 +36,7 @@ export interface LegalAvatarAction {
 export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell' | 'darkDimension';
 
 export interface ActivatedAbilityCostSpec {
-  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'exile_attached' | 'banish_from_hell';
+  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'rm01_021_gem_payment' | 'exile_attached' | 'banish_from_hell';
   minCount: number;
   maxCount: number;
   candidateIds: string[];
@@ -609,7 +609,8 @@ export function deriveLegalActivatedAbilities(
 
   for (let abilityIndex = 0; abilityIndex < activatedClauses.length; abilityIndex += 1) {
     const clause = activatedClauses[abilityIndex];
-    const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source);
+    const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source) ||
+      clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon');
     const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) || /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source);
     const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
     const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก\s*Magic Zone/.test(clause.source);
@@ -650,10 +651,12 @@ export function deriveLegalActivatedAbilities(
     }
     const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
     const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
+    const explicitlyWendigoTrigger = clause.effects.some(effect => effect.kind === 'bt09_032_wendigo_hand_summon');
+    const explicitlyManaoTrigger = clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon');
     const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้|หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตี/.test(clause.source);
     const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
 
-    if (explicitlyAnyTurn || explicitlyLifeAttacked ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
+    if (explicitlyAnyTurn || explicitlyLifeAttacked || explicitlyWendigoTrigger || explicitlyManaoTrigger ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
       results.push(buildBlocked('รอแก้ผลหรือเลือกการ์ดอื่นอยู่'));
       continue;
     }
@@ -683,6 +686,18 @@ export function deriveLegalActivatedAbilities(
       (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
         state.reactionWindow.trigger.actorId !== playerId &&
         (!state.battleContext?.targetPlayerId || state.battleContext.targetPlayerId === playerId));
+    const wendigoReactive = Boolean(
+      state.reactionWindow &&
+      state.reactionWindow.priorityPlayerId === playerId &&
+      state.reactionWindow.trigger.type === 'AVATAR_SUMMONED' &&
+      state.reactionWindow.trigger.actorId !== playerId &&
+      (state.players[state.reactionWindow.trigger.actorId]?.summonedAvatarNamesThisTurn?.length ?? 0) >= 3
+    );
+    const manaoReactive = Boolean(
+      state.reactionWindow &&
+      state.reactionWindow.priorityPlayerId === playerId &&
+      hasEligibleDestroyedManaoForTrigger(state.reactionWindow.trigger, playerId)
+    );
     const opponentActionInWindow = Boolean(
       state.reactionWindow &&
       (
@@ -697,14 +712,20 @@ export function deriveLegalActivatedAbilities(
       ? opponentActionInWindow
       : explicitlyLifeAttacked
         ? lifeAttackReactive
-        : explicitlyOpponentTurn
-          ? activePlayerId !== playerId
-          : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
-            : state.currentPhase === 'MAIN' && activePlayerId === playerId;
+        : explicitlyWendigoTrigger
+          ? wendigoReactive
+          : explicitlyManaoTrigger
+            ? manaoReactive
+            : explicitlyOpponentTurn
+              ? activePlayerId !== playerId
+              : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
+                : state.currentPhase === 'MAIN' && activePlayerId === playerId;
     if (!timingAllowed) {
       results.push(buildBlocked(
         explicitlyAnyTurn ? 'ใช้ได้เมื่อฝ่ายตรงข้ามใช้ความสามารถการ์ด (Reaction Window)'
           : explicitlyLifeAttacked ? 'ใช้ได้เมื่อถูกโจมตี LIFE Card Zone ขณะอยู่ในสถานะสาหัส'
+          : explicitlyWendigoTrigger ? 'ใช้ได้เมื่อฝ่ายตรงข้ามอัญเชิญ Avatar ตั้งแต่ใบที่ 3 ขึ้นไปในเทิร์นนี้'
+          : explicitlyManaoTrigger ? 'ใช้ได้เมื่อ Avatar "จ่ามะนาว" Cost ≤ 3 บน Avatar Zone ฝ่ายเราถูกทำลาย'
           : explicitlyOpponentTurn ? 'ใช้ได้เฉพาะเทิร์นฝ่ายตรงข้าม'
           : explicitlyBattle ? 'ใช้ได้เฉพาะช่วง Battle Phase ของเรา'
           : activePlayerId !== playerId ? 'ไม่ใช่เทิร์นของคุณ'
@@ -732,6 +753,90 @@ export function deriveLegalActivatedAbilities(
 
     // Specialized composite activated abilities
     const primaryEffect = clause.effects[0];
+    if (primaryEffect.kind === 'bt09_032_wendigo_hand_summon') {
+      const summonRuleError = validateAvatarSummonRules(state, playerId, sourceCard, {
+        fromZone: 'hand',
+        viaSourceCardId: sourceCard.instanceId
+      });
+      if (summonRuleError) {
+        results.push(buildBlocked(summonRuleError));
+        continue;
+      }
+      if (validateAvatarZone({ avatarZone: [...player.avatarZone, sourceCard] })) {
+        results.push(buildBlocked('Avatar Zone เต็มแล้ว ไม่สามารถอัญเชิญ วินดิโก้ ได้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'rm01_021_manao_hand_summon') {
+      const summonRuleError = validateAvatarSummonRules(state, playerId, sourceCard, {
+        fromZone: 'hand',
+        viaSourceCardId: sourceCard.instanceId
+      });
+      if (summonRuleError) {
+        results.push(buildBlocked(summonRuleError));
+        continue;
+      }
+      if (validateAvatarZone({ avatarZone: [...player.avatarZone, sourceCard] })) {
+        results.push(buildBlocked('Avatar Zone เต็มแล้ว ไม่สามารถอัญเชิญ จ่ามะนาวแขนเหล็ก ได้'));
+        continue;
+      }
+      if (player.isCritical) {
+        results.push({
+          abilityIndex,
+          sourceInstanceId: sourceCard.instanceId,
+          sourceZone,
+          label: 'สั่งใช้จากมือ (สาหัส: ฟรี Cost)',
+          sourceText: clause.source,
+          isOncePerTurn,
+          usedThisTurn,
+          canActivate: true,
+          costSpec: null,
+          targetSpec: null
+        });
+        continue;
+      }
+      const effectiveCost = getEffectiveCost(state, playerId, sourceCard);
+      const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, playerId, player.hand);
+      if (!canPayCost(player.hand, sourceCard, effectiveCost, { colorlessGemInstanceIds })) {
+        results.push(buildBlocked(`Cost / GEM ไม่พอสำหรับอัญเชิญ จ่ามะนาวแขนเหล็ก (ต้องการ Cost ${effectiveCost})`));
+        continue;
+      }
+      const otherHand = player.hand.filter(c => c.instanceId !== sourceCard.instanceId);
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: `สั่งใช้จากมือ (จ่าย Cost ${effectiveCost})`,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'rm01_021_gem_payment',
+          minCount: 0,
+          maxCount: otherHand.length,
+          candidateIds: otherHand.map(c => c.instanceId),
+          promptTh: `เลือกการ์ดบนมือสำหรับจ่ายค่า Cost ${effectiveCost} เพื่ออัญเชิญ จ่ามะนาวแขนเหล็ก`
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
     if (primaryEffect.kind === 'bt07_028_wake_self') {
       if (state.battleContext) {
         results.push(buildBlocked('ต้องใช้หลังจากจบการต่อสู้'));

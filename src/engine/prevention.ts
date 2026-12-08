@@ -85,9 +85,23 @@ function matchesCause(shield: PreventionShield, cause: 'EFFECT' | 'COMBAT' | 'PL
   return cause !== 'PLAYER_ACTION' || shield.includePlayerActions === true;
 }
 
-export function preventTargeting(state: GameState, actorId: string, targetId: string, sourceCardType?: string): PreventionResult {
+export function isCardImmuneToSourceSymbol(card: CardInstance, sourceCardSymbol?: string): boolean {
+  if (!sourceCardSymbol || !card.immuneToCardSymbols?.length) return false;
+  return card.immuneToCardSymbols.some(sym => sourceCardSymbol.includes(sym));
+}
+
+export function preventTargeting(
+  state: GameState,
+  actorId: string,
+  targetId: string,
+  sourceCardType?: string,
+  sourceCardSymbol?: string
+): PreventionResult {
   const found = findTarget(state, targetId);
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
+  if (isCardImmuneToSourceSymbol(found.card, sourceCardSymbol)) {
+    return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
+  }
   if (sourceCardType === 'Magic' && found.card.immuneToAllMagic) {
     return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
   }
@@ -115,6 +129,8 @@ export interface DestructionContext {
   attackerPower?: number;
   /** Effect destruction: the card type of the source ability ("ความสามารถของ Magic Card"). */
   sourceCardType?: string;
+  /** Effect destruction: the effective Symbol of the source card (e.g. "นรก" for BT12-068 immunity). */
+  sourceCardSymbol?: string;
 }
 
 function matchesCondition(
@@ -141,6 +157,9 @@ export function preventDestruction(
 ): PreventionResult {
   const found = findTarget(state, targetId);
   if (!found) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
+  if (cause === 'EFFECT' && isCardImmuneToSourceSymbol(found.card, context.sourceCardSymbol)) {
+    return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
+  }
   if (
     cause === 'EFFECT' &&
     context.sourceCardType === 'Magic' &&

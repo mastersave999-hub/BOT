@@ -1,7 +1,7 @@
 import { CardInstance } from './types';
 
 export function calculateSnapshotPower(avatar: CardInstance): number {
-  const basePower = Math.max(0, (avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
+  const basePower = Math.max(0, (avatar.basePowerOverride ?? avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
   const modifiers = avatar.layerModifiers
     .filter(modifier => modifier.layer === 1 || modifier.layer === 2)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
@@ -77,8 +77,8 @@ export function cardMatchesName(card: CardInstance, query: string, exact = false
 }
 
 export function calculateNetPower(avatar: CardInstance): number {
-  // Layer 0: Base printed Power + basePowerMod
-  let currentPower = Math.max(0, (avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
+  // Layer 0: Base printed Power (or continuous basePowerOverride) + basePowerMod
+  let currentPower = Math.max(0, (avatar.basePowerOverride ?? avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
 
   // Layer 1: Direct stat modifications (self buffs, Modification Magic equip)
   const orderedLayers1To3 = avatar.layerModifiers

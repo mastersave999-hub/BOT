@@ -2,9 +2,20 @@ import { executeCardAbility, getUnsupportedEffectReason, hasCompleteCardTextExec
 import { parseCardText } from './cardTextAdapter';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { battlePower } from './combatKeywords';
-import { registerEffectDestructionReactionOpener, resolveEffectPlan } from './effectResolver';
-import { canUseMagicTypeThisTurn, getRemainingAvatarSlots, isHospitalRestrictedThisTurn, resolveExitPreventionChainEntry } from './gameRules';
-import { calculateNetPower } from './layers';
+import { recomputeContinuousEffects } from './continuousEffects';
+import { registerEffectDestructionReactionOpener, registerPostEffectDestructionReactionOpener, resolveEffectPlan } from './effectResolver';
+import {
+  canUseMagicTypeThisTurn,
+  getColorlessGemInstanceIds,
+  getEffectiveCost,
+  getOriginalOwnerId,
+  getRemainingAvatarSlots,
+  isHospitalRestrictedThisTurn,
+  resolveExitPreventionChainEntry,
+  validateAvatarSummonRules
+} from './gameRules';
+import { canPayCost } from './gemPayment';
+import { calculateNetPower, cardMatchesName } from './layers';
 import type {
   Card,
   CardInstance,
@@ -75,6 +86,40 @@ export function findStealableRestedOpponentAvatars(state: GameState, playerId: s
   return result;
 }
 
+export function findBt12065Candidates(
+  state: GameState,
+  playerId: string
+): Array<{ himlein: CardInstance; mod: CardInstance }> {
+  const battle = state.battleContext;
+  const player = state.players[playerId];
+  if (!battle || battle.targetType !== 'AVATAR' || battle.targetPlayerId !== playerId || !battle.targetInstanceId || !player) {
+    return [];
+  }
+  const targetAvatar = player.avatarZone.find(av => av.instanceId === battle.targetInstanceId);
+  if (!targetAvatar || cardMatchesName(targetAvatar, 'ฮิมไลน์', false)) return [];
+  const pairs: Array<{ himlein: CardInstance; mod: CardInstance }> = [];
+  for (const av of player.avatarZone) {
+    if (!cardMatchesName(av, 'ฮิมไลน์', false)) continue;
+    for (const att of av.attachedInstances) {
+      if (att.card.type === 'Magic' && att.card.subtype === 'Modification') {
+        pairs.push({ himlein: av, mod: att });
+      }
+    }
+  }
+  return pairs;
+}
+
+export function hasEligibleDestroyedManaoForTrigger(trigger: ReactionTrigger | undefined, playerId: string): boolean {
+  if (!trigger || (trigger.type !== 'AVATAR_DESTROYED_IN_BATTLE' && trigger.type !== 'AVATAR_DESTROYED')) {
+    return false;
+  }
+  return Boolean(
+    trigger.destroyedAvatars?.some(
+      item => item.controllerId === playerId && item.cost <= 3 && item.name.includes('จ่ามะนาว')
+    )
+  );
+}
+
 function getReactionTargetRequirement(card: Card): {
   requiresAvatarTarget: boolean;
   targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'NONE';
@@ -82,6 +127,7 @@ function getReactionTargetRequirement(card: Card): {
   autoPickOwnBattlePower8?: boolean;
   autoPickOwnBattleAvatar?: boolean;
   autoPickSingleRestedOpponentAvatar?: boolean;
+  autoPickBt12065Himlein?: boolean;
 } {
   const effect = card.mainEffect ?? '';
   const textParsed = parseCardText(card);
@@ -89,6 +135,9 @@ function getReactionTargetRequirement(card: Card): {
     const effects = textParsed.clauses
       .filter(clause => clause.timing.mode !== 'ACTIVATED')
       .flatMap(clause => clause.effects);
+    if (effects.some(effect => effect.kind === 'bt12_065_himlein_redirect')) {
+      return { requiresAvatarTarget: true, targetScope: 'OWN_AVATAR', autoPickBt12065Himlein: true };
+    }
     if (effects.some(effect => effect.kind === 'bt01_042_ricky_counterfeiter')) {
       return { requiresAvatarTarget: true, targetScope: 'OPPONENT_AVATAR', autoPickSingleRestedOpponentAvatar: true };
     }
@@ -283,6 +332,10 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
     if (findStealableRestedOpponentAvatars(state, playerId).length === 0) return false;
   }
 
+  if (/เปลี่ยนเป้าหมายการโจมตีมาที่\s*["“]ฮิมไลน์["”]/.test(effect)) {
+    if (findBt12065Candidates(state, playerId).length === 0) return false;
+  }
+
   return true;
 }
 
@@ -410,7 +463,7 @@ export function canUseNormalMagicAsReactOnOwnBattle(state: GameState, playerId: 
     state.currentPhase === 'BATTLE' &&
     OWN_BATTLE_TEXT.test(card.mainEffect ?? '') &&
     hasRequiredBoardCondition(card, state, playerId) &&
-    (state.players[playerId]?.reactMagicBudget.ownTurnRemaining ?? 0) > 0;
+    (state.players[playerId]?.reactMagicBudget?.ownTurnRemaining ?? 0) > 0;
 }
 
 function getWindowPriorityOrder(state: GameState, window: ReactionWindow): string[] {
@@ -600,6 +653,46 @@ function hasEligibleReactiveFieldOrHandAbility(
     if (hasLifeHandAbility) return true;
   }
 
+  // 2b) BT09-032 วินดิโก้: hand summon when opponent summons their 3rd+ Avatar this turn.
+  if (
+    trigger.type === 'AVATAR_SUMMONED' &&
+    trigger.actorId !== playerId &&
+    (state.players[trigger.actorId]?.summonedAvatarNamesThisTurn?.length ?? 0) >= 3 &&
+    getRemainingAvatarSlots(player) > 0
+  ) {
+    const hasWendigo = player.hand.some(card => {
+      if (card.card.type !== 'Avatar') return false;
+      if (isHospitalRestrictedThisTurn(state, playerId, card.card.name)) return false;
+      if (validateAvatarSummonRules(state, playerId, card, { fromZone: 'hand', viaSourceCardId: card.instanceId }) !== null) return false;
+      const parsed = parseCardText(card.card);
+      return parsed.status === 'PARSED_READY' && parsed.clauses.some(clause =>
+        clause.timing.mode === 'ACTIVATED' &&
+        clause.effects.some(effect => effect.kind === 'bt09_032_wendigo_hand_summon')
+      );
+    });
+    if (hasWendigo) return true;
+  }
+
+  // 2c) RM01-021 จ่ามะนาวแขนเหล็ก: hand summon when own "จ่ามะนาว" (Cost <= 3) is destroyed in battle or by effect.
+  if (hasEligibleDestroyedManaoForTrigger(trigger, playerId) && getRemainingAvatarSlots(player) > 0) {
+    const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, playerId, player.hand);
+    const hasManaoHandSummon = player.hand.some(card => {
+      if (card.card.type !== 'Avatar') return false;
+      if (isHospitalRestrictedThisTurn(state, playerId, card.card.name)) return false;
+      if (validateAvatarSummonRules(state, playerId, card, { fromZone: 'hand', viaSourceCardId: card.instanceId }) !== null) return false;
+      const parsed = parseCardText(card.card);
+      const isManaoCard = parsed.status === 'PARSED_READY' && parsed.clauses.some(clause =>
+        clause.timing.mode === 'ACTIVATED' &&
+        clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon')
+      );
+      if (!isManaoCard) return false;
+      if (player.isCritical) return true;
+      const effectiveCost = getEffectiveCost(state, playerId, card);
+      return canPayCost(player.hand, card, effectiveCost, { colorlessGemInstanceIds });
+    });
+    if (hasManaoHandSummon) return true;
+  }
+
   // 3) Any-turn field ability negation (e.g. BT11-003 เซอร์นัท ผู้นำแห่งอัศวินตลิ่งชัน)
   if (
     (trigger.type === 'MAGIC_PLAYED' || trigger.type === 'ABILITY_USED') &&
@@ -646,6 +739,7 @@ export function openReactionWindow(
   // AVATAR_SUMMONED may also be triggered by an opponent's React Magic / off-turn summon (e.g. ชายจากอนาคต).
   if (
     trigger.type !== 'AVATAR_WOULD_BE_DESTROYED' &&
+    trigger.type !== 'AVATAR_DESTROYED' &&
     trigger.type !== 'AVATAR_SUMMONED' &&
     trigger.type !== 'AVATAR_DESTROYED_IN_BATTLE' &&
     turnOwnerId !== trigger.actorId
@@ -731,7 +825,8 @@ export function queueReactionCard(
   state: GameState,
   playerId: string,
   cardInstanceId: string,
-  targetAvatarId?: string
+  targetAvatarId?: string,
+  options?: { costAttachmentId?: string }
 ): { ok: false; state: GameState; reason: string } | { ok: true; state: GameState } {
   const window = state.reactionWindow;
   if (!window || !isReactionWindowStructurallyValid(state)) {
@@ -747,9 +842,31 @@ export function queueReactionCard(
   const req = getReactionTargetRequirement(sourceCard.card);
   let selectedTargetId = req.defaultSourceTarget
     ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
-    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar)
+    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar || req.autoPickBt12065Himlein)
       ? targetAvatarId
       : (targetAvatarId ?? window.trigger.targetInstanceId);
+  let bt12065ChosenPair: { himlein: CardInstance; mod: CardInstance } | undefined;
+  if (req.autoPickBt12065Himlein) {
+    const candidates = findBt12065Candidates(state, playerId);
+    if (candidates.length === 0) {
+      return { ok: false, state, reason: 'ไม่มี "ฮิมไลน์" ที่สวมใส่ {mod} บนสนาม หรือเป้าหมายการโจมตีคือ "ฮิมไลน์" อยู่แล้ว' };
+    }
+    if (options?.costAttachmentId) {
+      bt12065ChosenPair = candidates.find(
+        pair =>
+          pair.mod.instanceId === options.costAttachmentId &&
+          (!selectedTargetId || pair.himlein.instanceId === selectedTargetId)
+      );
+    } else if (selectedTargetId) {
+      bt12065ChosenPair = candidates.find(pair => pair.himlein.instanceId === selectedTargetId);
+    } else {
+      bt12065ChosenPair = candidates[0];
+    }
+    if (!bt12065ChosenPair) {
+      return { ok: false, state, reason: 'กรุณาเลือก {mod} ที่สวมใส่อยู่กับ "ฮิมไลน์" 1 ใบเพื่อนำกลับเข้าใต้ Deck' };
+    }
+    selectedTargetId = bt12065ChosenPair.himlein.instanceId;
+  }
   if (req.autoPickSingleRestedOpponentAvatar) {
     if (getRemainingAvatarSlots(player) <= 0) {
       return { ok: false, state, reason: 'Avatar Zone เต็ม ไม่สามารถเปลี่ยนการควบคุม Avatar มาได้' };
@@ -820,13 +937,53 @@ export function queueReactionCard(
     hand: player.hand.filter(card => card.instanceId !== cardInstanceId),
     magicZone: [...player.magicZone, { ...sourceCard, isFaceUp: true }],
     reactMagicBudget: {
-      ...player.reactMagicBudget,
-      ownTurnRemaining: Math.max(0, player.reactMagicBudget.ownTurnRemaining - Number(ownTurnUse)),
-      opponentTurnRemaining: Math.max(0, player.reactMagicBudget.opponentTurnRemaining - Number(!ownTurnUse))
+      ...(player.reactMagicBudget ?? { ownTurnRemaining: 1, opponentTurnRemaining: 1 }),
+      ownTurnRemaining: Math.max(0, (player.reactMagicBudget?.ownTurnRemaining ?? 1) - Number(ownTurnUse)),
+      opponentTurnRemaining: Math.max(0, (player.reactMagicBudget?.opponentTurnRemaining ?? 1) - Number(!ownTurnUse))
     },
     usedMagicTypesThisTurn: new Set(player.usedMagicTypesThisTurn)
   };
   updatedPlayer.usedMagicTypesThisTurn.add('React');
+  let nextPlayers: GameState['players'] = { ...state.players, [playerId]: updatedPlayer };
+  let extraEvents: import('./gameEvents').GameEvent[] = [];
+  if (bt12065ChosenPair) {
+    const { himlein, mod } = bt12065ChosenPair;
+    const modOwnerId = getOriginalOwnerId(mod);
+    const curReactPlayer = nextPlayers[playerId];
+    nextPlayers = {
+      ...nextPlayers,
+      [playerId]: {
+        ...curReactPlayer,
+        avatarZone: curReactPlayer.avatarZone.map(av =>
+          av.instanceId === himlein.instanceId
+            ? { ...av, attachedInstances: av.attachedInstances.filter(att => att.instanceId !== mod.instanceId) }
+            : av
+        )
+      }
+    };
+    const modOwner = nextPlayers[modOwnerId];
+    if (!modOwner) return { ok: false, state, reason: 'Cannot locate owner deck for Modification cost.' };
+    nextPlayers = {
+      ...nextPlayers,
+      [modOwnerId]: {
+        ...modOwner,
+        deck: [
+          ...modOwner.deck,
+          { ...mod, controllerId: modOwnerId, isFaceUp: false, isRested: false, attachedInstances: [], layerModifiers: [] }
+        ]
+      }
+    };
+    extraEvents = [{
+      type: 'CARD_MOVED',
+      instanceId: mod.instanceId,
+      ownerId: modOwnerId,
+      controllerId: modOwnerId,
+      from: 'attached',
+      to: 'deck',
+      actorId: playerId,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt12-065-cost:${mod.instanceId}`
+    }];
+  }
   const chainEntry: ReactionChainEntry = {
     entryType: 'REACT_MAGIC',
     playerId,
@@ -836,32 +993,33 @@ export function queueReactionCard(
     respondedTo: window.trigger
   };
   const priorityOrder = rotatePriorityOrder(state, playerId);
-  return {
-    ok: true,
-    state: {
-      ...state,
-      players: { ...state.players, [playerId]: updatedPlayer },
-      triggerUsage: isRepeatReactExemptCard(sourceCard.card) && !state.triggerUsage?.includes(exemptUsageKey)
-        ? [...(state.triggerUsage ?? []), exemptUsageKey]
-        : state.triggerUsage,
-      reactionWindow: {
-        ...window,
-        rootTrigger: window.rootTrigger ?? window.trigger,
-        rootTimingPassedPlayerIds: window.rootTimingPassedPlayerIds ?? [],
-        trigger: {
-          type: 'MAGIC_PLAYED',
-          actorId: playerId,
-          sourceCardName: sourceCard.card.name,
-          sourceInstanceId: sourceCard.instanceId
-        },
-        priorityOrder,
-        priorityPlayerId: priorityOrder[0],
-        passedPlayerIds: [],
-        chain: [...(window.chain ?? []), chainEntry],
-        revision: (window.revision ?? 0) + 1
-      }
+  let nextState: GameState = {
+    ...state,
+    players: nextPlayers,
+    triggerUsage: isRepeatReactExemptCard(sourceCard.card) && !state.triggerUsage?.includes(exemptUsageKey)
+      ? [...(state.triggerUsage ?? []), exemptUsageKey]
+      : state.triggerUsage,
+    reactionWindow: {
+      ...window,
+      rootTrigger: window.rootTrigger ?? window.trigger,
+      rootTimingPassedPlayerIds: window.rootTimingPassedPlayerIds ?? [],
+      trigger: {
+        type: 'MAGIC_PLAYED',
+        actorId: playerId,
+        sourceCardName: sourceCard.card.name,
+        sourceInstanceId: sourceCard.instanceId
+      },
+      priorityOrder,
+      priorityPlayerId: priorityOrder[0],
+      passedPlayerIds: [],
+      chain: [...(window.chain ?? []), chainEntry],
+      revision: (window.revision ?? 0) + 1
     }
   };
+  if (bt12065ChosenPair) {
+    nextState = recomputeContinuousEffects(appendGameEvents(nextState, extraEvents));
+  }
+  return { ok: true, state: nextState };
 }
 
 export type ReactionPassResult =
@@ -1011,8 +1169,11 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
     if (entry.cancelled) return { state, logs: [`${entry.triggerId}: trigger cancelled`] };
     const conditions = entry.entryType === 'TRIGGER_ABILITY' ? entry.conditions : undefined;
     const resolved = resolveEffectPlan(state, {
-      actorId: entry.controllerId, ...(conditions?.length ? { conditions } : {}),
-      ...(entry.entryType === 'TRIGGER_ABILITY' && entry.costs?.length ? { costs: entry.costs } : {}), effects: entry.effects
+      actorId: entry.controllerId,
+      sourceInstanceId: entry.sourceCardId,
+      ...(conditions?.length ? { conditions } : {}),
+      ...(entry.entryType === 'TRIGGER_ABILITY' && entry.costs?.length ? { costs: entry.costs } : {}),
+      effects: entry.effects
     });
     if (!resolved.ok) return { state, logs: [`${entry.triggerId}: trigger failed and was rolled back (${resolved.reason ?? 'invalid effect'})`] };
     return { state: resolved.state, logs: [`${entry.triggerId}: trigger resolved`] };
@@ -1101,6 +1262,18 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
         ? entry.respondedTo.targetInstanceId
         : undefined);
   const result = executeCardAbility(nextState, entry.playerId, entry.sourceCard, 'MAGIC_CAST', effectiveTargetId);
+  if (
+    pendingAction?.type === 'RESOLVE_COMBAT' &&
+    result.state.battleContext?.targetType === 'AVATAR' &&
+    result.state.battleContext.targetInstanceId &&
+    result.state.battleContext.targetInstanceId !== pendingAction.targetAvatarId
+  ) {
+    pendingAction = {
+      ...pendingAction,
+      targetAvatarId: result.state.battleContext.targetInstanceId,
+      targetPlayerId: result.state.battleContext.targetPlayerId
+    };
+  }
   return {
     state: finalizeResolvedMagic(result.state, entry.playerId, entry.sourceCard),
     logs: result.logs,
@@ -1132,9 +1305,9 @@ export function beginReactionCard(
   const isOwnTurnUse = window.turnOwnerId === playerId;
   const exemptUsageKey = `${state.turnNumber}:${playerId}:react-exempt:อย่าให้มีครั้งที่ 2`;
   const reactMagicBudget = {
-    ...player.reactMagicBudget,
-    ownTurnRemaining: Math.max(0, player.reactMagicBudget.ownTurnRemaining - Number(isOwnTurnUse)),
-    opponentTurnRemaining: Math.max(0, player.reactMagicBudget.opponentTurnRemaining - Number(!isOwnTurnUse))
+    ...(player.reactMagicBudget ?? { ownTurnRemaining: 1, opponentTurnRemaining: 1 }),
+    ownTurnRemaining: Math.max(0, (player.reactMagicBudget?.ownTurnRemaining ?? 1) - Number(isOwnTurnUse)),
+    opponentTurnRemaining: Math.max(0, (player.reactMagicBudget?.opponentTurnRemaining ?? 1) - Number(!isOwnTurnUse))
   };
   const usedMagicTypesThisTurn = new Set(player.usedMagicTypesThisTurn);
   usedMagicTypesThisTurn.add('React');
@@ -1274,6 +1447,7 @@ function finalizeDeferredEffectDestroy(
   const resolved = resolveEffectPlan(closedState, {
     actorId: pendingAction.actorId,
     ...(pendingAction.sourceCardType ? { sourceCardType: pendingAction.sourceCardType } : {}),
+    ...(pendingAction.sourceCardSymbol ? { sourceCardSymbol: pendingAction.sourceCardSymbol } : {}),
     effects: [{
       kind: 'destroy_avatar',
       targetId: pendingAction.targetAvatarId,
@@ -1414,7 +1588,7 @@ export function getEligibleReactionCards(state: GameState, playerId: string) {
   return player.hand.filter(({ card }) => getReactionEligibility(state, playerId, card).eligible);
 }
 
-registerEffectDestructionReactionOpener((state, targetAvatar, actorId, sourceCardType) =>
+registerEffectDestructionReactionOpener((state, targetAvatar, actorId, sourceCardType, sourceCardSymbol) =>
   openReactionWindow(
     state,
     {
@@ -1427,7 +1601,22 @@ registerEffectDestructionReactionOpener((state, targetAvatar, actorId, sourceCar
       type: 'RESOLVE_EFFECT_DESTROY',
       actorId,
       targetAvatarId: targetAvatar.instanceId,
-      ...(sourceCardType ? { sourceCardType } : {})
+      ...(sourceCardType ? { sourceCardType } : {}),
+      ...(sourceCardSymbol ? { sourceCardSymbol } : {})
     }
   )
 );
+
+registerPostEffectDestructionReactionOpener((state, destroyedAvatars, actorId) => {
+  if (destroyedAvatars.length === 0) return state;
+  const primary = destroyedAvatars[0];
+  const destroyedControllerIds = [...new Set(destroyedAvatars.map(item => item.controllerId))];
+  return openReactionWindow(state, {
+    type: 'AVATAR_DESTROYED',
+    actorId,
+    targetInstanceId: primary.instanceId,
+    targetCardName: primary.name,
+    destroyedControllerIds,
+    destroyedAvatars
+  });
+});

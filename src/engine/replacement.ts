@@ -5,8 +5,9 @@ import type {
 } from './types';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { appendGameEvents, type GameEvent } from './gameEvents';
-import { getOriginalOwnerId, moveCardBetweenZones, type ZoneMoveResult } from './gameRules';
+import { countControlledSacredTreasures, getOriginalOwnerId, moveCardBetweenZones, type ZoneMoveResult } from './gameRules';
 import { cardMatchesName } from './layers';
+import { checkModificationEquip } from './equipLegality';
 
 export interface MandatoryDestructionRedirect {
   destination: 'magicZone' | 'darkDimension' | 'hand';
@@ -60,10 +61,13 @@ export function findDestructionReplacementCandidates(
 
   const candidates: DestructionReplacementCandidate[] = [];
 
-  // 1. Attached substitutes (e.g. Excalibur, Tank Ranger)
+  // 1. Attached substitutes (e.g. Excalibur, Tank Ranger).
+  // Exclude self-return-to-deck replacements like BT12-068 Ascalon ("นำการ์ดใบนี้กลับเข้า Deck แทนการถูกทำลาย"),
+  // which only protect the Modification itself when the host is destroyed rather than saving the host.
   for (const attached of targetCard.attachedInstances) {
     if (isCardAbilitiesBlanked(attached, state.turnNumber)) continue;
     const text = attached.card.mainEffect ?? '';
+    if (/นำการ์ดใบนี้กลับเข้า\s*Deck\s*แทนการถูกทำลาย/.test(text)) continue;
     if (/(?:ลงนรกแทน|ถูกทำลายแทน|แทนการถูกทำลาย)/.test(text)) {
       candidates.push({
         substituteInstanceId: attached.instanceId,
@@ -71,6 +75,30 @@ export function findDestructionReplacementCandidates(
         hostInstanceId: targetCard.instanceId,
         label: `${attached.card.name} (สวมใส่ — ลงนรกแทน)`,
         action: 'SEND_SUBSTITUTE_TO_HELL'
+      });
+    }
+  }
+
+  // 1b. BT12-014 ฮิมไลน์ ผู้กล้าแห่งปาร์ตี้ผู้กล้า: once per summon, if destroyed while having NO {mod} attached,
+  // may equip 1 {mod} "สมบัติศักดิ์สิทธิ์" from Hell instead of being destroyed (and may wake up).
+  if (
+    !isCardAbilitiesBlanked(targetCard, state.turnNumber) &&
+    !targetCard.usedDestructionReplacementOncePerSummon &&
+    (targetCard.card.printId === 'BT12-014' ||
+      /นำ\s*\{mod\}\s*"สมบัติศักดิ์สิทธิ์"\s*จากนรก\s*1\s*ใบ\s*มาสวมใส่ให้กับ\s*Avatar\s*ใบนี้\s*แทนการถูกทำลาย/.test(targetCard.card.mainEffect ?? '')) &&
+    !targetCard.attachedInstances.some(att => att.card.type === 'Magic' && att.card.subtype === 'Modification') &&
+    countControlledSacredTreasures(controller) < 2
+  ) {
+    for (const hellCard of controller.hell) {
+      if (hellCard.card.type !== 'Magic' || hellCard.card.subtype !== 'Modification') continue;
+      if (!cardMatchesName(hellCard, 'สมบัติศักดิ์สิทธิ์', false)) continue;
+      if (!checkModificationEquip(hellCard.card, targetCard.card, targetCard, targetPlayerId).legal) continue;
+      candidates.push({
+        substituteInstanceId: hellCard.instanceId,
+        sourceZone: 'hell',
+        hostInstanceId: targetCard.instanceId,
+        label: `สวมใส่ "${hellCard.card.name}" จากนรกแทนการถูกทำลาย`,
+        action: 'EQUIP_FROM_HELL_REPLACEMENT'
       });
     }
   }
@@ -135,7 +163,7 @@ export function findDestructionReplacementCandidates(
 
 export type DestructionReplacementDecision =
   | { choice: 'DECLINE' }
-  | { choice: 'SUBSTITUTE'; substituteInstanceId: string };
+  | { choice: 'SUBSTITUTE'; substituteInstanceId: string; wakeTarget?: boolean };
 
 /**
  * Resolves a pending "ตายแทน" choice in `state.pendingDestructionReplacement`.
@@ -182,6 +210,83 @@ export function resolveDestructionReplacement(
   );
   if (!candidate) {
     return { ok: false, state, reason: 'Selected substitute is not eligible for destruction replacement' };
+  }
+
+  if (candidate.action === 'EQUIP_FROM_HELL_REPLACEMENT' && candidate.sourceZone === 'hell') {
+    const controller = baseState.players[playerId];
+    if (!controller) {
+      return { ok: false, state, reason: 'Controller does not exist' };
+    }
+    const targetAvatar = controller.avatarZone.find(a => a.instanceId === pending.targetCardId);
+    const hellMod = controller.hell.find(c => c.instanceId === candidate.substituteInstanceId);
+    if (!targetAvatar || !hellMod) {
+      return { ok: false, state, reason: 'Target Avatar or Hell Modification is no longer available' };
+    }
+    if (targetAvatar.usedDestructionReplacementOncePerSummon) {
+      return { ok: false, state, reason: 'ความสามารถแทนการถูกทำลายนี้ใช้ไปแล้วสำหรับการอัญเชิญครั้งนี้' };
+    }
+    if (targetAvatar.attachedInstances.some(att => att.card.type === 'Magic' && att.card.subtype === 'Modification')) {
+      return { ok: false, state, reason: 'Avatar ใบนี้มี Modification Magic สวมใส่อยู่แล้ว' };
+    }
+    if (countControlledSacredTreasures(controller) >= 2) {
+      return { ok: false, state, reason: 'สามารถควบคุม "สมบัติศักดิ์สิทธิ์" ได้สูงสุด 2 ใบใน Magic Zone เท่านั้น' };
+    }
+    if (!checkModificationEquip(hellMod.card, targetAvatar.card, targetAvatar, playerId).legal) {
+      return { ok: false, state, reason: 'ไม่สามารถสวมใส่ Modification Magic ใบนี้ให้กับ Avatar เป้าหมายได้' };
+    }
+
+    const shouldWake = decision.wakeTarget !== false;
+    const equippedMod: CardInstance = {
+      ...hellMod,
+      controllerId: playerId,
+      isFaceUp: true,
+      isRested: false,
+      attachedInstances: [],
+      layerModifiers: []
+    };
+    const nextPlayers: GameState['players'] = {
+      ...baseState.players,
+      [playerId]: {
+        ...controller,
+        hell: controller.hell.filter(c => c.instanceId !== hellMod.instanceId),
+        avatarZone: controller.avatarZone.map(av =>
+          av.instanceId !== targetAvatar.instanceId
+            ? av
+            : {
+                ...av,
+                isRested: shouldWake ? false : av.isRested,
+                usedDestructionReplacementOncePerSummon: true,
+                attachedInstances: [...av.attachedInstances, equippedMod]
+              }
+        )
+      }
+    };
+    const events: GameEvent[] = [
+      {
+        type: 'CARD_MOVED',
+        instanceId: hellMod.instanceId,
+        ownerId: getOriginalOwnerId(hellMod),
+        controllerId: playerId,
+        from: `${playerId}:hell`,
+        to: `${playerId}:attached:${targetAvatar.instanceId}`,
+        actorId: playerId,
+        eventId: `${baseState.id}:${baseState.gameEvents?.length ?? 0}:bt12-014-equip-replace:${hellMod.instanceId}`
+      }
+    ];
+    const withEvents = appendGameEvents(
+      {
+        ...baseState,
+        players: nextPlayers,
+        stateRevision: pending.expectedRevision + 1
+      },
+      events
+    );
+    const wakeNote = shouldWake && targetAvatar.isRested ? ' และเปลี่ยนเป็นสภาพตื่น' : '';
+    return {
+      ok: true,
+      state: recomputeContinuousEffects(withEvents),
+      reason: `สวมใส่ "${hellMod.card.name}" จากนรกให้ "${targetAvatar.card.name}" แทนการถูกทำลาย${wakeNote}`
+    };
   }
 
   if (candidate.sourceZone === 'attached') {

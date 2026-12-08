@@ -268,16 +268,25 @@ function cardPowerMod(card: CardInstance): number {
   return match ? Number.parseInt(match[2], 10) * (match[1] === '-' ? -1 : 1) : 0;
 }
 
+function isTargetImmuneToSourceCard(target: CardInstance, source: CardInstance): boolean {
+  if (target.immuneToAllMagic && source.card.type === 'Magic') return true;
+  if (target.immuneToCardSymbols?.length) {
+    const srcSymbol = calculateEffectiveSymbol(source);
+    if (srcSymbol && target.immuneToCardSymbols.some(sym => srcSymbol.includes(sym))) return true;
+  }
+  return false;
+}
+
 function legacyAuras(state: GameState, sources: CardInstance[], target: CardInstance): Array<{ layer: 1 | 2; powerMod: number; symbolMod?: string; sourceCardId: string }> {
   if (target.card.type !== 'Avatar') return [];
   const result: Array<{ layer: 1 | 2; powerMod: number; sourceCardId: string }> = [];
   for (const attached of target.attachedInstances) {
-    if (target.immuneToAllMagic && attached.card.type === 'Magic') continue;
+    if (isTargetImmuneToSourceCard(target, attached)) continue;
     if (attached.aiCompiledContinuousEffects?.length) continue;
     const text = attached.card.mainEffect ?? '';
-    // Skip conditional-grant Modifications (e.g. BT11-064 ดาบแห่งแสงอรุณ & นัทคาลิเบอร์)
+    // Skip conditional-grant Modifications (e.g. BT11-064, BT12-068 Ascalon)
     // and attack-only Modifications (e.g. BT06-056 เท่ระเบิด !!!!) whose POWER text is not a static Layer 1 buff.
-    if (/หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี/.test(text)) continue;
+    if (/หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี|ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"/.test(text)) continue;
     let powerMod = cardPowerMod(attached);
     const conditionalPower = text.match(/ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้คือ\s*["“]([^"”]+)["”][\s\S]{0,60}?POWER\s*([+-])\s*(\d+)\s*แทน/u);
     if (conditionalPower && target.card.name.includes(conditionalPower[1])) {
@@ -297,7 +306,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     }
   }
   for (const source of sources) {
-    if (target.immuneToAllMagic && source.card.type === 'Magic') continue;
+    if (isTargetImmuneToSourceCard(target, source)) continue;
     const text = source.card.mainEffect ?? '';
     // A source whose continuous text is already covered by the parser or by a
     // Phase 9.3 AI registration must not ALSO contribute a legacy heuristic
@@ -317,7 +326,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     }
   }
   const land = state.landMagicZone;
-  if (land && !target.immuneToAllMagic) {
+  if (land && !isTargetImmuneToSourceCard(target, land)) {
     const text = land.card.mainEffect ?? '';
     if (land.cardTextContinuousEffects?.length || land.aiCompiledContinuousEffects?.length ||
       (text.includes('ต่อเนื่อง') && !land.registeredContinuousAbilities?.length)) return result;
@@ -339,9 +348,7 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       !modifier.sourceCardId.startsWith('continuous:') && !modifier.sourceCardId.startsWith('card-text-continuous:') &&
       !modifier.sourceCardId.startsWith('ai-continuous:') && !modifier.sourceCardId.startsWith('aura-')
     );
-    const applicableSources = target.immuneToAllMagic
-      ? sources.filter(source => source.card.type !== 'Magic')
-      : sources;
+    const applicableSources = sources.filter(source => !isTargetImmuneToSourceCard(target, source));
     const typed = applicableSources.flatMap(source => [
       ...(source.continuousEffects ?? []).flatMap((effect, index) => isEffectTarget(state, source, effect, target) ? [{
         layer: effect.layer, powerMod: dynamicPowerMod(state, applicableSources, source, effect, target),
@@ -730,6 +737,23 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       (card.card.printId === 'BT10-038' || /ได้รับความสามารถตามจำนวน\s*Avatar\s*"แบงค์"\s*ที่ชื่อต่างกันในนรกเรา[\s\S]*8\s*ชื่อ[\s\S]*ไม่รับผลของ\s*Magic Card/.test(rawText)) &&
       countDistinctNamedAvatarsInHell(legallyEquippedState, card.controllerId, 'แบงค์') >= 8;
 
+    // BT12-014 ฮิมไลน์ ผู้กล้าแห่งปาร์ตี้ผู้กล้า: while equipped with any "สมบัติศักดิ์สิทธิ์", base POWER = 7.
+    const isBt12014 = card.card.printId === 'BT12-014' ||
+      /ต่อเนื่อง\s*ตราบเท่าที่\s*Avatar\s*ใบนี้สวมใส่\s*การ์ด\s*"สมบัติศักดิ์สิทธิ์"\s*POWER\s*ตั้งต้นของการ์ดใบนี้จะเท่ากับ\s*7/.test(rawText);
+    const basePowerOverride = onAvatarZone && !blanked && isBt12014 &&
+      card.attachedInstances.some(att => cardMatchesName(att, 'สมบัติศักดิ์สิทธิ์', false))
+      ? 7
+      : undefined;
+
+    // BT12-068 สมบัติศักดิ์สิทธิ์ แอสคาลอน: when equipped to "ฮิมไลน์", grants immunity to {Symbol นรก} card abilities.
+    const hasAscalonHellImmunity = onAvatarZone && !blanked && cardMatchesName(card, 'ฮิมไลน์', false) &&
+      card.attachedInstances.some(att =>
+        !isCardAbilitiesBlanked(att, legallyEquippedState.turnNumber) &&
+        (att.card.printId === 'BT12-068' ||
+          /ถ้า\s*Avatar\s*ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"[\s\S]*ไม่รับผลความสามารถจากการ์ด\s*\{\s*[Ss]ymbol\s+นรก\s*\}/i.test(att.card.mainEffect ?? ''))
+      );
+    const immuneToCardSymbols = hasAscalonHellImmunity ? ['นรก'] : undefined;
+
     const ownDerivedTriggers = parsed?.status === 'PARSED_READY' && !blanked
       ? parsed.clauses
           .map((clause, index) => toTriggerAbility(clause, `${card.instanceId}:trigger:${index}`, card.controllerId,
@@ -749,6 +773,8 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       ...(hasPrintedCannotAttack ? { cannotAttackContinuous: true } : { cannotAttackContinuous: undefined }),
       ...(attackTargetPolicy ? { attackTargetPolicy } : { attackTargetPolicy: undefined }),
       ...(immuneToAllMagic ? { immuneToAllMagic: true } : { immuneToAllMagic: undefined }),
+      ...(basePowerOverride !== undefined ? { basePowerOverride } : { basePowerOverride: undefined }),
+      ...(immuneToCardSymbols ? { immuneToCardSymbols } : { immuneToCardSymbols: undefined }),
       ...(additionalNames.length ? { additionalNames } : {}),
       ...(allNewShields.length || filteredShields !== undefined
         ? { preventionShields: [...(filteredShields ?? []), ...allNewShields] }

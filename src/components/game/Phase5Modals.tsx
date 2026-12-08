@@ -1533,6 +1533,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
 
   const actor = state.players[actorId];
   const isSurvivalBook = ability.targetSpec?.kind === 'hand_blue_avatar';
+  const isRm01021GemPayment = ability.costSpec?.kind === 'rm01_021_gem_payment';
   const isGalHandSummon = ability.costSpec?.kind === 'optional_servant_sacrifice';
   const avatarZoneFull = actor ? getRemainingAvatarSlots(actor) <= 0 : false;
 
@@ -1548,6 +1549,15 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
     : undefined;
   const survivalGemValidation = selectedBlueAvatar && actor
     ? validateGemPayment(actor.hand, selectedBlueAvatar, selectedCosts, discountedBlueCost, { colorlessGemInstanceIds: survivalColorlessIds })
+    : null;
+  const rm01021RequiredCost = isRm01021GemPayment
+    ? getEffectiveCost(state, actorId, sourceCard)
+    : 0;
+  const rm01021ColorlessIds = isRm01021GemPayment && actor
+    ? getColorlessGemInstanceIds(state, actorId, actor.hand)
+    : undefined;
+  const rm01021GemValidation = isRm01021GemPayment && actor
+    ? validateGemPayment(actor.hand, sourceCard, selectedCosts, rm01021RequiredCost, { colorlessGemInstanceIds: rm01021ColorlessIds })
     : null;
 
   const toggleSelection = (
@@ -1572,6 +1582,9 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
   const costValid = (() => {
     if (isSurvivalBook) {
       return Boolean(selectedBlueAvatar && survivalGemValidation?.valid);
+    }
+    if (isRm01021GemPayment) {
+      return Boolean(rm01021GemValidation?.valid);
     }
     if (!ability.costSpec) return true;
     if (isGalHandSummon) {
@@ -1670,6 +1683,13 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                 {avatarZoneFull && ' (Avatar Zone เต็ม — ต้องส่งข้ารับใช้บน Avatar Zone อย่างน้อย 1 ใบ)'}
               </p>
             )}
+            {isRm01021GemPayment && (
+              <p className={`text-[10px] font-medium ${rm01021GemValidation?.valid ? 'text-emerald-300' : 'text-amber-300'}`}>
+                {rm01021GemValidation?.valid
+                  ? `จ่ายค่า Cost ${rm01021RequiredCost} ครบถ้วนพร้อมอัญเชิญ (GEM รวม ${rm01021GemValidation.total})`
+                  : `เลือกการ์ดบนมือที่มี GEM สี${sourceCard.card.color}/ไร้สี รวม ≥ ${rm01021RequiredCost} (ตอนนี้ ${rm01021GemValidation?.total ?? 0})`}
+              </p>
+            )}
             <div className="grid grid-cols-1 gap-1.5 max-h-48 overflow-y-auto">
               {ability.costSpec.candidateIds.map(id => {
                 const info = findCardInstanceAnywhere(state, id);
@@ -1692,7 +1712,7 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                       <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
                       <span className="text-[10px] text-slate-400">
                         {info.zoneLabel} · {info.card.card.type} · Cost {info.card.card.cost} · POWER {info.card.card.power}
-                        {ability.costSpec?.requiredExactGemSum !== undefined ? ` · GEM ${info.card.card.gem}` : ''}
+                        {(ability.costSpec?.requiredExactGemSum !== undefined || isRm01021GemPayment) ? ` · GEM ${info.card.card.gem} (${info.card.card.gemColor ?? 'ไร้สี'})` : ''}
                       </span>
                     </span>
                   </button>

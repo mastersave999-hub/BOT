@@ -338,6 +338,10 @@ export function recomputeContinuousAuras(state: GameState): GameState {
 
       // Layer 1: Attached Modification Magic
       for (const att of avatar.attachedInstances || []) {
+        const attText = att.card.mainEffect ?? '';
+        if (/ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"|หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี/.test(attText)) {
+          continue;
+        }
         const parsedAtt = parseCardAbility(att.card);
         if (parsedAtt.powerMod !== 0) {
           auraMods.push({
@@ -474,6 +478,10 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'cc02_035_ecycle': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ เลือกการ์ดในนรก 1 ใบกลับใต้ Deck แล้วจั่ว 1 ใบ`;
     case 'bt12_017_juti': return `${source.name}: ทอยลูกเต๋า 1 ครั้งเพื่อรับผลตามแต้มคู่/คี่`;
     case 'bt12_016_hitter_summon': return `${source.name}: เนรเทศตัวเอง อัญเชิญ "ฮิมไลน์" จากนรก และสวมใส่ "สมบัติศักดิ์สิทธิ์" จาก Deck`;
+    case 'bt12_065_himlein_redirect': return `${source.name}: เปลี่ยนเป้าหมายการโจมตีมาที่ "ฮิมไลน์" แทน`;
+    case 'bt09_032_wendigo_hand_summon': return `${source.name}: อัญเชิญจากบนมือลงบน Avatar Zone ฝ่ายเรา`;
+    case 'bt09_032_wendigo_wipe': return `${source.name}: ฝ่ายตรงข้ามเลือกเก็บ Avatar 1 ใบ และส่งใบอื่นทุกใบลงนรก`;
+    case 'rm01_021_manao_hand_summon': return `${source.name}: อัญเชิญจากบนมือลงบน Avatar Zone ฝ่ายเรา`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -702,7 +710,14 @@ export function executeCardAbility(
     addEffect('นรก', { kind: 'summon_from_hell', playerId: actorId, instanceId: candidates[0].instanceId });
   }
   effectDefinitions.sort((left, right) => left.position - right.position);
-  const resolved = resolveEffectPlan(state, { actorId, sourceCardType: sourceCard.card.type, effects: effectDefinitions.map(item => item.effect) });
+  const sourceCardSymbol = calculateEffectiveSymbol(sourceCard) ?? undefined;
+  const resolved = resolveEffectPlan(state, {
+    actorId,
+    sourceCardType: sourceCard.card.type,
+    ...(sourceCardSymbol ? { sourceCardSymbol } : {}),
+    sourceInstanceId: sourceCard.instanceId,
+    effects: effectDefinitions.map(item => item.effect)
+  });
   if (!resolved.ok) {
     logs.push(`${sourceCard.card.name}: Effect Resolver ปฏิเสธผลทั้งหมด (${resolved.reason})`);
     return { state, logs };
