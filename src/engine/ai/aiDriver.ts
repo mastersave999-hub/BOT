@@ -545,6 +545,22 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
       return { opt, score: oppAv ? calculateNetPower(oppAv) * 10 + oppAv.card.cost : -Infinity };
     }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
     if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT10_003_CHOICE' && legalOptions.length > 1) {
+    const owner = state.players[pending.playerId];
+    const hasSeedInDeck = (owner?.deck ?? []).some(c => c.card.name.trim() === 'พี่ซี๊ด แก๊งขยะ');
+    const hasSeedOnBoardOrHand =
+      (owner?.avatarZone ?? []).some(c => (c.nameOverride ?? c.card.name).trim() === 'พี่ซี๊ด แก๊งขยะ') ||
+      (owner?.hand ?? []).some(c => c.card.name.trim() === 'พี่ซี๊ด แก๊งขยะ');
+    const hasBreakgateInDeck = (owner?.deck ?? []).some(c => c.card.name.trim() === 'เบรกเกต แก๊งขยะ');
+    const opt1 = legalOptions.find(opt => opt.index === 1);
+    const opt2 = legalOptions.find(opt => opt.index === 2);
+    if (opt1 && hasSeedInDeck && !hasSeedOnBoardOrHand) {
+      chosen = opt1;
+    } else if (opt2 && hasBreakgateInDeck) {
+      chosen = opt2;
+    } else if (opt1 && hasSeedInDeck) {
+      chosen = opt1;
+    }
   }
   const result = resolveModalChoice(
     state,
@@ -1968,6 +1984,7 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
     ...ai.constructZone.map(card => ({ card, zone: 'constructZone' as const })),
     ...ai.avatarZone.map(card => ({ card, zone: 'avatarZone' as const })),
     ...ai.magicZone.map(card => ({ card, zone: 'magicZone' as const })),
+    ...ai.hell.map(card => ({ card, zone: 'hell' as const })),
     ...(state.landMagicZone ? [{ card: state.landMagicZone, zone: 'landMagicZone' as const }] : [])
   ];
     for (const { card, zone } of sources) {

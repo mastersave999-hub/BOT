@@ -465,6 +465,15 @@ export interface PlayerState {
   };
   /** Derived continuous flag when opponent's active aura (e.g. BT10-045) keeps this player's top Deck card face-up. */
   topDeckFaceUp?: boolean;
+  /** Turn number during which this player cannot use any React Magic (e.g. BT02-006 คนรวย). */
+  reactMagicLockedTurn?: number;
+  /** Turn-scoped hand Cost modifiers (e.g. BT10-013 พี่เจมส์ แก๊งขยะ: Avatar "พี่บูม แก๊งขยะ" Cost -1 until end of turn). */
+  handCostModifiersThisTurn?: Array<{
+    nameIncludes: string;
+    exactName?: boolean;
+    delta: number;
+    expiresTurnNumber: number;
+  }>;
 }
 
 export interface PendingExitPrevention {
@@ -668,7 +677,8 @@ export interface PendingModalChoice {
     | 'CC01_050_CHOICE'
     | 'CC01_050_DISCARD_HAND'
     | 'CC01_050_SUMMON_MAGIC_ZONE'
-    | 'PRMO_153_TARGET';
+    | 'PRMO_153_TARGET'
+    | 'BT10_003_CHOICE';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;

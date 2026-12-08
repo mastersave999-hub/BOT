@@ -576,7 +576,19 @@ export function payCombatKeyword(state: GameState, attackerId: string, helperId:
   const battleContext = state.battleContext?.attackerInstanceId === attackerId
     ? { ...state.battleContext, unityHelpers: [...state.battleContext.unityHelpers, helperId] }
     : state.battleContext;
-  return { ...state, players, battleContext };
+  const next: GameState = { ...state, players, battleContext };
+  if (keyword === 'สามัคคี') {
+    const supporterCardName = helper.avatar.nameOverride ?? helper.avatar.card.name;
+    return appendGameEvents(next, [{
+      type: 'UNITE_APPLIED',
+      playerId: attacker.playerId,
+      attackerInstanceId: attackerId,
+      supporterInstanceId: helperId,
+      supporterCardName,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:UNITE_APPLIED:${attackerId}:${helperId}`
+    }]);
+  }
+  return next;
 }
 
 export function parseLinkPartnerNames(avatar: CardInstance): string[] {

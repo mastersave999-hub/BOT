@@ -452,6 +452,71 @@ export function resolveModalChoice(
         return recomputeContinuousEffects(next);
       }
 
+      if (pending.kind === 'BT10_003_CHOICE') {
+        const player = next.players[pending.playerId];
+        if (!player) return null;
+        const targetName = chosenOption.index === 1 ? 'พี่ซี๊ด แก๊งขยะ' : 'เบรกเกต แก๊งขยะ';
+        const normalizeName = (text: string) => text.replace(/\s+/g, ' ').trim();
+        const matches = player.deck.filter(card =>
+          card.card.type === 'Avatar' &&
+          normalizeName(card.card.name) === targetName
+        );
+        let foundCardId: string | undefined;
+        if (matches.length > 0) {
+          const chosen = pending.deckTargetId
+            ? matches.find(card => card.instanceId === pending.deckTargetId) ?? matches[0]
+            : matches[0];
+          const moved = moveCardBetweenZones(next, {
+            instanceId: chosen.instanceId,
+            actorId: pending.actorId,
+            destination: 'hand',
+            destinationPlayerId: getOriginalOwnerId(chosen),
+            effectMove: true
+          });
+          if (!moved.ok) return null;
+          next = moved.state;
+          foundCardId = chosen.instanceId;
+        }
+        const postPlayer = next.players[pending.playerId];
+        const deck = [...postPlayer.deck];
+        const random = deterministicModalRandom(
+          `${state.id}:${state.turnNumber}:${state.eventLog.length}:${state.stateRevision ?? 0}:bt10-003:${chosenOption.index}`
+        );
+        for (let index = deck.length - 1; index > 0; index -= 1) {
+          const swapIndex = Math.floor(random() * (index + 1));
+          [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
+        }
+        next = {
+          ...next,
+          players: { ...next.players, [pending.playerId]: { ...postPlayer, deck } }
+        };
+        const baseSeq = (state.gameEvents?.length ?? 0) + events.length;
+        events.push(
+          {
+            type: 'DECK_SEARCHED',
+            deckOwnerId: pending.playerId,
+            actorId: pending.actorId,
+            destination: 'hand',
+            ...(foundCardId ? { instanceId: foundCardId } : {}),
+            found: Boolean(foundCardId),
+            eventId: `${state.id}:${baseSeq}:bt10-003-search:${chosenOption.index}`
+          },
+          {
+            type: 'DECK_SHUFFLED',
+            playerId: pending.playerId,
+            cardCount: deck.length,
+            eventId: `${state.id}:${baseSeq + 1}:bt10-003-shuffle:${chosenOption.index}`
+          },
+          {
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'bt10_003_modal_search',
+            eventId: `${state.id}:${baseSeq + 2}:bt10-003-modal:${chosenOption.index}`
+          }
+        );
+        return recomputeContinuousEffects(next);
+      }
+
       if (pending.kind === 'BT09_032_KEEP_ONE') {
         const chosenCardId = pending.optionCardIds?.[chosenOption.index];
         if (!chosenCardId) return null;

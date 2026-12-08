@@ -177,11 +177,32 @@ export function restoreHiddenZonesFromCanonical(
     collect(knownPlayer.magicZone);
     collect(knownPlayer.hell);
     collect(knownPlayer.darkDimension);
+    const senderPlayer = canonical.players[senderPlayerId];
+    const senderInstances = new Map<string, (typeof knownPlayer.hand)[number]>();
+    if (senderPlayer) {
+      const collectSender = (cards: typeof senderPlayer.hand) => cards.forEach(card => senderInstances.set(card.instanceId, card));
+      collectSender(senderPlayer.hand);
+      collectSender(senderPlayer.deck);
+      collectSender(senderPlayer.avatarZone);
+      collectSender(senderPlayer.constructZone);
+      collectSender(senderPlayer.magicZone);
+      collectSender(senderPlayer.hell);
+      collectSender(senderPlayer.darkDimension);
+    }
     const restoreZone = (cards: typeof incomingPlayer.hand, forceFaceUp = false) => cards.map(card => {
       const known = knownInstances.get(card.instanceId);
-      return known
-        ? { ...known, isFaceUp: forceFaceUp ? true : card.isFaceUp }
-        : { ...card, card: HIDDEN_PRIVATE_CARD };
+      if (known) {
+        return { ...known, isFaceUp: forceFaceUp ? true : card.isFaceUp };
+      }
+      const transferredFromSender = senderInstances.get(card.instanceId);
+      if (transferredFromSender) {
+        return {
+          ...transferredFromSender,
+          controllerId: playerId,
+          isFaceUp: forceFaceUp ? true : card.isFaceUp
+        };
+      }
+      return { ...card, card: HIDDEN_PRIVATE_CARD };
     });
     players[playerId] = {
       ...incomingPlayer,

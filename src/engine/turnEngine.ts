@@ -102,7 +102,9 @@ export function executeDrawPhase(inputState: GameState): GameState {
         reactMagicBudget: { ownTurnRemaining: 1, opponentTurnRemaining: 1 },
         summonedAvatarNamesThisTurn: [],
         superAirOnlySummonUntilTurn: undefined,
-        extraNormalMagicUsesThisTurn: undefined
+        extraNormalMagicUsesThisTurn: undefined,
+        handCostModifiersThisTurn: [],
+        reactMagicLockedTurn: undefined
       }]))
     };
     const player = state.players[currentTurnPlayerId];

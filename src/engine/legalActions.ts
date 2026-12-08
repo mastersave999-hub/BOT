@@ -10,7 +10,7 @@ import type { AiEffectAst } from './ai/effectAst';
 import { analyzeAstClauseRequirements, isActivatedAstClause } from './ai/astEngineAdapter';
 import { getRuntimeExecutionMode, modeAllowsAutoExecution, peekRuntimeCompileStatus } from './ai/runtimeFallback';
 import { getVerifiedStaticAst, toRawAiEffectAst } from './ai/verifiedStaticAsts';
-import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName } from './layers';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -1685,6 +1685,145 @@ export function deriveLegalActivatedAbilities(
           maxCount: 2,
           candidateIds: sourceCard.attachedInstances.map(c => c.instanceId),
           promptTh: 'เลือกเนรเทศการ์ดที่สวมใส่อยู่ 2 ใบเพื่อยกเลิกความสามารถของฝ่ายตรงข้าม'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt02_006_rich_man_negate') {
+      if (player.hand.length < 1) {
+        results.push(buildBlocked('ต้องมีการ์ดบนมืออย่างน้อย 1 ใบเพื่อส่งให้อีกฝ่าย'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกการ์ดบนมือ 1 ใบส่งให้อีกฝ่ายเพื่อยกเลิกความสามารถนั้น (ห้ามใช้ React Magic เทิร์นนี้)'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt03_057_expensive_kingdom_search') {
+      const hasQualifyingOpponent = state.playerOrder.some(pid => {
+        if (pid === playerId || (state.eliminatedPlayerIds ?? []).includes(pid)) return false;
+        const opp = state.players[pid];
+        if (!opp) return false;
+        const totalCost = opp.avatarZone.reduce((sum, av) => sum + calculateEffectiveCost(av), 0);
+        return totalCost <= 4;
+      });
+      if (!hasQualifyingOpponent) {
+        results.push(buildBlocked('ผลรวม Cost ของ Avatar บน Avatar Zone ของฝ่ายตรงข้ามต้องเป็น 4 หรือน้อยกว่า'));
+        continue;
+      }
+      if (player.hand.length < 1) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือให้ทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกทิ้งการ์ดบนมือ 1 ใบเพื่อค้นหา "ราชาอาณาจักรของแพง  พระเจ้านิโคไล" จาก Deck'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt10_003_modal_search') {
+      if (player.hand.length < 1) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือให้ทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกทิ้งการ์ดบนมือ 1 ใบแล้วเลือกปฏิบัติ (ค้นหา พี่ซี๊ด แก๊งขยะ หรือ เบรกเกต แก๊งขยะ)'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt10_032_hell_summon') {
+      const summonedTrashGang = (player.summonedAvatarNamesThisTurn ?? []).some(name => name.includes('แก๊งขยะ'));
+      if (!summonedTrashGang) {
+        results.push(buildBlocked('ต้องอัญเชิญ Avatar "แก๊งขยะ" ในเทิร์นนี้ก่อน'));
+        continue;
+      }
+      const hasZeedOnField = player.avatarZone.some(av =>
+        (av.nameOverride ?? av.card.name).replace(/\s+/g, ' ').trim() === 'พี่ซี๊ด แก๊งขยะ'
+      );
+      if (hasZeedOnField) {
+        results.push(buildBlocked('บน Avatar Zone ฝ่ายเรามี Avatar "พี่ซี๊ด แก๊งขยะ" อยู่แล้ว'));
+        continue;
+      }
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const summonErr = validateAvatarSummonRules(state, playerId, sourceCard, {
+        fromZone: 'hell',
+        viaSourceCardId: sourceCard.instanceId
+      });
+      if (summonErr) {
+        results.push(buildBlocked(summonErr));
+        continue;
+      }
+      if (player.hand.length < 1) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือให้ทิ้ง'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกทิ้งการ์ดบนมือ 1 ใบเพื่ออัญเชิญ "พี่ซี๊ด แก๊งขยะ" จากนรก'
         },
         targetSpec: null
       });

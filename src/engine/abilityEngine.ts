@@ -495,6 +495,14 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'bt09_032_wendigo_hand_summon': return `${source.name}: อัญเชิญจากบนมือลงบน Avatar Zone ฝ่ายเรา`;
     case 'bt09_032_wendigo_wipe': return `${source.name}: ฝ่ายตรงข้ามเลือกเก็บ Avatar 1 ใบ และส่งใบอื่นทุกใบลงนรก`;
     case 'rm01_021_manao_hand_summon': return `${source.name}: อัญเชิญจากบนมือลงบน Avatar Zone ฝ่ายเรา`;
+    case 'bt02_006_rich_man_negate': return `${source.name}: ให้การ์ดบนมือ 1 ใบแก่อีกฝ่าย ยกเลิกความสามารถของการ์ดนั้น (และไม่สามารถใช้ React Magic ได้ในเทิร์นนี้)`;
+    case 'bt03_057_expensive_kingdom_search': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ ค้นหา "ราชาอาณาจักรของแพง  พระเจ้านิโคไล" จาก Deck ขึ้นมือแล้วสับ Deck`;
+    case 'bt10_003_modal_search': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ เลือกปฏิบัติค้นหา "พี่ซี๊ด แก๊งขยะ" หรือ "เบรกเกต แก๊งขยะ" จาก Deck ขึ้นมือ`;
+    case 'bt10_003_unite_buff': return `${source.name}: ได้รับ สามัคคี จาก พี่ซี๊ด แก๊งขยะ — Avatar "แก๊งขยะ" ทุกใบบนสนามเรา POWER +1`;
+    case 'bt10_013_juti': return `${source.name}: จุติ ค้นหา "พี่บูม แก๊งขยะ" จาก Deck ขึ้นมือและสับ Deck (Cost บนมือ -1 จนจบเทิร์น)`;
+    case 'bt10_013_unite_summon': return `${source.name}: ได้รับ สามัคคี จาก พี่ซี๊ด แก๊งขยะ — อัญเชิญ Avatar "แก๊งขยะ" ชื่อแตกต่างกันจากนรกสูงสุด 2 ใบ`;
+    case 'bt10_032_hell_summon': return `${source.name}: ทิ้งมือ 1 ใบ อัญเชิญ "พี่ซี๊ด แก๊งขยะ" จากนรก`;
+    case 'bt10_047_unite_wake': return `${source.name}: ได้รับ สามัคคี จาก พี่ซี๊ด แก๊งขยะ — เปลี่ยนสภาพ Avatar ใบนี้เป็นสภาพตื่น`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -870,7 +878,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
       !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal')) &&
-      !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza')) &&
+      !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza' || effect.kind === 'bt10_003_modal_search')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
         effect.kind === 'bt11_003_negate_opponent_ability' ||

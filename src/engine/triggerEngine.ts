@@ -121,6 +121,7 @@ function eventSubjectId(event: GameEvent): string | undefined {
   const instanceId = (event as { instanceId?: unknown }).instanceId;
   if (typeof instanceId === 'string') return instanceId;
   if (event.type === 'ATTACK_DECLARED' || event.type === 'BATTLE_ENDED') return event.attackerId;
+  if (event.type === 'UNITE_APPLIED') return event.attackerInstanceId;
   if (event.type === 'ATTACK_TARGET_CONFIRMED') return event.targetId;
   return undefined;
 }
@@ -168,6 +169,17 @@ function bindTriggerEffectsForEvent(ability: TriggerAbility, event: GameEvent): 
         ...nextEffect,
         destroyedByActorId: event.actorId,
         ...(event.sourceCardName ? { destroyedByCardName: event.sourceCardName } : {})
+      };
+    }
+    if (
+      event.type === 'UNITE_APPLIED' &&
+      (nextEffect.kind === 'bt10_003_unite_buff' ||
+        nextEffect.kind === 'bt10_013_unite_summon' ||
+        nextEffect.kind === 'bt10_047_unite_wake')
+    ) {
+      nextEffect = {
+        ...nextEffect,
+        supporterCardName: event.supporterCardName
       };
     }
     return nextEffect;

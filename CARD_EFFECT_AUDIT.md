@@ -43,6 +43,21 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.6 — Complete Real Deck Certification #5 ("แก๊งขยะฟูล / Trash Gang", 30 / 30 = 100% Auto 0ms — 27 Tier 1 + 3 Tier 2 Static AST)
+
+- **Deck Readiness (30 unique printIds across 55-card deck — 50 Main + 5 LIFE):**
+  - **30 / 30 unique printIds (100%) / 55 / 55 cards** execute synchronously at **0ms / Zero-API** (**27** Tier 1 `ENGINE_VERIFIED` + **3** Tier 2 `AUTO_VERIFIED` Static AST: `BT01-036`, `BT04-044`, `BT09-003`), preserving strict 1-to-1 registry parity (`VERIFIED_AI_CARD_REGISTRY` = `81`, `VERIFIED_STATIC_AST_REGISTRY` = `81`), `EFFECT_COMPILER_PROMPT_VERSION = '9'`, `AI_EFFECT_AST_SCHEMA_VERSION = '1'`, synchronous `triggerEngine.ts`, and untouched Phase 11.1 `checkSemanticCompleteness`.
+  - **All 6 previously `MANUAL` cards upgraded to Tier 1 (`VERIFIED_WORKING` / `ENGINE_VERIFIED`) + `BT10-074` Cost-0 runtime enforcement:**
+    - Shared synchronous `UNITE_APPLIED` event (`gameEvents.ts`, `combatKeywords.ts`, `triggerEngine.ts`, `cardTextAdapter.ts`): emitted in `payCombatKeyword` when `keyword === 'สามัคคี'` so Unite-reactive Avatar triggers (`BT10-003`, `BT10-013`, `BT10-047`) resolve deterministically with supporter identity (`supporterCardName`).
+    - `BT02-006` (`คนรวย`): OPT reactive Avatar ability during opponent `MAGIC_CAST` / `ABILITY_USED` reaction window giving 1 own hand card to opponent's hand (preserving `originalOwnerId` and canonical restoration in `multiplayer.ts`), cancelling the pending Magic/Ability, and locking controller's React Magic usage for the rest of the turn (`reactMagicLockedTurn`, enforced ahead of `reactQuotaExempt` so even `BT05-058` is blocked).
+    - `BT03-057` (`อาณาจักรของแพง`): repeatable Main Phase Land activation gated on opponent Avatar Zone total `calculateEffectiveCost <= 4`, discarding 1 hand card to search `"ราชาอาณาจักรของแพง  พระเจ้านิโคไล"` (`BT03-028`, whitespace-normalized) from Deck to hand with deterministic shuffle.
+    - `BT10-003` (`พี่บูม แก๊งขยะ`): OPT discard-1 modal search (`BT10_003_CHOICE`: Option 1 `"พี่ซี๊ด แก๊งขยะ"` / Option 2 `"เบรกเกต แก๊งขยะ"`, wired in `modalChoice.ts`, `aiDriver.ts`, `multiplayer.ts`) + `UNITE_APPLIED` trigger from `"พี่ซี๊ด แก๊งขยะ"` granting permanent `+1 POWER` to all own `"แก๊งขยะ"` Avatars.
+    - `BT10-013` (`พี่เจมส์ แก๊งขยะ`): `จุติ` searching `"พี่บูม แก๊งขยะ"` from Deck to hand and applying turn-scoped `-1` hand Cost reduction (`handCostModifiersThisTurn` in `gameRules.ts` / `turnEngine.ts`) + `UNITE_APPLIED` trigger from `"พี่ซี๊ด แก๊งขยะ"` opening `pendingHellChoice` (`uniqueNamesOnly: true`, `excludeExactName: 'พี่เจมส์ แก๊งขยะ'`) to summon up to 2 distinct `"แก๊งขยะ"` Avatars awake.
+    - `BT10-032` (`พี่ซี๊ด แก๊งขยะ`): `สามัคคี` + OPT Hell-activated ability (including AI Hell activation in `aiDriver.ts`) gated on same-turn `"แก๊งขยะ"` `AVATAR_SUMMONED` event and absence of `"พี่ซี๊ด แก๊งขยะ"` on Avatar Zone, discarding 1 hand card to summon itself awake.
+    - `BT10-047` (`เบรกเกต แก๊งขยะ`): `UNITE_APPLIED` trigger from `"พี่ซี๊ด แก๊งขยะ"` immediately waking itself (`isRested: false`).
+    - `BT10-074` (`ZeedZad Server`): enforced `#` Cost-0 rule in `getEffectiveCost` (`isZeedZadCostZero` requiring `>= 2` distinct-named `"แก๊งขยะ"` Avatars on Avatar Zone) alongside existing continuous `ลูกฮึด` aura.
+- Verified in `tests/phase13_6Deck5TrashGangCertification.test.ts`.
+
 ## Phase 13.5 — Complete Real Deck Certification #4 ("ภาคีมะม่วง / Mango Order", 31 / 31 = 100% Tier 1 `VERIFIED_WORKING`)
 
 - **Deck Readiness (31 unique printIds across 55-card deck — 50 Main + 5 LIFE; `PRMO-153` covers both `PRMO-153-A` & `PRMO-153-B`):**

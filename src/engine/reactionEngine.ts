@@ -570,6 +570,9 @@ export function getReactionEligibility(
   if (isHospitalRestrictedThisTurn(state, playerId, card.name)) {
     return { eligible: false, reason: `"${card.name}" ขึ้นมือจาก "โรงบาล" — ไม่สามารถใช้งานได้ในเทิร์นนี้`, treatedAsReact: false };
   }
+  if (player?.reactMagicLockedTurn === state.turnNumber) {
+    return { eligible: false, reason: 'ในเทิร์นนี้เราไม่สามารถใช้ React Magic ได้ (ผลจาก "คนรวย")', treatedAsReact: false };
+  }
   // "อย่าให้มีครั้งที่ 2" (BT05-058 / KD02-017): usable even when React Magic was already used
   // this turn; its own shared once-per-turn limit is tracked through triggerUsage instead.
   const reactQuotaExempt = isRepeatReactExemptCard(card);
@@ -760,6 +763,28 @@ function hasEligibleReactiveFieldOrHandAbility(
         return !(state.triggerUsage ?? []).includes(usageKey);
       });
       if (hasQuickNegate) return true;
+    }
+    // 3b) BT02-006 คนรวย: any-turn OPT ability negation by giving 1 hand card to opponent.
+    if (player.hand.length >= 1) {
+      const hasRichManNegate = player.avatarZone.some(avatar => {
+        if (avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+          return false;
+        }
+        const parsed = parseCardText(avatar.card);
+        const activatedClauses = parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED');
+        const actIndex = activatedClauses.findIndex(clause =>
+          clause.effects.some(effect => effect.kind === 'bt02_006_rich_man_negate')
+        );
+        if (actIndex === -1) return false;
+        const clauseIndex = parsed.clauses.findIndex(clause =>
+          clause.timing.mode === 'ACTIVATED' &&
+          clause.effects.some(effect => effect.kind === 'bt02_006_rich_man_negate')
+        );
+        const cardTextKey = `${state.turnNumber}:${playerId}:${avatar.instanceId}:card-text:${actIndex}`;
+        const legacyKey = `${state.turnNumber}:${playerId}:${avatar.instanceId}:text-activate:${clauseIndex}`;
+        return !(state.triggerUsage ?? []).includes(cardTextKey) && !(state.triggerUsage ?? []).includes(legacyKey);
+      });
+      if (hasRichManNegate) return true;
     }
   }
 

@@ -45,6 +45,19 @@ export function isTalkShowCostZero(state: Pick<GameState, 'players' | 'playerOrd
     !!state.players[playerId]?.avatarZone.some(avatar => avatar.card.name.includes('พี่หน่วง'));
 }
 
+/** "ZeedZad Server" (BT10-074): Cost becomes 0 when controlling 2+ distinct-name "แก๊งขยะ" Avatars on Avatar Zone. */
+export function isZeedZadCostZero(state: Pick<GameState, 'players' | 'playerOrder'>, playerId: string, card: CardInstance): boolean {
+  const isZeedZad = card.card.printId === 'BT10-074' ||
+    /ถ้าเรามี\s*["“]แก๊งขยะ["”]\s*ชื่อแตกต่างกัน\s*2\s*ใบหรือมากกว่า\s*อยู่บน\s*Avatar Zone\s*ฝ่ายเรา\s*Cost\s*ของการ์ดใบนี้จะเท่ากับ\s*0/.test(card.card.mainEffect ?? '');
+  if (!isZeedZad) return false;
+  const trashGangNames = new Set(
+    (state.players[playerId]?.avatarZone ?? [])
+      .filter(avatar => cardMatchesName(avatar, 'แก๊งขยะ', false))
+      .map(avatar => normalizeCardNameText(getEffectiveCardName(avatar)).replace(/\s+/g, ' ').trim())
+  );
+  return trashGangNames.size >= 2;
+}
+
 /** Effective field name (e.g. "ข้ารับใช้ของ มนุษย์ดาว R18" override when relocated). */
 export function getEffectiveCardName(card: Pick<CardInstance, 'card' | 'nameOverride'>): string {
   return card.nameOverride ?? card.card.name;
@@ -108,7 +121,7 @@ export function validateAvatarSummonRules(
 
 /** Effective summon Cost of a hand card, applying active continuous Land Magic auras and emblem cost reductions. */
 export function getEffectiveCost(
-  state: Pick<GameState, 'landMagicZone' | 'players' | 'playerOrder'>,
+  state: Pick<GameState, 'landMagicZone' | 'players' | 'playerOrder'> & { turnNumber?: number },
   playerId: string,
   card: CardInstance,
   options: { magicZoneDiscount?: number } = {}
@@ -118,16 +131,27 @@ export function getEffectiveCost(
   if (isBankCouncilActive(state, playerId) && isBankCouncilDiscountedAvatar(card.card)) {
     cost = Math.max(0, cost - 1);
   }
-  if (isTalkShowCostZero(state, playerId, card)) {
+  if (isTalkShowCostZero(state, playerId, card) || isZeedZadCostZero(state, playerId, card)) {
     cost = 0;
   }
   const rules = state.players[playerId]?.costReductionRules ?? [];
   if (card.card.type === 'Avatar') {
-    const normalizedName = normalizeCardNameText(card.card.name);
+    const normalizedName = normalizeCardNameText(card.card.name).replace(/\s+/g, ' ').trim();
     for (const rule of rules) {
       if (normalizedName.includes(normalizeCardNameText(rule.nameMatch))) {
         const floor = Math.min(cost, rule.minCost);
         cost = Math.max(floor, cost - rule.amount);
+      }
+    }
+    const turnMods = state.players[playerId]?.handCostModifiersThisTurn ?? [];
+    for (const mod of turnMods) {
+      if (state.turnNumber !== undefined && mod.expiresTurnNumber < state.turnNumber) continue;
+      const targetNorm = normalizeCardNameText(mod.nameIncludes).replace(/\s+/g, ' ').trim();
+      const matched = mod.exactName
+        ? normalizedName === targetNorm
+        : cardMatchesName(card, mod.nameIncludes, false);
+      if (matched) {
+        cost = Math.max(0, cost + mod.delta);
       }
     }
   }
@@ -337,6 +361,9 @@ export function validateMagicPlay(
   if (state.pendingHellChoice) return 'A Hell recovery choice is pending';
   if (state.pendingModalChoice) return 'A Modal choice is pending';
   if (subtype === 'React') {
+    if (player.reactMagicLockedTurn === state.turnNumber) {
+      return 'ในเทิร์นนี้เราไม่สามารถใช้ React Magic ได้ (ผลจาก "คนรวย")';
+    }
     if (convertedNormalToReact && (state.currentPhase !== 'BATTLE' || state.reactionWindow)) return 'Converted Normal Magic may only use React timing during your Battle Phase';
     if (!convertedNormalToReact && !state.reactionWindow) return 'React Magic requires a valid response window';
   } else {
@@ -648,7 +675,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -704,6 +731,8 @@ export interface ZoneMoveRequest {
   skipExitPrevention?: boolean;
   /** Internal continuation after destruction replacement/redirect has already been resolved. */
   skipReplacement?: boolean;
+  /** Explicit card effect transferring a card into another player's hand (e.g. BT02-006 คนรวย) while preserving originalOwnerId. */
+  allowHandTransfer?: boolean;
   /** Exact payment metadata for the summon trigger (Rule Book 3.2 p.7). */
   exactGemPaid?: boolean;
   /** Whether Cost was paid to summon this Avatar (e.g. BT02-012 "อัญเชิญลงสนามแบบจ่ายCost"). */
@@ -881,7 +910,9 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   if (request.destination !== 'landMagicZone' && request.destination !== 'removedFromGame' && !state.players[destinationPlayerId]) {
     return { ok: false, state, reason: 'Destination player does not exist' };
   }
-  if ((request.destination === 'hell' || request.destination === 'hand' || request.destination === 'deck' || request.destination === 'darkDimension') && destinationPlayerId !== originalOwnerId) {
+  const isAuthorizedHandTransfer =
+    request.destination === 'hand' && Boolean(request.allowHandTransfer) && Boolean(request.effectMove);
+  if ((request.destination === 'hell' || request.destination === 'hand' || request.destination === 'deck' || request.destination === 'darkDimension') && destinationPlayerId !== originalOwnerId && !isAuthorizedHandTransfer) {
     return { ok: false, state, reason: 'Card must return to its original owner’s destination zone' };
   }
   const players = { ...state.players };
@@ -935,7 +966,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         card: card.originalCardBeforeTransform,
         originalCardBeforeTransform: undefined
       } : {}),
-      controllerId: originalOwnerId,
+      controllerId: isAuthorizedHandTransfer ? destinationPlayerId : originalOwnerId,
       isRested: false,
       layerModifiers: [],
       nameOverride: undefined,
