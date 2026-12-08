@@ -288,7 +288,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     // and attack-only Modifications (e.g. BT06-056 เท่ระเบิด !!!!) whose POWER text is not a static Layer 1 buff.
     if (/หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี|ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"/.test(text)) continue;
     let powerMod = cardPowerMod(attached);
-    const conditionalPower = text.match(/ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้คือ\s*["“]([^"”]+)["”][\s\S]{0,60}?POWER\s*([+-])\s*(\d+)\s*แทน/u);
+    const conditionalPower = text.match(/ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้(?:คือ|ชื่อ)\s*["“]([^"”]+)["”][\s\S]{0,60}?POWER\s*([+-])\s*(\d+)\s*แทน/u);
     if (conditionalPower && target.card.name.includes(conditionalPower[1])) {
       powerMod = Number(conditionalPower[3]) * (conditionalPower[2] === '-' ? -1 : 1);
     }

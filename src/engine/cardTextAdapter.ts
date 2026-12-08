@@ -881,7 +881,11 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     exactPrmo140MagicZone || exactPrmo140Juti || exactPrmo140Act || exactPrmo153Juti ||
     exactBt02006RichMan || exactBt03057ExpensiveKingdom || exactBt10003ModalHeader || exactBt10003UniteBuff ||
     exactBt10013Juti || exactBt10013UniteSummon || exactBt10032HellSummon || exactBt10047UniteWake;
-  const natInherent = exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
+  // "GHD โคลค" (KD04-015): inherent symbol-lock enforced by layers.calculateEffectiveSymbol.
+  const exactKd04015 = /^Avatar\s*ที่สวมใส่การ์ดใบนี้\s*จะไม่ถูกเปลี่ยน\s*Symbol$/u.test(source);
+  // "ยานเกราะผู้กล้า : ไดบาเรีย" (KD04-005): summon-cost draw hook lives in gameRules.applySummonCostHooks.
+  const exactKd04005 = /^ถ้าการ์ดใบนี้ถูกใช้เป็น Cost ในการอัญเชิญ\s*:\s*จั่วการ์ด\s*1\s*ใบ$/u.test(source);
+  const natInherent = exactKd04005 || exactKd04015 || exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
     exactBt11024 || exactBt11033Scout || exactBt11057 || exactCc02011Header || exactSd06014 || starterEffectHandled;
@@ -996,7 +1000,7 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   const effects: CardTextEffect[] = [];
   const unresolved: string[] = [];
   const selfPresenceCondition = /ตราบเท่า(?:ที่)?\s*(?:Avatar\s+|Construct\s+|การ์ด)?(?:ใบนี้|ตัวนี้)?\s*อยู่บน\s*(?:Avatar|Construct)\s*Zone/.test(source);
-  const attachedNameCondition = /ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้คือ\s*["“][^"”]+["”]\s*POWER\s*[+-]\s*\d+\s*แทน/u.test(source);
+  const attachedNameCondition = /ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้(?:คือ|ชื่อ)\s*["“][^"”]+["”]\s*POWER\s*[+-]\s*\d+\s*แทน/u.test(source);
   const supportedConstructContinuousCondition =
     /ตราบเท่าที่\s*Avatar Zone\s*เรา\s*มี\s*["“][^"”]+["”]\s*หรือ\s*["“][^"”]+["”]\s*\d+\s*ใบ\s*ขึ้นไป/.test(source) ||
     /ถ้าบน\s*Avatar Zone\s*ฝ่ายเรามี\s*วอเตอร์แมน\s*การ์ดใบนี้จะไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้/.test(source) ||
@@ -1148,7 +1152,9 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     const setPower = part.match(/POWER\s*(?:เท่ากับ|เป็น)\s*(\d+)\b/i);
     const symbolChange = part.match(/เปลี่ยน\s*Symbol(?:\s+ของ\s+Avatar\s+[^\s,]+)?\s*(?:เป็น)?\s*([^,;]+?)(?:\s+จนจบ(?:การต่อสู้|การโจมตี|เทิร์น)|\s+จนถึง Draw Phase ถัดไป|$)/i);
     const search = part.match(/นำ\s+(Avatar|Construct|Magic)\s+ชื่อ\s+(?:\"([^\"]+)\"|([^\s]+(?:\s+[^\s]+)*?))\s+(\d+)\s*ใบจาก\s+Deck\s+ขึ้นมือ(?:\s+หลังจากนั้นสับ\s+Deck)?/i);
-    const recovery = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:นำ|เลือก(?:หยิบ)?|เนรเทศ)\s+(?:(Normal|Modification|React|Land)\s+)?(Avatar|Construct|Magic)\s*(?:ชื่อ\s*)?([\s\S]*?)\s*(?:ได้สูงสุด\s*)?(\d+)\s*ใบ\s*จาก\s*(?:ใน)?\s*นรก(?:เรา|ฝ่ายเรา|ของฝ่ายเรา)?\s*(ขึ้นมือ|กลับขึ้นมือ|กลับเข้า\s*Deck|ไว้บนสุดของ\s*Deck|ไว้ใต้\s*Deck|เนรเทศ)?$/i);
+    // BT11-075: "{mod}" icon shorthand + trailing zone phrase → canonical recover phrase.
+    const recoveryPart = part.replace(/นำ\s*\{mod\}\s*ในนรกเรา\s*1\s*ใบ/u, 'นำ Modification Magic 1 ใบ จากนรกเรา');
+    const recovery = recoveryPart.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:นำ|เลือก(?:หยิบ)?|เนรเทศ)\s+(?:(Normal|Modification|React|Land)\s+)?(Avatar|Construct|Magic)\s*(?:ชื่อ\s*)?([\s\S]*?)\s*(?:ได้สูงสุด\s*)?(\d+)\s*ใบ\s*จาก\s*(?:ใน)?\s*นรก(?:เรา|ฝ่ายเรา|ของฝ่ายเรา)?\s*(ขึ้นมือ|กลับขึ้นมือ|กลับเข้า\s*Deck|ไว้บนสุดของ\s*Deck|ไว้ใต้\s*Deck|เนรเทศ)?$/i);
     // Composite deck-list mechanics ("โหนกระแส" deck) resolved before the
     // single-operation chain below.
     const deckOrHellSearch = part.match(/นำ\s*"([^"]+)"\s*จาก\s*Deck\s*หรือ\s*นรก\s*(\d+)\s*ใบขึ้นมือ/);
@@ -1158,7 +1164,8 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     const suppressReady = /จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี/.test(part);
     const bounceFromMagicZone = /Magic Zone/.test(part) && /กลับขึ้นมือ/.test(part) && /Avatar/.test(part);
     const relocateMagicZone = /Magic Zone/.test(part) && /เข้าสู่|มาไว้ที่/.test(part) && /Avatar|การ์ด/.test(part) && !/กลับขึ้นมือ/.test(part);
-    const sendAttackerToHell = /ส่ง\s*Avatar[^:]*ลงนรก/.test(part);
+    // ODY1-084 เจ้ากล้าดียังไง: "เลือก Avatar ที่ประกาศโจมตีและส่งลงนรก" is the same attacker-to-Hell effect as BT01-039.
+    const sendAttackerToHell = /ส่ง\s*Avatar[^:]*ลงนรก/.test(part) || /^เลือก\s*Avatar\s*ที่ประกาศโจมตีและส่งลงนรก$/u.test(part);
     const grantInPart = part.match(/ได้รับ\s*(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)/);
     if (deckOrHellSearch) {
       effects.push({ kind: 'search_deck_or_hell_to_hand', cardType: 'Construct', name: createNameReference(deckOrHellSearch[1].trim(), true), count: Number(deckOrHellSearch[2]) });
@@ -2700,6 +2707,7 @@ export function parseCardText(card: Card): CardTextAdapterResult {
   const recognizedRuleTexts = ruleTexts.filter(text =>
     /สามารถใช้การ์ด อย่าให้มีครั้งที่ 2 ได้ 1 ใบ ต่อเทิร์น เท่านั้น/.test(text) ||
     /ไม่สามารถใช้การ์ดใบนี้ได้ในเทิร์นแรกสุดของเกม/.test(text) ||
+    /การ์ดใบนี้ใช้เป็น Cost การอัญเชิญได้เฉพาะ\s*Avatar\s*\{\s*Symbol\s+[^}]+\}\s*ที่มีสีของ Avatar เป็นสี\S+\s*เท่านั้น/.test(text) ||
     /เราสามารถควบคุม\s*[^#\n]+\s*ใน\s*Avatar Zone\s*ได้เพียง\s*1\s*ใบเท่านั้น/.test(text) ||
     /Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(text) ||
     /Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก(?:จาก)?\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(text) ||

@@ -112,7 +112,9 @@ export function checkModificationEquip(
     (!restriction.names?.length || restriction.names.some(name => candidateNames.some(candidate => name.quoted
       ? (matchesQuotedWordSequence(candidate, name.value) || (name.value === 'ทหาร' && candidate.includes('ทหาร')))
       : candidate.trim() === name.value))) &&
-    (!restriction.symbol || effectiveSymbol.includes(restriction.symbol)) &&
+    (!restriction.symbol || effectiveSymbol.includes(restriction.symbol) ||
+      // Printed "เครื่องจักร" (KD04-014/015) is the machine Symbol stored as "หุ่นยนต์".
+      (restriction.symbol === 'เครื่องจักร' && effectiveSymbol.includes('หุ่นยนต์'))) &&
     (!restriction.color || normalizeColorToken(effectiveColor) === normalizeColorToken(restriction.color)) &&
     (restriction.costAtMost === undefined || effectiveCost <= restriction.costAtMost) &&
     (restriction.costAtLeast === undefined || effectiveCost >= restriction.costAtLeast) &&

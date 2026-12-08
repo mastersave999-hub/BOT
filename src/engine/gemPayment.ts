@@ -122,6 +122,20 @@ export function getGemPaymentCardUnavailableReason(
     return 'การ์ดประเภทนี้ไม่สามารถใช้จ่าย GEM Cost ได้';
   }
 
+  // "ไดบาเรีย" (KD04-005): "#การ์ดใบนี้ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {Symbol X} ที่มีสีของ Avatar เป็นสี Y เท่านั้น"
+  const costOnly = (paymentCard.card.mainEffect ?? '').match(
+    /การ์ดใบนี้ใช้เป็น Cost การอัญเชิญได้เฉพาะ\s*Avatar\s*\{\s*Symbol\s+([^}]+)\}\s*ที่มีสีของ Avatar เป็นสี(\S+?)\s*เท่านั้น/u
+  );
+  if (costOnly) {
+    const requiredSymbol = costOnly[1].trim();
+    const requiredColor = costOnly[2].trim();
+    if (targetCard.card.type !== 'Avatar' ||
+      !(targetCard.symbolOverride ?? targetCard.card.symbol ?? '').includes(requiredSymbol) ||
+      (targetCard.card.color ?? '').trim() !== requiredColor) {
+      return `${paymentCard.card.name} ใช้เป็น Cost ได้เฉพาะ Avatar {Symbol ${requiredSymbol}} สี${requiredColor}`;
+    }
+  }
+
   const gem = getEffectiveGemValue(paymentCard, targetCard);
   if (!Number.isFinite(gem) || gem < 1) return 'GEM 0 ไม่สามารถใช้จ่าย Cost ได้';
 

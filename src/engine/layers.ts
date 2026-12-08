@@ -13,7 +13,9 @@ export function calculateEffectiveSymbol(avatar: CardInstance): string | null {
   const modifiers = [...avatar.layerModifiers]
     .filter(modifier => modifier.symbolMod !== undefined || modifier.symbolNullified)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  const overridden = modifiers.reduce<string | null>(
+  // "GHD โคลค" (KD04-015): an Avatar wearing it cannot have its Symbol changed.
+  const symbolLocked = avatar.attachedInstances.some(att => /Avatar\s*ที่สวมใส่การ์ดใบนี้\s*จะไม่ถูกเปลี่ยน\s*Symbol/u.test(att.card.mainEffect ?? ''));
+  const overridden = symbolLocked ? baseSymbol : modifiers.reduce<string | null>(
     (symbol, modifier) => (modifier.symbolNullified ? null : (modifier.symbolMod ?? symbol)),
     baseSymbol
   );

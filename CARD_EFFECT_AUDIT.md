@@ -88,6 +88,13 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
     - `BT09-032` (`วินดิโก้`): `#` summon restriction (`validateAvatarSummonRules`), opponent 3rd+ summon hand-activation (`bt09_032_wendigo_hand_summon`), synchronous on-summon trigger (`bt09_032_wendigo_wipe`) opening opponent-authorized Zero-Leak `BT09_032_KEEP_ONE` modal (`modalChoice.ts`, `multiplayer.ts`, `aiDriver.ts`) sending all other opponent Avatars to Hell (`playerMandated: true`).
     - `RM01-021` (`จ่ามะนาวแขนเหล็ก`): multi-keyword line support (`โล่มนุษย์ สามัคคี` in `cardTextAdapter.ts`), post-destruction (`AVATAR_DESTROYED` & `AVATAR_DESTROYED_IN_BATTLE`) hand activation (`rm01_021_manao_hand_summon`) when own Cost `<= 3` `"จ่ามะนาว"` is destroyed, with Critical free summon or `rm01_021_gem_payment` GEM validation (`legalActions.ts`, `Phase5Modals.tsx`, `aiDriver.ts`).
 - Verified in `tests/phase13_4bFreelanceRemaining5.test.ts` and `tests/phase13_4FreelanceDeckCertification.test.ts`.
+## Phase 13.8 — Real Deck Certification #4 ("ไมเกรน 5 ชนิด อิโบล่า ไบโพล่า และ แคนเซอร์", 22 / 31 unique printIds certified, 9 `MANUAL` fail-closed)
+
+- 31 unique printIds (26 Main + 5 LIFE), all present in `cards_clean.json` (0 missing).
+- Before: 17 certified (15 `ENGINE_VERIFIED` + 2 `AUTO_VERIFIED`: BT06-031, SD07-017). Newly certified Tier 1 (5): `BT11-075`, `KD04-005`, `KD04-013` (+ reprint `BT03-051`), `KD04-015`, `ODY1-084`. After: 22 / 31.
+- Left `MANUAL` (bespoke, no safe generic path): `CC01-045`, `CC03-004`, `CC03-049`, `KD04-001`, `KD04-004`, `KD04-012`, `KD04-014`, `KD04-017`, `RM01-011`.
+- Tier 2 Static AST registry untouched: 81 / 81 1-to-1 parity; `EFFECT_COMPILER_PROMPT_VERSION = '9'`, `AI_EFFECT_AST_SCHEMA_VERSION = '1'` unchanged.
+- Verified in `tests/phase13_8DeckMigraineCertification.test.ts`.
 
 ## Phase 13.4 — Lean Real Deck Certification #3 ("ฟรีแลนซ์ ห้ามป่วย ห้ามพัก ห้ามรักฮิมไลน์", 23 / 28 `VERIFIED_WORKING`)
 

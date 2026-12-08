@@ -1544,6 +1544,27 @@ export function applySummonCostHooks(
     }
   }
 
+  // "ยานเกราะผู้กล้า : ไดบาเรีย" (KD04-005): เมื่อการ์ดใบนี้ถูกใช้เป็น Cost ในการอัญเชิญ : จั่วการ์ด 1 ใบ
+  for (const daibaria of paidCards.filter(card => card.card.printId === 'KD04-005' ||
+    /ถ้าการ์ดใบนี้ถูกใช้เป็น Cost ในการอัญเชิญ\s*:\s*จั่วการ์ด\s*1\s*ใบ/.test(card.card.mainEffect ?? ''))) {
+    const top = nextState.players[actorId]?.deck[0];
+    if (!top) {
+      logs.push(`${daibaria.card.name}: Deck ว่าง — ไม่มีการ์ดให้จั่ว`);
+      continue;
+    }
+    const drawn = moveCardBetweenZones(nextState, {
+      instanceId: top.instanceId,
+      actorId,
+      destination: 'hand',
+      destinationPlayerId: actorId,
+      effectMove: true
+    });
+    if (drawn.ok) {
+      nextState = drawn.state;
+      logs.push(`${daibaria.card.name}: จั่วการ์ด 1 ใบ`);
+    }
+  }
+
   return { state: nextState, logs };
 }
 
