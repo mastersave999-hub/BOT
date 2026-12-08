@@ -305,7 +305,20 @@ export type EffectDefinition =
   | { kind: 'bt12_065_himlein_redirect'; playerId: string; targetId: string }
   | { kind: 'bt09_032_wendigo_hand_summon'; playerId: string; sourceInstanceId: string }
   | { kind: 'bt09_032_wendigo_wipe'; playerId: string; sourceInstanceId?: string; opponentPlayerId?: string; keepAvatarId?: string }
-  | { kind: 'rm01_021_manao_hand_summon'; playerId: string; sourceInstanceId: string; paymentIds?: string[] };
+  | { kind: 'rm01_021_manao_hand_summon'; playerId: string; sourceInstanceId: string; paymentIds?: string[] }
+  | { kind: 'mango_last_words_to_magic_zone'; playerId: string; sourceInstanceId: string; destroyedByActorId?: string; destroyedByCardName?: string }
+  | { kind: 'bt10_040_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'bt10_041_end_phase'; playerId: string; sourceInstanceId: string }
+  | { kind: 'bt10_063_mango_roots'; playerId: string; targetId: string; sourceInstanceId?: string }
+  | { kind: 'bt11_070_mango_land_recover'; playerId: string; sourceInstanceId?: string; hellTargetId?: string }
+  | { kind: 'bt12_046_juti'; playerId: string; sourceInstanceId?: string; hellTargetId?: string }
+  | { kind: 'bt12_047_attack_wake'; playerId: string; sourceInstanceId: string }
+  | { kind: 'cc01_050_sd_plaza'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'cc03_021_hand_summon'; playerId: string; sourceInstanceId: string; costMagicZoneIds: string[] }
+  | { kind: 'prmo_140_magic_zone_summon'; playerId: string; sourceInstanceId: string; costMagicZoneIds: string[] }
+  | { kind: 'prmo_140_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'prmo_140_summon_from_magic_zone'; playerId: string; sourceInstanceId?: string; targetInstanceId: string }
+  | { kind: 'prmo_153_juti'; playerId: string; sourceInstanceId?: string; targetAvatarId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -801,6 +814,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         if (reactionState !== state) return reactionState;
       }
     }
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
+    const sourceCardName = sourceCard ? (sourceCard.nameOverride ?? sourceCard.card.name) : undefined;
     const preventionContext = (plan.sourceCardType || sourceCardSymbol)
       ? {
           ...(plan.sourceCardType ? { sourceCardType: plan.sourceCardType } : {}),
@@ -810,6 +825,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const movement = moveCardBetweenZones(state, {
       instanceId: effect.targetId, actorId: plan.actorId, destination: 'hell',
       destinationPlayerId: getOriginalOwnerId(found.avatar), effectMove: true, cause: 'EFFECT',
+      ...(sourceCardName ? { sourceCardName } : {}),
       ...(preventionContext ? { preventionContext } : {})
     });
     if (!movement.ok) return null;
@@ -1078,6 +1094,8 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   destroy_opponent_avatars: ({ state, plan, effect }) => {
     if (effect.kind !== 'destroy_opponent_avatars' || effect.actorId !== plan.actorId) return null;
     const sourceCardSymbol = resolvePlanSourceSymbol(state, plan);
+    const sourceCard = plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId) : undefined;
+    const sourceCardName = sourceCard ? (sourceCard.nameOverride ?? sourceCard.card.name) : undefined;
     let next = state;
     const destroyedAvatars: Array<{ instanceId: string; name: string; controllerId: string; cost: number; isOnlyOne?: boolean }> = [];
     for (const playerId of state.playerOrder) {
@@ -1088,6 +1106,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         const moved = moveCardBetweenZones(next, {
           instanceId: avatar.instanceId, actorId: plan.actorId, destination: 'hell',
           destinationPlayerId: getOriginalOwnerId(avatar), effectMove: true, cause: 'EFFECT',
+          ...(sourceCardName ? { sourceCardName } : {}),
           ...(plan.sourceCardType || sourceCardSymbol ? { preventionContext: { ...(plan.sourceCardType ? { sourceCardType: plan.sourceCardType } : {}), ...(sourceCardSymbol ? { sourceCardSymbol } : {}) } } : {})
         });
         if (!moved.ok) return null;
@@ -6763,6 +6782,693 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       next = applySummonCostHooks(next, effect.playerId, paidCards, manao).state;
     }
     return recomputeContinuousEffects(next);
+  },
+  mango_last_words_to_magic_zone: ({ state, plan, effect }) => {
+    if (effect.kind !== 'mango_last_words_to_magic_zone') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const destroyedByOpponent =
+      effect.destroyedByActorId !== undefined && effect.destroyedByActorId !== effect.playerId;
+    const destroyedByMangoCard = Boolean(
+      effect.destroyedByCardName && effect.destroyedByCardName.includes('มะม่วง')
+    );
+    if (!destroyedByOpponent && !destroyedByMangoCard) return state;
+    let cardInHell: CardInstance | undefined;
+    for (const pid of state.playerOrder) {
+      const found = state.players[pid]?.hell.find(c => c.instanceId === effect.sourceInstanceId);
+      if (found) {
+        cardInHell = found;
+        break;
+      }
+    }
+    if (!cardInHell) return state;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: cardInHell.instanceId,
+      actorId: plan.actorId,
+      destination: 'magicZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    if (!moved.ok) return state;
+    const targetPlayer = moved.state.players[effect.playerId];
+    const normalized: GameState = targetPlayer
+      ? {
+          ...moved.state,
+          players: {
+            ...moved.state.players,
+            [effect.playerId]: {
+              ...targetPlayer,
+              magicZone: targetPlayer.magicZone.map(c =>
+                c.instanceId === cardInHell!.instanceId ? { ...c, isFaceUp: true, isRested: false } : c
+              )
+            }
+          },
+          eventLog: [
+            ...moved.state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT',
+              description: `${cardInHell.card.name}: ถูกทำลาย -> นำไปวางบน Magic Zone ของ ${targetPlayer.name}`,
+              actorId: plan.actorId
+            }
+          ]
+        }
+      : moved.state;
+    return recomputeContinuousEffects(normalized);
+  },
+  bt10_040_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt10_040_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const matches = player.deck.filter(card =>
+      card.card.type === 'Avatar' &&
+      cardMatchesName(card, 'มะม่วง') &&
+      (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes('ต้นไม้') &&
+      !card.card.isOnlyOne
+    );
+    if (matches.length === 0) {
+      const deck = [...player.deck];
+      const random = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:bt10-040-shuffle`);
+      for (let index = deck.length - 1; index > 0; index -= 1) {
+        const swapIndex = Math.floor(random() * (index + 1));
+        [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
+      }
+      const shuffled: GameState = {
+        ...state,
+        players: { ...state.players, [player.id]: { ...player, deck } }
+      };
+      return recomputeContinuousEffects(
+        appendGameEvents(shuffled, [{
+          type: 'DECK_SHUFFLED',
+          playerId: player.id,
+          cardCount: deck.length,
+          eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt10-040-empty-shuffle:${player.id}`
+        }])
+      );
+    }
+    if (
+      state.pendingDeckChoice ||
+      state.pendingHellChoice ||
+      state.pendingModalChoice ||
+      state.pendingTopDeckGuess ||
+      state.pendingDeckSearchVerification ||
+      state.pendingEndPhaseDiscardPlayerId ||
+      state.pendingExitPrevention ||
+      state.pendingDestructionReplacement
+    ) {
+      return null;
+    }
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingDeckChoice: {
+        kind: 'SEARCH',
+        deckOwnerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        candidateInstanceIds: matches.map(c => c.instanceId),
+        minSelect: 0,
+        maxSelect: 1,
+        destination: 'magicZone',
+        unselectedDeckPosition: 'shuffle',
+        scoutSourceName: 'ผู้คุมกฎแห่งภาคีมะม่วง',
+        expectedRevision
+      },
+      pendingChoiceContinuation: {
+        kind: 'BT10_040_FOLLOWUP',
+        actorId: plan.actorId,
+        playerId: effect.playerId
+      }
+    };
+  },
+  bt10_041_end_phase: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt10_041_end_phase') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const selfAvatar = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!selfAvatar || isCardAbilitiesBlanked(selfAvatar, state.turnNumber)) return state;
+    const hasMangoTree = player.magicZone.some(
+      c => c.card.type === 'Avatar' && normalizeCardNameText(c.nameOverride ?? c.card.name) === normalizeCardNameText('ต้นมะม่วง')
+    );
+    if (!hasMangoTree) return state;
+    const buffSourceId = `bt10-041-end-buff:${selfAvatar.instanceId}`;
+    const canWake = selfAvatar.readySuppressTurn === undefined || selfAvatar.readySuppressTurn < state.turnNumber;
+    const nextState: GameState = {
+      ...state,
+      players: {
+        ...state.players,
+        [player.id]: {
+          ...player,
+          avatarZone: player.avatarZone.map(av =>
+            av.instanceId === selfAvatar.instanceId
+              ? {
+                  ...av,
+                  ...(canWake ? { isRested: false } : {}),
+                  layerModifiers: [
+                    ...av.layerModifiers.filter(m => m.sourceCardId !== buffSourceId),
+                    { layer: 1 as const, powerMod: 2, sourceCardId: buffSourceId, expiresAt: 'DRAW_PHASE' as const }
+                  ]
+                }
+              : av
+          )
+        }
+      },
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT',
+          description: `${selfAvatar.card.name}: ตื่นและได้รับ POWER +2 จนถึง Draw Phase ถัดไป`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    return recomputeContinuousEffects(nextState);
+  },
+  bt10_063_mango_roots: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt10_063_mango_roots' || !effect.targetId) return null;
+    const sourceCardSymbol = resolvePlanSourceSymbol(state, plan, effect.sourceInstanceId);
+    let targetCard: CardInstance | undefined;
+    if (state.landMagicZone && state.landMagicZone.instanceId === effect.targetId && state.landMagicZone.controllerId !== effect.playerId) {
+      targetCard = state.landMagicZone;
+    }
+    if (!targetCard) {
+      for (const pid of state.playerOrder) {
+        if (pid === effect.playerId) continue;
+        const opp = state.players[pid];
+        if (!opp) continue;
+        targetCard =
+          opp.avatarZone.find(c => c.instanceId === effect.targetId) ??
+          opp.constructZone.find(c => c.instanceId === effect.targetId) ??
+          opp.magicZone.find(c => c.instanceId === effect.targetId);
+        if (targetCard) break;
+      }
+    }
+    if (!targetCard) return null;
+    const targeting = preventTargeting(state, plan.actorId, targetCard.instanceId, 'Magic', sourceCardSymbol);
+    if (targeting.prevented) return targeting.state;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: targetCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(targetCard),
+      effectMove: true,
+      cause: 'EFFECT',
+      sourceCardName: 'ไปคุยกับรากมะม่วง',
+      preventionContext: {
+        sourceCardType: 'Magic',
+        ...(sourceCardSymbol ? { sourceCardSymbol } : {})
+      }
+    });
+    if (!moved.ok) return null;
+    return recomputeContinuousEffects(moved.state);
+  },
+  bt11_070_mango_land_recover: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt11_070_mango_land_recover') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const mangoTreeCount = player.magicZone.filter(
+      c => c.card.type === 'Avatar' && normalizeCardNameText(c.nameOverride ?? c.card.name) === normalizeCardNameText('ต้นมะม่วง')
+    ).length;
+    if (mangoTreeCount < 4) return null;
+    const isEligible = (card: CardInstance) =>
+      card.card.type === 'Avatar' &&
+      cardMatchesName(card, 'มะม่วง') &&
+      (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes('ต้นไม้');
+    if (effect.hellTargetId) {
+      const target = player.hell.find(c => c.instanceId === effect.hellTargetId && isEligible(c));
+      if (!target) return null;
+      const moved = moveCardBetweenZones(state, {
+        instanceId: target.instanceId,
+        actorId: plan.actorId,
+        destination: 'magicZone',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      const postPlayer = moved.state.players[effect.playerId];
+      return recomputeContinuousEffects({
+        ...moved.state,
+        players: {
+          ...moved.state.players,
+          [effect.playerId]: {
+            ...postPlayer,
+            magicZone: postPlayer.magicZone.map(c =>
+              c.instanceId === target.instanceId ? { ...c, isFaceUp: true, isRested: false } : c
+            )
+          }
+        }
+      });
+    }
+    const choice = beginHellChoice(state, {
+      effectKind: 'recover_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: plan.actorId,
+      count: 1,
+      minSelect: 1,
+      maxSelect: 1,
+      cardType: 'Avatar',
+      names: [{ value: 'มะม่วง', matching: 'DELIMITED_WORD_SEQUENCE' }],
+      symbol: 'ต้นไม้',
+      destination: 'magicZone',
+      destinationPlayerId: effect.playerId
+    });
+    return choice.ok ? choice.state : null;
+  },
+  bt12_046_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt12_046_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    if (getRemainingAvatarSlots(player) <= 0) return state;
+    const isMangoTree = (card: CardInstance) =>
+      card.card.type === 'Avatar' &&
+      normalizeCardNameText(card.nameOverride ?? card.card.name) === normalizeCardNameText('ต้นมะม่วง') &&
+      validateAvatarSummonRules(state, effect.playerId, card, { fromZone: 'hell' }) === null;
+    const candidates = player.hell.filter(isMangoTree);
+    if (candidates.length === 0) return state;
+    if (effect.hellTargetId) {
+      const target = candidates.find(c => c.instanceId === effect.hellTargetId);
+      if (!target) return null;
+      const moved = moveCardBetweenZones(state, {
+        instanceId: target.instanceId,
+        actorId: plan.actorId,
+        destination: 'avatarZone',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      const postPlayer = moved.state.players[effect.playerId];
+      return recomputeContinuousEffects({
+        ...moved.state,
+        players: {
+          ...moved.state.players,
+          [effect.playerId]: {
+            ...postPlayer,
+            avatarZone: postPlayer.avatarZone.map(av =>
+              av.instanceId === target.instanceId
+                ? {
+                    ...av,
+                    isFaceUp: true,
+                    isRested: false,
+                    grantedMangoLastWords: true,
+                    layerModifiers: [
+                      ...av.layerModifiers,
+                      { layer: 3 as const, powerMod: 2, sourceCardId: 'bt12_046_juti' }
+                    ]
+                  }
+                : av
+            )
+          }
+        }
+      });
+    }
+    const choice = beginHellChoice(state, {
+      effectKind: 'summon_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: plan.actorId,
+      count: 1,
+      minSelect: 1,
+      maxSelect: 1,
+      cardType: 'Avatar',
+      names: [{ value: 'ต้นมะม่วง', matching: 'EXACT_CARD_NAME' }],
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      grantPowerBonus: 2,
+      grantMangoLastWords: true
+    });
+    return choice.ok ? choice.state : state;
+  },
+  bt12_047_attack_wake: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt12_047_attack_wake') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const selfAvatar = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!selfAvatar || isCardAbilitiesBlanked(selfAvatar, state.turnNumber)) return state;
+    const hasMangoTree = player.magicZone.some(
+      c => c.card.type === 'Avatar' && normalizeCardNameText(c.nameOverride ?? c.card.name) === normalizeCardNameText('ต้นมะม่วง')
+    );
+    if (!hasMangoTree) return state;
+    const canWake = selfAvatar.readySuppressTurn === undefined || selfAvatar.readySuppressTurn < state.turnNumber;
+    if (!canWake) return state;
+    const nextState: GameState = {
+      ...state,
+      players: {
+        ...state.players,
+        [player.id]: {
+          ...player,
+          avatarZone: player.avatarZone.map(av =>
+            av.instanceId === selfAvatar.instanceId ? { ...av, isRested: false } : av
+          )
+        }
+      },
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT',
+          description: `${selfAvatar.card.name}: ตื่นจากการโจมตี (มี "ต้นมะม่วง" บน Magic Zone)`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    return recomputeContinuousEffects(nextState);
+  },
+  cc01_050_sd_plaza: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc01_050_sd_plaza') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    if (
+      state.pendingDeckChoice ||
+      state.pendingHellChoice ||
+      state.pendingModalChoice ||
+      state.pendingTopDeckGuess ||
+      state.pendingDeckSearchVerification ||
+      state.pendingEndPhaseDiscardPlayerId ||
+      state.pendingExitPrevention ||
+      state.pendingDestructionReplacement
+    ) {
+      return null;
+    }
+    const canOpt1 = player.hand.length >= 1;
+    const canOpt2 =
+      getRemainingAvatarSlots(player) > 0 &&
+      player.magicZone.some(
+        card =>
+          card.card.type === 'Avatar' &&
+          validateAvatarSummonRules(state, effect.playerId, card, { fromZone: 'magicZone' }) === null
+      );
+    if (!canOpt1 && !canOpt2) return null;
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'CC01_050_CHOICE',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        ...(effect.sourceInstanceId ? { sourceCardInstanceId: effect.sourceInstanceId } : {}),
+        sourceCardName: 'SD Plaza สายเหนือเก่า',
+        promptLabel: 'เลือกความสามารถของ "SD Plaza สายเหนือเก่า" 1 อย่าง:',
+        options: [
+          {
+            index: 1,
+            label: '1) ทิ้งการ์ดบนมือ 1 ใบ : สอดแนม 3 ใบ วาง Avatar 1 ใบที่ Magic Zone',
+            legal: canOpt1,
+            ...(!canOpt1 ? { disabledReason: 'ไม่มีการ์ดบนมือสำหรับทิ้ง' } : {})
+          },
+          {
+            index: 2,
+            label: '2) อัญเชิญ Avatar 1 ใบจาก Magic Zone ในสภาพตื่น',
+            legal: canOpt2,
+            ...(!canOpt2 ? { disabledReason: 'ไม่มี Avatar บน Magic Zone หรือช่อง Avatar Zone เต็ม' } : {})
+          }
+        ],
+        expectedRevision
+      }
+    };
+  },
+  cc03_021_hand_summon: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc03_021_hand_summon') return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+    const source = player.hand.find(c => c.instanceId === effect.sourceInstanceId);
+    if (!source) return null;
+    if (validateAvatarSummonRules(state, effect.playerId, source, { fromZone: 'hand', viaSourceCardId: source.instanceId }) !== null) {
+      return null;
+    }
+    const costIds = effect.costMagicZoneIds;
+    if (costIds.length !== 2 || new Set(costIds).size !== 2) return null;
+    const costCards = costIds.map(id => player.magicZone.find(c => c.instanceId === id));
+    if (
+      costCards.some(
+        c =>
+          !c ||
+          c.card.type !== 'Avatar' ||
+          !cardMatchesName(c, 'มะม่วง') ||
+          !(calculateEffectiveSymbol(c) ?? c.card.symbol ?? '').includes('ต้นไม้')
+      )
+    ) {
+      return null;
+    }
+    let next = state;
+    for (const costCard of costCards as CardInstance[]) {
+      const movedCost = moveCardBetweenZones(next, {
+        instanceId: costCard.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(costCard),
+        effectMove: true
+      });
+      if (!movedCost.ok) return null;
+      next = movedCost.state;
+    }
+    const summoned = moveCardBetweenZones(next, {
+      instanceId: source.instanceId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true
+    });
+    if (!summoned.ok) return null;
+    next = summoned.state;
+    const postPlayer = next.players[effect.playerId];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...postPlayer,
+          avatarZone: postPlayer.avatarZone.map(av =>
+            av.instanceId === source.instanceId ? { ...av, isFaceUp: true, isRested: false } : av
+          )
+        }
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT',
+          description: `${source.card.name}: ส่ง "มะม่วง" {ต้นไม้} บน Magic Zone 2 ใบลงนรก -> อัญเชิญจากบนมือ`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    return recomputeContinuousEffects(next);
+  },
+  prmo_140_magic_zone_summon: ({ state, plan, effect }) => {
+    if (effect.kind !== 'prmo_140_magic_zone_summon') return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+    const source = player.magicZone.find(c => c.instanceId === effect.sourceInstanceId);
+    if (!source) return null;
+    if (validateAvatarSummonRules(state, effect.playerId, source, { fromZone: 'magicZone', viaSourceCardId: source.instanceId }) !== null) {
+      return null;
+    }
+    const costIds = effect.costMagicZoneIds;
+    if (costIds.length !== 5 || new Set(costIds).size !== 5 || costIds.includes(source.instanceId)) return null;
+    const costCards = costIds.map(id => player.magicZone.find(c => c.instanceId === id));
+    if (
+      costCards.some(
+        c =>
+          !c ||
+          c.card.type !== 'Avatar' ||
+          !cardMatchesName(c, 'มะม่วง') ||
+          !(calculateEffectiveSymbol(c) ?? c.card.symbol ?? '').includes('ต้นไม้')
+      )
+    ) {
+      return null;
+    }
+    let next = state;
+    for (const costCard of costCards as CardInstance[]) {
+      const movedCost = moveCardBetweenZones(next, {
+        instanceId: costCard.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(costCard),
+        effectMove: true
+      });
+      if (!movedCost.ok) return null;
+      next = movedCost.state;
+    }
+    const summoned = moveCardBetweenZones(next, {
+      instanceId: source.instanceId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true,
+      paidCost: true
+    });
+    if (!summoned.ok) return null;
+    next = summoned.state;
+    const postPlayer = next.players[effect.playerId];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...postPlayer,
+          avatarZone: postPlayer.avatarZone.map(av =>
+            av.instanceId === source.instanceId ? { ...av, isFaceUp: true, isRested: false } : av
+          )
+        }
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT',
+          description: `${source.card.name}: ส่ง "มะม่วง" {ต้นไม้} บน Magic Zone 5 ใบลงนรก -> อัญเชิญ จุติ`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    return recomputeContinuousEffects(next);
+  },
+  prmo_140_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'prmo_140_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const matches = player.hell.filter(
+      card =>
+        card.card.type === 'Avatar' &&
+        cardMatchesName(card, 'มะม่วง') &&
+        (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes('ต้นไม้')
+    );
+    if (matches.length === 0) return state;
+    const distinctNames = new Set(matches.map(c => (c.nameOverride ?? c.card.name).trim()));
+    const choice = beginHellChoice(state, {
+      effectKind: 'recover_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: plan.actorId,
+      count: Math.max(1, distinctNames.size),
+      minSelect: 0,
+      maxSelect: distinctNames.size,
+      uniqueNamesOnly: true,
+      cardType: 'Avatar',
+      names: [{ value: 'มะม่วง', matching: 'DELIMITED_WORD_SEQUENCE' }],
+      symbol: 'ต้นไม้',
+      destination: 'magicZone',
+      destinationPlayerId: effect.playerId
+    });
+    return choice.ok ? choice.state : state;
+  },
+  prmo_140_summon_from_magic_zone: ({ state, plan, effect }) => {
+    if (effect.kind !== 'prmo_140_summon_from_magic_zone' || !effect.targetInstanceId) return null;
+    const player = state.players[effect.playerId];
+    if (!player || getRemainingAvatarSlots(player) <= 0) return null;
+    const target = player.magicZone.find(
+      c =>
+        c.instanceId === effect.targetInstanceId &&
+        c.card.type === 'Avatar' &&
+        cardMatchesName(c, 'มะม่วง') &&
+        validateAvatarSummonRules(state, effect.playerId, c, { fromZone: 'magicZone' }) === null
+    );
+    if (!target) return null;
+    const moved = moveCardBetweenZones(state, {
+      instanceId: target.instanceId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true,
+      paidCost: true
+    });
+    if (!moved.ok) return null;
+    const postPlayer = moved.state.players[effect.playerId];
+    return recomputeContinuousEffects({
+      ...moved.state,
+      players: {
+        ...moved.state.players,
+        [effect.playerId]: {
+          ...postPlayer,
+          avatarZone: postPlayer.avatarZone.map(av =>
+            av.instanceId === target.instanceId ? { ...av, isFaceUp: true, isRested: false } : av
+          )
+        }
+      },
+      eventLog: [
+        ...moved.state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT',
+          description: `อัญเชิญ จุติ "${target.card.name}" จาก Magic Zone ในสภาพตื่น`,
+          actorId: plan.actorId
+        }
+      ]
+    });
+  },
+  prmo_153_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'prmo_153_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const mangoTreeCount = player.magicZone.filter(
+      c => c.card.type === 'Avatar' && normalizeCardNameText(c.nameOverride ?? c.card.name) === normalizeCardNameText('ต้นมะม่วง')
+    ).length;
+    const maxCost = 2 + mangoTreeCount;
+    const sourceCardSymbol = resolvePlanSourceSymbol(state, plan, effect.sourceInstanceId) ?? 'ต้นไม้';
+    const eligibleTargets: CardInstance[] = [];
+    for (const pid of state.playerOrder) {
+      if (pid === effect.playerId) continue;
+      for (const av of state.players[pid]?.avatarZone ?? []) {
+        if (calculateEffectiveCost(av) > maxCost) continue;
+        if (preventTargeting(state, plan.actorId, av.instanceId, 'Avatar', sourceCardSymbol).prevented) continue;
+        eligibleTargets.push(av);
+      }
+    }
+    if (eligibleTargets.length === 0) return state;
+    if (effect.targetAvatarId) {
+      const target = eligibleTargets.find(av => av.instanceId === effect.targetAvatarId);
+      if (!target) return null;
+      const moved = moveCardBetweenZones(state, {
+        instanceId: target.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(target),
+        effectMove: true,
+        cause: 'EFFECT',
+        sourceCardName: 'ดยุกแห่งภาคีมะม่วง',
+        preventionContext: { sourceCardType: 'Avatar', sourceCardSymbol }
+      });
+      if (!moved.ok) return null;
+      return recomputeContinuousEffects(moved.state);
+    }
+    if (
+      state.pendingDeckChoice ||
+      state.pendingHellChoice ||
+      state.pendingModalChoice ||
+      state.pendingTopDeckGuess ||
+      state.pendingDeckSearchVerification ||
+      state.pendingEndPhaseDiscardPlayerId ||
+      state.pendingExitPrevention ||
+      state.pendingDestructionReplacement
+    ) {
+      return null;
+    }
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'PRMO_153_TARGET',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        ...(effect.sourceInstanceId ? { sourceCardInstanceId: effect.sourceInstanceId } : {}),
+        sourceCardName: 'ดยุกแห่งภาคีมะม่วง',
+        promptLabel: `เลือกทำลาย Avatar ฝ่ายตรงข้ามที่มี Cost ไม่เกิน ${maxCost} (2 + ต้นมะม่วง ${mangoTreeCount} ใบ) 1 ใบ:`,
+        options: eligibleTargets.map((av, idx) => ({
+          index: idx + 1,
+          label: `${av.card.name} (Cost ${calculateEffectiveCost(av)}, PWR ${calculateNetPower(av)})`,
+          legal: true
+        })),
+        optionCardIds: Object.fromEntries(eligibleTargets.map((av, idx) => [idx + 1, av.instanceId])),
+        expectedRevision
+      }
+    };
   }
 };
 
@@ -7079,7 +7785,13 @@ export function resolveEffectPlan(
     effect.kind === 'bt07_058_bank_portal' ||
     (effect.kind === 'bt06_023_sac_mill_summon_bank' && !effect.preferredSummonId) ||
     (effect.kind === 'cc02_035_ecycle' && !effect.hellTargetId) ||
-    (effect.kind === 'bt09_032_wendigo_wipe' && !effect.keepAvatarId)
+    (effect.kind === 'bt09_032_wendigo_wipe' && !effect.keepAvatarId) ||
+    effect.kind === 'bt10_040_juti' ||
+    (effect.kind === 'bt11_070_mango_land_recover' && !effect.hellTargetId) ||
+    (effect.kind === 'bt12_046_juti' && !effect.hellTargetId) ||
+    effect.kind === 'cc01_050_sd_plaza' ||
+    effect.kind === 'prmo_140_juti' ||
+    (effect.kind === 'prmo_153_juti' && !effect.targetAvatarId)
   );
   const events: import('./gameEvents').GameEvent[] = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -7097,7 +7809,13 @@ export function resolveEffectPlan(
       effect.kind === 'bt07_058_bank_portal' ||
       (effect.kind === 'bt06_023_sac_mill_summon_bank' && !effect.preferredSummonId) ||
       (effect.kind === 'cc02_035_ecycle' && !effect.hellTargetId) ||
-      (effect.kind === 'bt09_032_wendigo_wipe' && !effect.keepAvatarId);
+      (effect.kind === 'bt09_032_wendigo_wipe' && !effect.keepAvatarId) ||
+      effect.kind === 'bt10_040_juti' ||
+      (effect.kind === 'bt11_070_mango_land_recover' && !effect.hellTargetId) ||
+      (effect.kind === 'bt12_046_juti' && !effect.hellTargetId) ||
+      effect.kind === 'cc01_050_sd_plaza' ||
+      effect.kind === 'prmo_140_juti' ||
+      (effect.kind === 'prmo_153_juti' && !effect.targetAvatarId);
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -7123,7 +7841,13 @@ export function resolveEffectPlan(
           effect.kind === 'bt07_058_bank_portal' ||
           (effect.kind === 'bt06_023_sac_mill_summon_bank' && !effect.preferredSummonId) ||
           (effect.kind === 'cc02_035_ecycle' && !effect.hellTargetId) ||
-          (effect.kind === 'bt09_032_wendigo_wipe' && !effect.keepAvatarId)) {
+          (effect.kind === 'bt09_032_wendigo_wipe' && !effect.keepAvatarId) ||
+          effect.kind === 'bt10_040_juti' ||
+          (effect.kind === 'bt11_070_mango_land_recover' && !effect.hellTargetId) ||
+          (effect.kind === 'bt12_046_juti' && !effect.hellTargetId) ||
+          effect.kind === 'cc01_050_sd_plaza' ||
+          effect.kind === 'prmo_140_juti' ||
+          (effect.kind === 'prmo_153_juti' && !effect.targetAvatarId)) {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,

@@ -633,7 +633,7 @@ export function validateGameState(state: GameState): string | null {
     const pending = state.pendingDeckChoice;
     const owner = state.players[pending.deckOwnerId];
     if (!owner || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['SCOUT', 'SEARCH'].includes(pending.kind) || !['hand', 'hell', 'deck', 'avatarZone', 'landMagicZone'].includes(pending.destination) ||
+      !['SCOUT', 'SEARCH'].includes(pending.kind) || !['hand', 'hell', 'deck', 'avatarZone', 'landMagicZone', 'magicZone'].includes(pending.destination) ||
       !Array.isArray(pending.candidateInstanceIds) || !Number.isSafeInteger(pending.expectedRevision) || pending.expectedRevision !== state.stateRevision ||
       !Number.isSafeInteger(pending.minSelect) || !Number.isSafeInteger(pending.maxSelect) ||
       pending.minSelect < 0 || pending.maxSelect < pending.minSelect || pending.maxSelect > pending.candidateInstanceIds.length ||
@@ -648,7 +648,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -669,6 +669,7 @@ export function validateGameState(state: GameState): string | null {
       (cont.kind === 'BT07_058_STEP2_HELL' && (!state.players[cont.playerId] || !Array.isArray(cont.remainingCandidateIds))) ||
       (cont.kind === 'POST_SUMMON_COST_FOLLOWUP' && !state.players[cont.playerId]) ||
       (cont.kind === 'CC02_035_DRAW' && (!state.players[cont.playerId] || !Number.isInteger(cont.count) || cont.count < 1)) ||
+      (cont.kind === 'BT10_040_FOLLOWUP' && !state.players[cont.playerId]) ||
       (cont.kind === 'MAGIC_CLEANUP_TO_HELL' && (typeof cont.sourceCardInstanceId !== 'string' || !cont.sourceCardInstanceId))) {
       return 'Invalid pending choice continuation';
     }
@@ -709,6 +710,8 @@ export interface ZoneMoveRequest {
   paidCost?: boolean;
   /** Destruction context matched against printed shield conditions (attacker POWER, source type). */
   preventionContext?: import('./prevention').DestructionContext;
+  /** Name of the card whose ability/combat caused this move (e.g. for "โดยการ์ด 'มะม่วง'" Last Words). */
+  sourceCardName?: string;
 }
 
 export interface ZoneMoveResult { ok: boolean; state: GameState; reason?: string }
@@ -919,6 +922,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       controllerId: destinationPlayerId,
       isFaceUp: true,
       isRested: false,
+      grantedMangoLastWords: undefined,
       ...(card.card.type === 'Avatar' ? {
         layerModifiers: [],
         abilitiesBlankedUntilTurnNumber: undefined
@@ -949,10 +953,14 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       cannotAttackContinuous: undefined,
       attackTargetPolicy: undefined,
       aiCompiledContinuousEffects: undefined,
-      aiActivatedClausesThisTurn: undefined
+      aiActivatedClausesThisTurn: undefined,
+      ...(!(sourceZone === 'avatarZone' && card.card.type === 'Avatar' && request.destination === 'hell' && (exitCause === 'EFFECT' || exitCause === 'COMBAT'))
+        ? { grantedMangoLastWords: undefined }
+        : {})
     } : {}),
     ...(request.destination === 'avatarZone' && sourceZone !== 'avatarZone' ? {
-      usedDestructionReplacementOncePerSummon: undefined
+      usedDestructionReplacementOncePerSummon: undefined,
+      grantedMangoLastWords: undefined
     } : {}),
     // The hand is always a face-up zone for its owner: cards arriving from the
     // Deck (face-down) must not stay face-down once they enter a hand.
@@ -1173,6 +1181,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     type: 'AVATAR_DESTROYED', instanceId: card.instanceId, ownerId: originalOwnerId,
     controllerId: card.controllerId, actorId: request.actorId,
     ...(isCardAbilitiesBlanked(card, state.turnNumber) ? { wasAbilitiesBlanked: true } : {}),
+    ...(request.sourceCardName ? { sourceCardName: request.sourceCardName } : {}),
     eventId: `${state.id}:${state.gameEvents?.length ?? 0}:avatar-destroyed:${card.instanceId}:${request.actorId}`
   });
   if (sourceZone === 'avatarZone' && card.card.type === 'Token' && request.destination === 'removedFromGame') events.push({

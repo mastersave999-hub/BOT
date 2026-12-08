@@ -592,6 +592,51 @@ export function finishEndPhaseTurn(state: GameState): GameState {
         };
       }
     }
+    // BT10-041 นักรบทองแห่งภาคีมะม่วง: during our End Phase, if our Magic Zone has "ต้นมะม่วง",
+    // wake this Avatar (if not ready-suppressed) and grant POWER +2 until our next Draw Phase (idempotent).
+    const bt10041Player = nextState.players[activePlayerId];
+    if (bt10041Player) {
+      const hasMangoTree = bt10041Player.magicZone.some(
+        c => c.card.type === 'Avatar' && (c.nameOverride ?? c.card.name).trim() === 'ต้นมะม่วง'
+      );
+      if (hasMangoTree) {
+        let bt10041Triggered = false;
+        const updatedAvatars = bt10041Player.avatarZone.map(av => {
+          const isBt10041 =
+            av.card.printId === 'BT10-041' ||
+            /ในช่วง\s*End Phase\s*ถ้าบน\s*Magic Zone\s*เรามี\s*ต้นมะม่วง\s*:\s*เปลี่ยน\s*Avatar\s*ใบนี้เป็นสภาพตื่น\s*และ\/หรือ\s*POWER\s*\+2\s*จนถึง\s*Draw Phase\s*ต่อไปของเรา/.test(
+              av.card.mainEffect ?? ''
+            );
+          if (!isBt10041 || (av.abilitiesBlankedUntilTurnNumber !== undefined && av.abilitiesBlankedUntilTurnNumber >= state.turnNumber)) {
+            return av;
+          }
+          bt10041Triggered = true;
+          const canWake = av.readySuppressTurn === undefined || av.readySuppressTurn < state.turnNumber;
+          const buffSourceId = `bt10-041-end-buff:${av.instanceId}`;
+          const keptModifiers = av.layerModifiers.filter(m => m.sourceCardId !== buffSourceId);
+          return {
+            ...av,
+            isRested: canWake ? false : av.isRested,
+            layerModifiers: [
+              ...keptModifiers,
+              { layer: 1 as const, powerMod: 2, sourceCardId: buffSourceId, expiresAt: 'DRAW_PHASE' as const }
+            ]
+          };
+        });
+        if (bt10041Triggered) {
+          nextState = recomputeContinuousEffects({
+            ...nextState,
+            players: {
+              ...nextState.players,
+              [activePlayerId]: {
+                ...bt10041Player,
+                avatarZone: updatedAvatars
+              }
+            }
+          });
+        }
+      }
+    }
     const clearedActivatedState = clearAiActivatedClausesForTurn(nextState);
     const nextPlayer = clearedActivatedState.players[nextPlayerId];
     // A round completes when the turn rotation returns to the player who opened

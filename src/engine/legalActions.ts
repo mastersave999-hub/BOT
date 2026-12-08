@@ -10,7 +10,7 @@ import type { AiEffectAst } from './ai/effectAst';
 import { analyzeAstClauseRequirements, isActivatedAstClause } from './ai/astEngineAdapter';
 import { getRuntimeExecutionMode, modeAllowsAutoExecution, peekRuntimeCompileStatus } from './ai/runtimeFallback';
 import { getVerifiedStaticAst, toRawAiEffectAst } from './ai/verifiedStaticAsts';
-import { cardMatchesName } from './layers';
+import { calculateEffectiveSymbol, cardMatchesName } from './layers';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -36,7 +36,7 @@ export interface LegalAvatarAction {
 export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell' | 'darkDimension';
 
 export interface ActivatedAbilityCostSpec {
-  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'rm01_021_gem_payment' | 'exile_attached' | 'banish_from_hell';
+  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'rm01_021_gem_payment' | 'exile_attached' | 'banish_from_hell' | 'send_magic_zone_to_hell';
   minCount: number;
   maxCount: number;
   candidateIds: string[];
@@ -45,7 +45,7 @@ export interface ActivatedAbilityCostSpec {
 }
 
 export interface ActivatedAbilityTargetSpec {
-  kind: 'field_card' | 'magic_zone_servant' | 'hand_blue_avatar' | 'hell_choice_pending' | 'none';
+  kind: 'field_card' | 'magic_zone_servant' | 'magic_zone_mango' | 'hand_blue_avatar' | 'hell_choice_pending' | 'none';
   minCount: number;
   maxCount: number;
   candidateIds: string[];
@@ -613,7 +613,7 @@ export function deriveLegalActivatedAbilities(
       clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon');
     const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) || /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source);
     const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
-    const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก\s*Magic Zone/.test(clause.source);
+    const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?\s*Magic Zone/.test(clause.source);
     if (sourceZone === 'hand' && !isHandActivation) continue;
     if (sourceZone !== 'hand' && isHandActivation) continue;
     if (sourceZone === 'hell' && !isHellActivation) continue;
@@ -621,6 +621,7 @@ export function deriveLegalActivatedAbilities(
     if (sourceZone === 'darkDimension' && !isDarkDimensionActivation) continue;
     if (sourceZone !== 'darkDimension' && isDarkDimensionActivation) continue;
     if (isMagicZoneActivation && sourceZone !== 'magicZone') continue;
+    if (sourceZone === 'magicZone' && sourceCard.card.type === 'Avatar' && !isMagicZoneActivation) continue;
 
     const isOncePerTurn = clause.timing.frequency === 'ONCE_PER_TURN';
     const usageKey = `${state.turnNumber}:${playerId}:${sourceCard.instanceId}:card-text:${abilityIndex}`;
@@ -753,6 +754,190 @@ export function deriveLegalActivatedAbilities(
 
     // Specialized composite activated abilities
     const primaryEffect = clause.effects[0];
+    if (primaryEffect.kind === 'bt11_070_mango_land_recover') {
+      const mangoTreeCount = player.magicZone.filter(
+        c => c.card.type === 'Avatar' && (c.nameOverride ?? c.card.name).trim() === 'ต้นมะม่วง'
+      ).length;
+      if (mangoTreeCount < 4) {
+        results.push(buildBlocked(`ต้องมี "ต้นมะม่วง" บน Magic Zone อย่างน้อย 4 ใบ (มี ${mangoTreeCount}/4)`));
+        continue;
+      }
+      const hellMango = player.hell.filter(
+        c => c.card.type === 'Avatar' && cardMatchesName(c, 'มะม่วง') && (calculateEffectiveSymbol(c) ?? c.card.symbol ?? '').includes('ต้นไม้')
+      );
+      if (hellMango.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar "มะม่วง" {ต้นไม้} ในนรก'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: {
+          kind: 'hell_choice_pending',
+          minCount: 0,
+          maxCount: 0,
+          candidateIds: [],
+          promptTh: 'เลือก Avatar "มะม่วง" {ต้นไม้} 1 ใบจากนรกวางบน Magic Zone'
+        }
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc01_050_sd_plaza') {
+      const canOpt1 = player.hand.length >= 1;
+      const canOpt2 =
+        getRemainingAvatarSlots(player) > 0 &&
+        player.magicZone.some(
+          c => c.card.type === 'Avatar' && validateAvatarSummonRules(state, playerId, c, { fromZone: 'magicZone' }) === null
+        );
+      if (!canOpt1 && !canOpt2) {
+        results.push(buildBlocked('ไม่มีการ์ดบนมือสำหรับทิ้ง และไม่มี Avatar ใน Magic Zone ที่อัญเชิญได้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง เลือกปฏิบัติ',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc03_021_hand_summon') {
+      const summonErr = validateAvatarSummonRules(state, playerId, sourceCard, {
+        fromZone: 'hand',
+        viaSourceCardId: sourceCard.instanceId
+      });
+      if (summonErr) {
+        results.push(buildBlocked(summonErr));
+        continue;
+      }
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const mangoInMz = player.magicZone.filter(
+        c => c.card.type === 'Avatar' && cardMatchesName(c, 'มะม่วง') && (calculateEffectiveSymbol(c) ?? c.card.symbol ?? '').includes('ต้นไม้')
+      );
+      if (mangoInMz.length < 2) {
+        results.push(buildBlocked(`ต้องมี Avatar "มะม่วง" {ต้นไม้} ใน Magic Zone อย่างน้อย 2 ใบ (มี ${mangoInMz.length}/2)`));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'send_magic_zone_to_hell',
+          minCount: 2,
+          maxCount: 2,
+          candidateIds: mangoInMz.map(c => c.instanceId),
+          promptTh: 'เลือก Avatar "มะม่วง" {ต้นไม้} 2 ใบจาก Magic Zone ส่งลงนรกเพื่ออัญเชิญ จักรพรรดิมังกรแห่งภาคีมะม่วง'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'prmo_140_magic_zone_summon') {
+      const summonErr = validateAvatarSummonRules(state, playerId, sourceCard, {
+        fromZone: 'magicZone',
+        viaSourceCardId: sourceCard.instanceId
+      });
+      if (summonErr) {
+        results.push(buildBlocked(summonErr));
+        continue;
+      }
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const otherMangoInMz = player.magicZone.filter(
+        c =>
+          c.instanceId !== sourceCard.instanceId &&
+          c.card.type === 'Avatar' &&
+          cardMatchesName(c, 'มะม่วง') &&
+          (calculateEffectiveSymbol(c) ?? c.card.symbol ?? '').includes('ต้นไม้')
+      );
+      if (otherMangoInMz.length < 5) {
+        results.push(buildBlocked(`ต้องมี Avatar "มะม่วง" {ต้นไม้} ใบอื่นบน Magic Zone อย่างน้อย 5 ใบ (มี ${otherMangoInMz.length}/5)`));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'send_magic_zone_to_hell',
+          minCount: 5,
+          maxCount: 5,
+          candidateIds: otherMangoInMz.map(c => c.instanceId),
+          promptTh: 'เลือก Avatar "มะม่วง" {ต้นไม้} ใบอื่น 5 ใบบน Magic Zone ส่งลงนรกเพื่ออัญเชิญจุติ มาโกะ'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'prmo_140_summon_from_magic_zone') {
+      if (getRemainingAvatarSlots(player) <= 0) {
+        results.push(buildBlocked('Avatar Zone เต็ม (4/4)'));
+        continue;
+      }
+      const summonableMangos = player.magicZone.filter(
+        c =>
+          c.card.type === 'Avatar' &&
+          cardMatchesName(c, 'มะม่วง') &&
+          validateAvatarSummonRules(state, playerId, c, { fromZone: 'magicZone' }) === null
+      );
+      if (summonableMangos.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar "มะม่วง" บน Magic Zone ที่สามารถอัญเชิญได้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: {
+          kind: 'magic_zone_mango',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: summonableMangos.map(c => c.instanceId),
+          promptTh: 'เลือก Avatar "มะม่วง" 1 ใบจาก Magic Zone เพื่ออัญเชิญ จุติ ลง Avatar Zone'
+        }
+      });
+      continue;
+    }
+
     if (primaryEffect.kind === 'bt09_032_wendigo_hand_summon') {
       const summonRuleError = validateAvatarSummonRules(state, playerId, sourceCard, {
         fromZone: 'hand',

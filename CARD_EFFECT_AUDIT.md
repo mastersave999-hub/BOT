@@ -43,6 +43,25 @@ Live parser totals reproduced directly via `npx tsx scripts/audit-card-text-adap
 
 ### Historical Baseline — Phase 4B / Batch 4D Game State verification and adapter dry-run (Rule Book 3.2)
 
+## Phase 13.5 — Complete Real Deck Certification #4 ("ภาคีมะม่วง / Mango Order", 31 / 31 = 100% Tier 1 `VERIFIED_WORKING`)
+
+- **Deck Readiness (31 unique printIds across 55-card deck — 50 Main + 5 LIFE; `PRMO-153` covers both `PRMO-153-A` & `PRMO-153-B`):**
+  - **31 / 31 unique printIds (100%) / 55 / 55 cards** execute synchronously at **0ms / Zero-API** in **Tier 1 (`VERIFIED_WORKING` / `ENGINE_VERIFIED`)**, preserving strict 1-to-1 registry parity (`VERIFIED_AI_CARD_REGISTRY` = `81`, `VERIFIED_STATIC_AST_REGISTRY` = `81`), `EFFECT_COMPILER_PROMPT_VERSION = '9'`, `AI_EFFECT_AST_SCHEMA_VERSION = '1'`, synchronous `triggerEngine.ts`, and untouched Phase 11.1 `checkSemanticCompleteness`.
+  - **11 previously `MANUAL` cards upgraded to Tier 1 (`VERIFIED_WORKING`):**
+    - Shared Mango Last Words (`mango_last_words_to_magic_zone`): `AVATAR_DESTROYED` `sourceCardName` propagation across `gameRules.ts`, `combatKeywords.ts`, `effectResolver.ts`, `reactionEngine.ts`, and `triggerEngine.ts` (including synthetic `grantedMangoLastWords` for `BT12-046`).
+    - `BT10-040` (`ผู้คุมกฎแห่งภาคีมะม่วง`): `bt10_040_juti` Deck search to `magicZone` excluding `Only One` + `BT10_040_FOLLOWUP` / `BT10_040_SOURCE_CHOICE` modal when exact `"ต้นมะม่วง"` is placed (`deckOperations.ts`, `modalChoice.ts`).
+    - `BT10-041` (`นักรบทองแห่งภาคีมะม่วง`): End Phase wake + `+2 POWER` until next `DRAW_PHASE` when `"ต้นมะม่วง"` is on `magicZone` (`turnEngine.ts`, `effectResolver.ts`).
+    - `BT10-042` (`ผู้พิทักษ์แห่งภาคีมะม่วง`): continuous `DESTRUCTION` `{ effectOnly: true, opponentOnly: true }` shield on own `"ต้นมะม่วง"` in `magicZone` (`continuousEffects.ts`, `prevention.ts`).
+    - `BT10-063` (`ไปคุยกับรากมะม่วง`): React Magic destroying 1 own `"มะม่วง"` `{ต้นไม้}` Avatar as cost (firing Mango Last Words onto LIFO chain) to destroy any opponent field card (`Avatar`/`Construct`/`Magic`/`Land`), wired across `reactionEngine.ts`, `effectResolver.ts`, `Playmat.tsx`, `aiDriver.ts`, and `multiplayer.ts` (`costAvatarId`).
+    - `BT11-070` (`มะม่วงดราชิลด์`): all 4 `"ต้นมะม่วง"` tiers (`>=1` Land effect-destruction immunity, `>=2` `+1 POWER` aura, `>=3` opponent targeting immunity on `avatarZone` & `magicZone`, `>=4` OPT Hell-to-Magic Zone recovery).
+    - `BT12-046` (`นักยุทธศาสตร์แห่งภาคีมะม่วง`): multiline `{red ...}` parsing + `bt12_046_juti` summoning `"ต้นมะม่วง"` from Hell with `+2 POWER` (Layer 3) and `grantedMangoLastWords` (`hellChoice.ts`, `triggerEngine.ts`).
+    - `BT12-047` (`เจ้าความเร็วแห่งภาคีมะม่วง`): OPT attack-declaration wake when `"ต้นมะม่วง"` is on `magicZone` (`effectResolver.ts`).
+    - `CC01-050` (`SD Plaza สายเหนือเก่า`): OPT Land Magic opening `CC01_050_CHOICE` (Option 1: Zero-Leak redacted `CC01_050_DISCARD_HAND` -> Scout 3 Avatar to `magicZone`; Option 2: `CC01_050_SUMMON_MAGIC_ZONE` awake summon without `paidCost` / no `จุติ`).
+    - `CC03-021` (`จักรพรรดิมังกรแห่งภาคีมะม่วง`): `#` `{Symbol มังกร}` across zones (`layers.ts`), hand-activated 2-card Magic Zone cost summon (`cc03_021_hand_summon`), and continuous self-send to Hell when `magicZone` has no `"มะม่วง"` `{ต้นไม้}` Avatar (`continuousEffects.ts`).
+    - `PRMO-140` (`มาโกะ มารดาแห่งภาคีมะม่วง`): Magic Zone 5-card cost `อัญเชิญ จุติ` (`paidCost: true`), `uniqueNamesOnly` Hell-to-Magic Zone `จุติ` (`hellChoice.ts`, `Phase5Modals.tsx`, `aiDriver.ts`), `+1 POWER` per `"ต้นมะม่วง"` aura, and OPT Magic Zone `อัญเชิญ จุติ` (`paidCost: true`).
+    - `PRMO-153-A` & `PRMO-153-B` (`ดยุกแห่งภาคีมะม่วง`): `prmo_153_juti` opening `PRMO_153_TARGET` modal with dynamic `Cost <= 2 + count(ต้นมะม่วง in magicZone)`.
+- Verified in `tests/phase13_5Deck4Certification.test.ts`.
+
 ## Phase 13.4b — Complete Real Deck Certification #3 ("ฟรีแลนซ์ ห้ามป่วย ห้ามพัก ห้ามรักฮิมไลน์", 28 / 28 = 100% Tier 1 `VERIFIED_WORKING`)
 
 - **Deck Readiness (28 unique printIds across 55-card deck):**

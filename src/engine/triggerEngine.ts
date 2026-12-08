@@ -130,13 +130,47 @@ function eventSubjectId(event: GameEvent): string | undefined {
  * from printed card text by `cardTextAdapter`).
  */
 function deterministicTriggerAbilitiesOf(source: CardInstance): TriggerAbility[] {
-  if (source.triggerAbilities) return source.triggerAbilities;
-  const parsed = parseCardText(source.card);
-  if (parsed.status !== 'PARSED_READY') return [];
-  return parsed.clauses.flatMap((clause, index) => {
-    const ability = toTriggerAbility(clause, `card-text:${source.instanceId}:${index}`, source.controllerId,
-      { sourceInstanceId: source.instanceId });
-    return ability ? [ability] : [];
+  const baseAbilities: TriggerAbility[] = source.triggerAbilities
+    ? [...source.triggerAbilities]
+    : (() => {
+        const parsed = parseCardText(source.card);
+        if (parsed.status !== 'PARSED_READY') return [];
+        return parsed.clauses.flatMap((clause, index) => {
+          const ability = toTriggerAbility(clause, `${source.instanceId}:trigger:${index}`, source.controllerId,
+            { sourceInstanceId: source.instanceId });
+          return ability ? [ability] : [];
+        });
+      })();
+  if (
+    source.grantedMangoLastWords &&
+    !baseAbilities.some(ability => ability.effects.some(effect => effect.kind === 'mango_last_words_to_magic_zone'))
+  ) {
+    baseAbilities.push({
+      id: `granted-mango-last-words:${source.instanceId}`,
+      eventType: 'AVATAR_DESTROYED',
+      sourceInstanceId: source.instanceId,
+      eventSubject: 'SOURCE',
+      effects: [{ kind: 'mango_last_words_to_magic_zone', playerId: source.controllerId, sourceInstanceId: source.instanceId }]
+    });
+  }
+  return baseAbilities;
+}
+
+function bindTriggerEffectsForEvent(ability: TriggerAbility, event: GameEvent): TriggerAbility['effects'] {
+  const subjectId = eventSubjectId(event);
+  return ability.effects.map(effect => {
+    let nextEffect = effect;
+    if (ability.targetFromEvent === 'EVENT_SUBJECT' && subjectId && 'targetId' in nextEffect && !nextEffect.targetId) {
+      nextEffect = { ...nextEffect, targetId: subjectId };
+    }
+    if (event.type === 'AVATAR_DESTROYED' && nextEffect.kind === 'mango_last_words_to_magic_zone') {
+      nextEffect = {
+        ...nextEffect,
+        destroyedByActorId: event.actorId,
+        ...(event.sourceCardName ? { destroyedByCardName: event.sourceCardName } : {})
+      };
+    }
+    return nextEffect;
   });
 }
 
@@ -425,17 +459,12 @@ export function dispatchTriggersForEvent(state: GameState, event: GameEvent, opt
     return !state.triggerUsage?.includes(key) && (state.triggerLoopCounts?.[key] ?? 0) < 64;
   });
   if (!fresh.length) return { ...state, processedTriggerEventIds: [...(state.processedTriggerEventIds ?? []), event.eventId] };
-  const subjectId = eventSubjectId(event);
-  const bindEventSubject = (ability: TriggerAbility): TriggerAbility['effects'] =>
-    ability.targetFromEvent === 'EVENT_SUBJECT' && subjectId
-      ? ability.effects.map(effect => 'targetId' in effect && !effect.targetId ? { ...effect, targetId: subjectId } : effect)
-      : ability.effects;
   const additions = [...fresh].reverse().map(({ match }) => ({
     entryType: 'TRIGGER_ABILITY' as const,
     sourceCardId: match.source.instanceId,
     controllerId: match.controllerId,
     triggerId: `${match.source.instanceId}:${match.ability.id}`,
-    effects: bindEventSubject(match.ability),
+    effects: bindTriggerEffectsForEvent(match.ability, event),
     ...(match.ability.costs?.length ? { costs: match.ability.costs } : {}),
     ...(match.ability.conditions?.length ? { conditions: match.ability.conditions } : {}),
     cancelled: false,
@@ -512,12 +541,7 @@ export function resolveTriggeredEvent(
     if (!current.players[controllerId] || ability.effects.length === 0) {
       return { ok: false, state, resolved: [], pending: matches, reason: 'Trigger has no valid controller or effects' };
     }
-    const boundEffects = ability.targetFromEvent === 'EVENT_SUBJECT'
-      ? ability.effects.map(effect => {
-          const subject = eventSubjectId(event);
-          return 'targetId' in effect && !effect.targetId && subject ? { ...effect, targetId: subject } : effect;
-        })
-      : ability.effects;
+    const boundEffects = bindTriggerEffectsForEvent(ability, event);
     const result = resolveEffectPlan(current, {
       actorId: controllerId, ...(ability.conditions?.length ? { conditions: ability.conditions } : {}),
       ...(ability.costs?.length ? { costs: ability.costs } : {}), effects: boundEffects

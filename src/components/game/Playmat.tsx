@@ -24,6 +24,8 @@ import {
   canUseNormalMagicAsReactOnOwnBattle,
   effectiveMagicSubtype,
   queueReactionCard,
+  findBt10063CostCandidates,
+  findBt10063TargetCandidates,
   findBt12065Candidates,
   findStealableRestedOpponentAvatars,
   getEligibleReactionCards,
@@ -832,6 +834,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
     handCard: CardInstance;
     candidates: Array<{ himlein: CardInstance; mod: CardInstance }>;
   } | null>(null);
+  const [pendingBt10063Choice, setPendingBt10063Choice] = useState<{
+    handCard: CardInstance;
+    costCandidates: CardInstance[];
+    targetCandidates: CardInstance[];
+    selectedCostId: string;
+  } | null>(null);
   const [pendingCost, setPendingCost] = useState<PendingCostPayment | null>(null);
   // Rule Book 3.2: the summoning player chooses the Avatar Zone slot (1..4, or 1..6 with Tokens).
   const [pendingSummonSlot, setPendingSummonSlot] = useState<PendingSummonSlot | null>(null);
@@ -1353,7 +1361,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
           msg.command.playerId,
           cardInstanceId,
           msg.command.targetInstanceId,
-          msg.command.costAttachmentId ? { costAttachmentId: msg.command.costAttachmentId } : undefined
+          (msg.command.costAttachmentId || msg.command.costAvatarId)
+            ? {
+                ...(msg.command.costAttachmentId ? { costAttachmentId: msg.command.costAttachmentId } : {}),
+                ...(msg.command.costAvatarId ? { costAvatarId: msg.command.costAvatarId } : {})
+              }
+            : undefined
         );
         if (!queued.ok) {
           sendAuthoritativeResync();
@@ -3805,6 +3818,63 @@ export const Playmat: React.FC<PlaymatProps> = ({
       return;
     }
 
+    const isBt10063 = /ทำลาย\s*Avatar\s*"มะม่วง"\s*ที่เป็น\s*\{Symbol\s+ต้นไม้\}\s*1\s*ใบ/.test(handCard.card.mainEffect ?? '');
+    if (isBt10063) {
+      const costCandidates = findBt10063CostCandidates(gameState, meId);
+      const targetCandidates = findBt10063TargetCandidates(gameState, meId);
+      if (costCandidates.length === 0) {
+        showNotification('ไม่มี Avatar "มะม่วง" {ต้นไม้} บน Avatar Zone ฝ่ายเราสำหรับทำลายเป็น Cost');
+        return;
+      }
+      if (targetCandidates.length === 0) {
+        showNotification('ไม่มีการ์ดบนสนามของฝ่ายตรงข้ามให้ทำลาย');
+        return;
+      }
+      if (costCandidates.length === 1 && targetCandidates.length === 1) {
+        const currentWin = gameState.reactionWindow;
+        if (!currentWin) return;
+        if (!isHost && link) {
+          link.send({
+            type: 'REACTION_COMMAND',
+            command: {
+              kind: 'PLAY',
+              playerId: meId,
+              windowId: currentWin.id,
+              expectedRevision: currentWin.revision,
+              cardInstanceId: handCard.instanceId,
+              targetInstanceId: targetCandidates[0].instanceId,
+              costAvatarId: costCandidates[0].instanceId
+            }
+          });
+          setSelectedHandCardId(null);
+          return;
+        }
+        const queued = queueReactionCard(gameState, meId, handCard.instanceId, targetCandidates[0].instanceId, {
+          costAvatarId: costCandidates[0].instanceId
+        });
+        if ('reason' in queued) {
+          showNotification(queued.reason);
+          return;
+        }
+        setSelectedHandCardId(null);
+        setGameState(appendLogs(
+          queued.state,
+          [`${handCard.card.name} วางลงบน Chain — ทำลาย "${costCandidates[0].card.name}" เพื่อทำลาย "${targetCandidates[0].card.name}"`],
+          'REACTION',
+          meId
+        ));
+        return;
+      }
+      setPendingBt10063Choice({
+        handCard,
+        costCandidates,
+        targetCandidates,
+        selectedCostId: costCandidates[0].instanceId
+      });
+      setSelectedHandCardId(null);
+      return;
+    }
+
     const isBt01042 = /เปลี่ยนการควบคุม\s*Avatar\s*ที่อยู่ในสภาพนอน\s*จากบนสนามอีกฝ่ายมาบนสนามฝ่ายเรา/.test(handCard.card.mainEffect ?? '');
     if (isBt01042) {
       const candidates = findStealableRestedOpponentAvatars(gameState, meId);
@@ -6201,6 +6271,92 @@ export const Playmat: React.FC<PlaymatProps> = ({
             type="button"
             onClick={() => setPendingBt12065Choice(null)}
             className="rounded border border-sky-300/70 px-3 py-1.5 hover:bg-sky-900/60"
+          >
+            ยกเลิก
+          </button>
+        </section>
+      )}
+
+      {pendingBt10063Choice && gameState.reactionWindow?.priorityPlayerId === meId && (
+        <section
+          aria-label="BT10-063 mango roots cost and target choice"
+          aria-live="polite"
+          className="z-30 flex flex-wrap items-center gap-2 border-b border-emerald-400/50 bg-emerald-950/95 px-3 py-2 text-xs text-emerald-100"
+        >
+          <p className="w-full font-medium">
+            {pendingBt10063Choice.handCard.card.name}: 1) เลือก Avatar &quot;มะม่วง&quot; {'{ต้นไม้}'} ฝ่ายเราเพื่อทำลายเป็น Cost แล้ว 2) เลือกการ์ดบนสนามฝ่ายตรงข้าม 1 ใบเพื่อทำลาย
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-amber-300">Cost (ฝ่ายเรา):</span>
+            {pendingBt10063Choice.costCandidates.map(costAv => {
+              const active = pendingBt10063Choice.selectedCostId === costAv.instanceId;
+              return (
+                <button
+                  key={costAv.instanceId}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setPendingBt10063Choice(prev => prev ? { ...prev, selectedCostId: costAv.instanceId } : null)}
+                  className={`rounded px-2.5 py-1 text-[11px] font-bold transition ${active ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-200' : 'border border-amber-400/50 bg-slate-900 text-amber-200 hover:bg-amber-950/60'}`}
+                >
+                  {costAv.card.name} (PWR {costAv.card.power})
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-rose-300">เป้าหมาย (สนามอีกฝ่าย):</span>
+            {pendingBt10063Choice.targetCandidates.map(targetCard => (
+              <button
+                key={targetCard.instanceId}
+                type="button"
+                onClick={() => {
+                  const win = gameState.reactionWindow;
+                  if (!win) {
+                    setPendingBt10063Choice(null);
+                    return;
+                  }
+                  const { handCard, selectedCostId, costCandidates } = pendingBt10063Choice;
+                  const chosenCost = costCandidates.find(c => c.instanceId === selectedCostId) ?? costCandidates[0];
+                  setPendingBt10063Choice(null);
+                  if (!isHost && link) {
+                    link.send({
+                      type: 'REACTION_COMMAND',
+                      command: {
+                        kind: 'PLAY',
+                        playerId: meId,
+                        windowId: win.id,
+                        expectedRevision: win.revision,
+                        cardInstanceId: handCard.instanceId,
+                        targetInstanceId: targetCard.instanceId,
+                        costAvatarId: chosenCost.instanceId
+                      }
+                    });
+                    return;
+                  }
+                  const queued = queueReactionCard(gameState, meId, handCard.instanceId, targetCard.instanceId, {
+                    costAvatarId: chosenCost.instanceId
+                  });
+                  if ('reason' in queued) {
+                    showNotification(queued.reason);
+                    return;
+                  }
+                  setGameState(appendLogs(
+                    queued.state,
+                    [`${handCard.card.name} วางลงบน Chain — ทำลาย "${chosenCost.card.name}" เพื่อทำลาย "${targetCard.card.name}"`],
+                    'REACTION',
+                    meId
+                  ));
+                }}
+                className="rounded bg-rose-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-rose-300"
+              >
+                ทำลาย {targetCard.card.name} ({targetCard.card.type})
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setPendingBt10063Choice(null)}
+            className="ml-auto rounded border border-emerald-300/70 px-3 py-1 hover:bg-emerald-900/60"
           >
             ยกเลิก
           </button>

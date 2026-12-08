@@ -2,7 +2,7 @@ import { recomputeContinuousEffects } from './continuousEffects';
 import type { GameEvent } from './gameEvents';
 import { moveCardBetweenZones } from './gameRules';
 import { runGameTransaction, type TransactionResult } from './gameTransaction';
-import { cardMatchesName } from './layers';
+import { calculateEffectiveSymbol, cardMatchesName } from './layers';
 import { cleanupResolvingMagicToHell } from './modalContinuation';
 import type { Card, CardInstance, GameState, PendingDeckChoice } from './types';
 
@@ -24,7 +24,7 @@ export interface RandomizationOptions {
 
 export interface ScoutOptions extends RandomizationOptions {
   viewerId?: string;
-  destination?: 'hand' | 'hell' | 'deck';
+  destination?: 'hand' | 'hell' | 'deck' | 'magicZone';
   minSelect?: number;
   maxSelect?: number;
   selectedDeckPosition?: 'top' | 'bottom';
@@ -52,7 +52,7 @@ export interface DeckSearchCriteria {
 export interface SearchOptions extends RandomizationOptions {
   actorId?: string;
   authorizedViewerId?: string;
-  destination?: 'hand' | 'hell' | 'deck' | 'landMagicZone';
+  destination?: 'hand' | 'hell' | 'deck' | 'landMagicZone' | 'magicZone';
   selectCount?: number;
   selectedInstanceIds?: string[];
   allowDuringReaction?: boolean;
@@ -267,8 +267,25 @@ function applyChoice(
           type: 'AVATAR_SUMMONED',
           instanceId: id,
           playerId: pending.deckOwnerId,
+          paidCost: true,
           eventId: eventId(next, `deck-summon-juti:${id}`)
         });
+      }
+    } else if (pending.destination === 'magicZone') {
+      const owner = next.players[pending.deckOwnerId];
+      if (owner) {
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [owner.id]: {
+              ...owner,
+              magicZone: owner.magicZone.map(item => item.instanceId === id
+                ? { ...item, controllerId: pending.deckOwnerId, isFaceUp: true, isRested: false, layerModifiers: [] }
+                : item)
+            }
+          }
+        };
       }
     }
   }
@@ -392,6 +409,74 @@ function applyChoice(
           ...(continuation.deferredSummonJuti ? { deferredSummonJuti: continuation.deferredSummonJuti } : {})
         }
       };
+    }
+  }
+  if (continuation?.kind === 'BT10_040_FOLLOWUP' && selectedIds.length === 1) {
+    const owner = next.players[continuation.playerId];
+    const movedCard = owner?.magicZone.find(card => card.instanceId === selectedIds[0]);
+    const isMangoTree = Boolean(movedCard && (movedCard.nameOverride ?? movedCard.card.name).trim() === 'ต้นมะม่วง');
+    if (owner && isMangoTree) {
+      const isMangoPlant = (card: CardInstance) =>
+        cardMatchesName(card, 'มะม่วง') &&
+        (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes('ต้นไม้');
+      const deckMatches = owner.deck.filter(isMangoPlant);
+      const hellMatches = owner.hell.filter(isMangoPlant);
+      const nextRev = (initial.stateRevision ?? 0) + 1;
+      if (deckMatches.length > 0 && hellMatches.length > 0) {
+        next = {
+          ...next,
+          pendingModalChoice: {
+            kind: 'BT10_040_SOURCE_CHOICE',
+            playerId: continuation.playerId,
+            actorId: continuation.actorId,
+            authorizedViewerId: continuation.actorId,
+            sourceCardName: 'ผู้คุมกฎแห่งภาคีมะม่วง',
+            promptLabel: 'นำ "ต้นมะม่วง" วางแล้ว! เลือกแหล่งสำหรับนำ "มะม่วง" {ต้นไม้} อีก 1 ใบวางบน Magic Zone:',
+            options: [
+              { index: 1, label: `เลือกจาก Deck (${deckMatches.length} ใบ)`, legal: true },
+              { index: 2, label: `เลือกจากนรก (${hellMatches.length} ใบ)`, legal: true },
+              { index: 3, label: 'ไม่ใช้ความสามารถเพิ่มเติม', legal: true }
+            ],
+            expectedRevision: nextRev
+          }
+        };
+      } else if (deckMatches.length > 0) {
+        next = {
+          ...next,
+          pendingDeckChoice: {
+            kind: 'SEARCH',
+            deckOwnerId: continuation.playerId,
+            actorId: continuation.actorId,
+            authorizedViewerId: continuation.actorId,
+            candidateInstanceIds: deckMatches.map(c => c.instanceId),
+            minSelect: 0,
+            maxSelect: 1,
+            destination: 'magicZone',
+            unselectedDeckPosition: 'shuffle',
+            scoutSourceName: 'ผู้คุมกฎแห่งภาคีมะม่วง (เลือก "มะม่วง" {ต้นไม้} เพิ่มจาก Deck)',
+            expectedRevision: nextRev
+          }
+        };
+      } else if (hellMatches.length > 0) {
+        next = {
+          ...next,
+          pendingHellChoice: {
+            effectKind: 'recover_from_hell',
+            playerId: continuation.playerId,
+            actorId: continuation.actorId,
+            authorizedViewerId: continuation.actorId,
+            candidateInstanceIds: hellMatches.map(c => c.instanceId),
+            minSelect: 0,
+            maxSelect: 1,
+            cardType: 'ANY',
+            names: [{ value: 'มะม่วง', matching: 'DELIMITED_WORD_SEQUENCE' }],
+            symbol: 'ต้นไม้',
+            destination: 'magicZone',
+            destinationPlayerId: continuation.playerId,
+            expectedRevision: nextRev
+          }
+        };
+      }
     }
   }
   if (pending.kind === 'SCOUT' && pending.scoutSourceName === 'สุวรรณ') {

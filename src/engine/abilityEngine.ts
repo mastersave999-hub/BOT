@@ -354,10 +354,16 @@ export function recomputeContinuousAuras(state: GameState): GameState {
 
       // Layer 2: Continuous Avatars on own field
       for (const contAvatar of continuousAvatars) {
+        const eff = contAvatar.card.mainEffect || '';
+        if (
+          contAvatar.card.printId === 'PRMO-140' ||
+          /POWER\s*\+1\s*ตามจำนวน\s*ต้นมะม่วง\s*บน\s*Magic Zone\s*เรา/.test(eff)
+        ) {
+          continue;
+        }
         const parsedCont = parseCardAbility(contAvatar.card);
         if (parsedCont.powerMod !== 0) {
           // Check if it affects all allies or matching symbol/name
-          const eff = contAvatar.card.mainEffect || '';
           const appliesToAll = !eff.includes('ชื่อ') && !eff.includes('{symbol');
           const matchesSymbol = eff.includes('{symbol เทพ}') && (calculateEffectiveSymbol(avatar)?.includes('เทพ') || avatar.card.name.includes('พระ') || avatar.card.name.includes('เทวดา') || avatar.card.name.includes('นนทก'));
           if (appliesToAll || matchesSymbol || contAvatar.instanceId === avatar.instanceId) {
@@ -385,6 +391,12 @@ export function recomputeContinuousAuras(state: GameState): GameState {
       // Layer 2: Shared Land Magic Zone
       if (landCard && landParsed && landParsed.powerMod !== 0) {
         const landEff = landCard.mainEffect || '';
+        if (
+          landCard.printId === 'BT11-070' ||
+          /ความสามารถ\s*ของการ์ดใบนี้จะเพิ่มขึ้นตามจำนวน\s*ต้นมะม่วง/.test(landEff)
+        ) {
+          // Tiered Mango Land aura is computed authoritatively by continuousEffects.ts.
+        } else {
         const appliesToAll = !landEff.includes('ชื่อ') && !landEff.includes('{symbol');
         const matchesTribe = landEff.includes('{symbol เทพ}') && (calculateEffectiveSymbol(avatar)?.includes('เทพ') || avatar.card.name.includes('พระ') || avatar.card.name.includes('เทวดา') || avatar.card.name.includes('นนทก'));
         const matchesNames = landEff.includes('กุ่ย') && (avatar.card.name.includes('กุ่ย') || avatar.card.name.includes('ฮอล') || avatar.card.name.includes('นาย'));
@@ -395,6 +407,7 @@ export function recomputeContinuousAuras(state: GameState): GameState {
             powerMod: landParsed.powerMod,
             sourceCardId: `aura-land-${state.landMagicZone!.instanceId}`
           });
+        }
         }
       }
 
@@ -857,7 +870,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
       !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal')) &&
-      !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search')) &&
+      !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
         effect.kind === 'bt11_003_negate_opponent_ability' ||

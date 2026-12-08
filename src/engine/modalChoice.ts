@@ -2,7 +2,8 @@ import type { GameEvent } from './gameEvents';
 import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, validateAvatarSummonRules } from './gameRules';
 import { recomputeContinuousEffects } from './continuousEffects';
 import { runGameTransaction } from './gameTransaction';
-import { cardMatchesName } from './layers';
+import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { preventTargeting } from './prevention';
 import {
   applyKd01015DeckStep,
   cleanupResolvingMagicToHell,
@@ -491,6 +492,235 @@ export function resolveModalChoice(
           eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt09-032-keep:${chosenCardId}`
         });
         return next;
+      }
+
+      if (pending.kind === 'BT10_040_SOURCE_CHOICE') {
+        const player = next.players[pending.playerId];
+        if (!player) return null;
+        const isMangoPlant = (card: typeof player.deck[number]) =>
+          cardMatchesName(card, 'มะม่วง') &&
+          (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes('ต้นไม้');
+        if (chosenOption.index === 1) {
+          const deckMatches = player.deck.filter(isMangoPlant);
+          if (deckMatches.length === 0) return null;
+          return {
+            ...next,
+            pendingDeckChoice: {
+              kind: 'SEARCH',
+              deckOwnerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              candidateInstanceIds: deckMatches.map(c => c.instanceId),
+              minSelect: 0,
+              maxSelect: 1,
+              destination: 'magicZone',
+              unselectedDeckPosition: 'shuffle',
+              scoutSourceName: 'ผู้คุมกฎแห่งภาคีมะม่วง (เลือก "มะม่วง" {ต้นไม้} เพิ่มจาก Deck)',
+              expectedRevision: nextRevision
+            }
+          };
+        }
+        if (chosenOption.index === 2) {
+          const hellMatches = player.hell.filter(isMangoPlant);
+          if (hellMatches.length === 0) return null;
+          return {
+            ...next,
+            pendingHellChoice: {
+              effectKind: 'recover_from_hell',
+              playerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              candidateInstanceIds: hellMatches.map(c => c.instanceId),
+              minSelect: 0,
+              maxSelect: 1,
+              cardType: 'ANY',
+              names: [{ value: 'มะม่วง', matching: 'DELIMITED_WORD_SEQUENCE' }],
+              symbol: 'ต้นไม้',
+              destination: 'magicZone',
+              destinationPlayerId: pending.playerId,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+        return recomputeContinuousEffects(next);
+      }
+
+      if (pending.kind === 'CC01_050_CHOICE') {
+        const player = next.players[pending.playerId];
+        if (!player) return null;
+        if (chosenOption.index === 1) {
+          if (player.hand.length === 0) return null;
+          const optionCardIds: Record<number, string> = {};
+          const options = player.hand.map((card, idx) => {
+            const index = idx + 1;
+            optionCardIds[index] = card.instanceId;
+            return {
+              index,
+              label: `ทิ้ง "${card.nameOverride ?? card.card.name}" (Cost ${card.card.cost})`,
+              legal: true
+            };
+          });
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'CC01_050_DISCARD_HAND',
+              playerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: pending.sourceCardName,
+              promptLabel: 'SD Plaza สายเหนือเก่า: เลือกการ์ดบนมือ 1 ใบเพื่อทิ้ง แล้วสอดแนม Deck 3 ใบ',
+              options,
+              optionCardIds,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+        if (chosenOption.index === 2) {
+          if (getRemainingAvatarSlots(player) <= 0) return null;
+          const eligibleMagicAvatars = player.magicZone.filter(
+            card =>
+              card.card.type === 'Avatar' &&
+              validateAvatarSummonRules(next, pending.playerId, card, { fromZone: 'magicZone' }) === null
+          );
+          if (eligibleMagicAvatars.length === 0) return null;
+          const optionCardIds: Record<number, string> = {};
+          const options = eligibleMagicAvatars.map((card, idx) => {
+            const index = idx + 1;
+            optionCardIds[index] = card.instanceId;
+            return {
+              index,
+              label: `อัญเชิญ "${card.nameOverride ?? card.card.name}" (PWR ${card.card.power}) ในสภาพตื่น`,
+              legal: true
+            };
+          });
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'CC01_050_SUMMON_MAGIC_ZONE',
+              playerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: pending.sourceCardName,
+              promptLabel: 'SD Plaza สายเหนือเก่า: เลือก Avatar ใน Magic Zone 1 ใบเพื่ออัญเชิญในสภาพตื่น',
+              options,
+              optionCardIds,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+        return null;
+      }
+
+      if (pending.kind === 'CC01_050_DISCARD_HAND') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        const player = next.players[pending.playerId];
+        if (!chosenCardId || !player) return null;
+        const handCard = player.hand.find(c => c.instanceId === chosenCardId);
+        if (!handCard) return null;
+        const discarded = moveCardBetweenZones(next, {
+          instanceId: handCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(handCard),
+          effectMove: true
+        });
+        if (!discarded.ok) return null;
+        next = discarded.state;
+        const updatedPlayer = next.players[pending.playerId];
+        const scoutCards = updatedPlayer.deck.slice(0, 3);
+        if (scoutCards.length === 0) {
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'cc01_050_sd_plaza',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-050-empty-deck`
+          });
+          return recomputeContinuousEffects(next);
+        }
+        const candidateInstanceIds = scoutCards.map(c => c.instanceId);
+        const selectableInstanceIds = scoutCards.filter(c => c.card.type === 'Avatar').map(c => c.instanceId);
+        events.push({
+          type: 'DECK_SCOUTED',
+          deckOwnerId: pending.playerId,
+          viewerId: pending.actorId,
+          cardInstanceIds: candidateInstanceIds,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-050-scout`
+        });
+        return {
+          ...next,
+          pendingDeckChoice: {
+            kind: 'SCOUT',
+            deckOwnerId: pending.playerId,
+            actorId: pending.actorId,
+            authorizedViewerId: pending.authorizedViewerId,
+            candidateInstanceIds,
+            selectableInstanceIds,
+            minSelect: 0,
+            maxSelect: Math.min(1, selectableInstanceIds.length),
+            destination: 'magicZone',
+            unselectedDeckPosition: 'bottom',
+            bottomOrderAllowed: true,
+            scoutSourceName: 'SD Plaza สายเหนือเก่า',
+            expectedRevision: nextRevision
+          }
+        };
+      }
+
+      if (pending.kind === 'CC01_050_SUMMON_MAGIC_ZONE') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        const player = next.players[pending.playerId];
+        if (!chosenCardId || !player || getRemainingAvatarSlots(player) <= 0) return null;
+        const mzCard = player.magicZone.find(c => c.instanceId === chosenCardId && c.card.type === 'Avatar');
+        if (!mzCard || validateAvatarSummonRules(next, pending.playerId, mzCard, { fromZone: 'magicZone' }) !== null) {
+          return null;
+        }
+        const summoned = moveCardBetweenZones(next, {
+          instanceId: mzCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'avatarZone',
+          destinationPlayerId: pending.playerId,
+          effectMove: true
+        });
+        if (!summoned.ok) return null;
+        next = summoned.state;
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc01_050_sd_plaza',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-050-summon:${mzCard.instanceId}`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
+      if (pending.kind === 'PRMO_153_TARGET') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenCardId) return null;
+        const oppId = next.playerOrder.find(id => id !== pending.playerId);
+        const opp = oppId ? next.players[oppId] : undefined;
+        const target = opp?.avatarZone.find(c => c.instanceId === chosenCardId);
+        if (!opp || !target) return null;
+        if (!preventTargeting(next, pending.actorId, target.instanceId, 'Avatar', 'ต้นไม้').prevented) {
+          const destroyed = moveCardBetweenZones(next, {
+            instanceId: target.instanceId,
+            actorId: pending.actorId,
+            destination: 'hell',
+            destinationPlayerId: getOriginalOwnerId(target),
+            effectMove: true,
+            cause: 'EFFECT',
+            sourceCardName: pending.sourceCardName
+          });
+          if (!destroyed.ok) return null;
+          next = destroyed.state;
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'prmo_153_juti',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:prmo-153-destroy:${target.instanceId}`
+        });
+        return recomputeContinuousEffects(next);
       }
 
       return null;

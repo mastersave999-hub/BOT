@@ -644,6 +644,9 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
         </div>
         <p className="text-[11px] text-slate-300">
           {destinationLabel}
+          {pending.uniqueNamesOnly && (
+            <span className="ml-2 font-bold text-emerald-300">(เลือกชื่อไม่ซ้ำกันได้สูงสุด {pending.maxSelect} ใบ)</span>
+          )}
           {pending.totalCostAtMost !== undefined && (
             <span className={`ml-2 font-bold ${withinCostCap ? 'text-amber-300' : 'text-red-400'}`}>
               (Cost รวม {totalSelectedCost}/{pending.totalCostAtMost})
@@ -653,8 +656,16 @@ export const HellChoiceModal: React.FC<HellChoiceModalProps> = ({ pending, state
         <div className="grid grid-cols-1 gap-2">
           {candidateEntries.map(({ instanceId, card, ownerName }) => {
             const isSelected = selected.includes(instanceId);
+            const selectedNames = pending.uniqueNamesOnly
+              ? new Set(
+                  selected
+                    .map(id => candidateEntries.find(e => e.instanceId === id)?.card.name.trim())
+                    .filter((name): name is string => Boolean(name))
+                )
+              : null;
+            const duplicateNameBlocked = !isSelected && Boolean(selectedNames?.has(card.name.trim()));
             const wouldExceedCost = !isSelected && pending.totalCostAtMost !== undefined && totalSelectedCost + (card.cost ?? 0) > pending.totalCostAtMost;
-            const canToggle = isSelected || (!submitted && selected.length < pending.maxSelect && !wouldExceedCost);
+            const canToggle = isSelected || (!submitted && selected.length < pending.maxSelect && !wouldExceedCost && !duplicateNameBlocked);
             return (
               <button
                 key={instanceId}

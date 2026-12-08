@@ -155,7 +155,7 @@ export interface PreventionShield {
    * not destroyed in battle by an Avatar with POWER less than 10, and not
    * destroyed by Magic-card abilities; or Construct effect-only immunity / combatOnly).
    */
-  condition?: { attackerPowerLessThan?: number; sourceCardType?: 'Magic'; effectOnly?: boolean; combatOnly?: boolean };
+  condition?: { attackerPowerLessThan?: number; sourceCardType?: 'Magic'; effectOnly?: boolean; combatOnly?: boolean; opponentOnly?: boolean };
 }
 
 export interface CardInstance {
@@ -247,6 +247,8 @@ export interface CardInstance {
   usedDestructionReplacementOncePerSummon?: boolean;
   /** Continuous immunity to card abilities from cards with any of these Symbols (e.g. BT12-068 แอสคาลอน: ['นรก']). */
   immuneToCardSymbols?: string[];
+  /** Granted by BT12-046 to the summoned "ต้นมะม่วง": Last Words moves to own Magic Zone when destroyed by opponent or "มะม่วง". */
+  grantedMangoLastWords?: boolean;
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
@@ -585,7 +587,7 @@ export interface PendingDeckChoice {
   selectableInstanceIds?: string[];
   minSelect: number;
   maxSelect: number;
-  destination: 'hand' | 'hell' | 'deck' | 'avatarZone' | 'landMagicZone';
+  destination: 'hand' | 'hell' | 'deck' | 'avatarZone' | 'landMagicZone' | 'magicZone';
   /** When destination is 'avatarZone', whether the summoned Avatar enters with จุติ. */
   summonWithJuti?: boolean;
   /** Source card name when scouting (used for "สอดแนม ด้วย ความสามารถของ สุวรรณ" triggers). */
@@ -633,6 +635,12 @@ export interface PendingHellChoice {
   setSymbolTo?: string;
   hospitalRestrict?: boolean;
   rested?: boolean;
+  /** When true, every selected card must have a distinct printed name (e.g. PRMO-140 จุติ). */
+  uniqueNamesOnly?: boolean;
+  /** Optional permanent Layer 3 POWER bonus applied when summoned from Hell (e.g. BT12-046 +2 POWER). */
+  grantPowerBonus?: number;
+  /** Optional Mango Last Words grant applied when summoned from Hell (e.g. BT12-046). */
+  grantMangoLastWords?: boolean;
   expectedRevision: number;
   commandId?: string;
 }
@@ -645,7 +653,22 @@ export interface ModalChoiceOption {
 }
 
 export interface PendingModalChoice {
-  kind: 'KD01_015' | 'CC02_011' | 'KD02_001_SCOUT' | 'KD02_007_MILLED' | 'KD02_014_MILLED' | 'CC03_019_LAST_WORDS' | 'CC03_044_HAND_SUMMON' | 'OPPONENT_HAND_REVEAL_TO_DECK_TOP' | 'BT10_021_CHOICE' | 'BT09_032_KEEP_ONE';
+  kind:
+    | 'KD01_015'
+    | 'CC02_011'
+    | 'KD02_001_SCOUT'
+    | 'KD02_007_MILLED'
+    | 'KD02_014_MILLED'
+    | 'CC03_019_LAST_WORDS'
+    | 'CC03_044_HAND_SUMMON'
+    | 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'
+    | 'BT10_021_CHOICE'
+    | 'BT09_032_KEEP_ONE'
+    | 'BT10_040_SOURCE_CHOICE'
+    | 'CC01_050_CHOICE'
+    | 'CC01_050_DISCARD_HAND'
+    | 'CC01_050_SUMMON_MAGIC_ZONE'
+    | 'PRMO_153_TARGET';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -697,6 +720,11 @@ export type PendingChoiceContinuation =
       actorId: string;
       playerId: string;
       count: number;
+    }
+  | {
+      kind: 'BT10_040_FOLLOWUP';
+      actorId: string;
+      playerId: string;
     }
   | {
       kind: 'MAGIC_CLEANUP_TO_HELL';

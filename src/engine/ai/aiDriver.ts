@@ -30,6 +30,8 @@ import {
   canCancelMagicCard,
   effectiveMagicSubtype,
   finalizeResolvedMagic,
+  findBt10063CostCandidates,
+  findBt10063TargetCandidates,
   findBt12065Candidates,
   findStealableRestedOpponentAvatars,
   getEligibleReactionCards,
@@ -449,8 +451,14 @@ function resolveHellChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
   const selectCount = Math.min(pending.maxSelect, Math.max(pending.minSelect, goodCount));
   const selected: string[] = [];
   let runningCost = 0;
+  const seenNames = new Set<string>();
   for (const card of candidates) {
     if (selected.length >= selectCount) break;
+    if (pending.uniqueNamesOnly) {
+      const normalizedName = (card.nameOverride ?? card.card.name).trim();
+      if (seenNames.has(normalizedName)) continue;
+      seenNames.add(normalizedName);
+    }
     const c = card.card.cost ?? 0;
     if (pending.totalCostAtMost !== undefined && runningCost + c > pending.totalCostAtMost) {
       if (selected.length >= pending.minSelect) continue;
@@ -504,6 +512,39 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
     if (opt1 && opt2) {
       chosen = bestHellScore >= bestDeckScore ? opt1 : opt2;
     }
+  } else if (pending.kind === 'CC01_050_CHOICE' && legalOptions.length > 1) {
+    // Prefer summoning an Avatar from Magic Zone when legal; otherwise discard & scout 3.
+    const opt2 = legalOptions.find(opt => opt.index === 2);
+    if (opt2) chosen = opt2;
+  } else if (pending.kind === 'CC01_050_DISCARD_HAND' && legalOptions.length > 1) {
+    const owner = state.players[aiPlayerId];
+    const context: CardValueContext = { state, aiPlayerId };
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const handCard = cardId ? owner?.hand.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: handCard ? endPhaseDiscardKeepScore(handCard, context) : Infinity };
+    }).sort((a, b) => a.score - b.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'CC01_050_SUMMON_MAGIC_ZONE' && legalOptions.length > 1) {
+    const owner = state.players[aiPlayerId];
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const mzCard = cardId ? owner?.magicZone.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: mzCard ? mzCard.card.power * 10 + mzCard.card.cost : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'PRMO_153_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const oppAv = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      return { opt, score: oppAv ? calculateNetPower(oppAv) * 10 + oppAv.card.cost : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
   }
   const result = resolveModalChoice(
     state,
@@ -557,6 +598,7 @@ interface ReactionDecision {
   play: CardInstance;
   targetAvatarId?: string;
   costAttachmentId?: string;
+  costAvatarId?: string;
   reason: string;
 }
 
@@ -697,6 +739,24 @@ export function chooseAiReaction(state: GameState, aiPlayerId: string): Reaction
         return { play: card, targetAvatarId: targetId, reason: 'ป้องกัน Avatar ของเราจากการถูกทำลาย' };
       }
     }
+    // BT10-063 (ไปคุยกับรากมะม่วง): destroy lowest-POWER own Mango Plant Avatar to destroy strongest opponent field card.
+    if (/ทำลาย\s*Avatar\s*"มะม่วง"\s*ที่เป็น\s*\{Symbol\s+ต้นไม้\}\s*1\s*ใบ/.test(card.card.mainEffect ?? '')) {
+      const costCandidates = findBt10063CostCandidates(state, aiPlayerId)
+        .sort((a, b) => calculateNetPower(a) - calculateNetPower(b));
+      const targetCandidates = findBt10063TargetCandidates(state, aiPlayerId)
+        .sort((a, b) => {
+          const score = (c: CardInstance) => (c.card.type === 'Avatar' ? 100 + calculateNetPower(c) * 10 : c.card.type === 'Construct' ? 50 : 30);
+          return score(b) - score(a);
+        });
+      if (costCandidates[0] && targetCandidates[0]) {
+        return {
+          play: card,
+          targetAvatarId: targetCandidates[0].instanceId,
+          costAvatarId: costCandidates[0].instanceId,
+          reason: `ทำลาย "${costCandidates[0].card.name}" เพื่อทำลาย "${targetCandidates[0].card.name}" ของฝ่ายตรงข้าม`
+        };
+      }
+    }
     // Remove the source of the threat.
     if (parsed.destroysTarget || parsed.bouncesTarget) {
       const sourceId = trigger.sourceInstanceId ?? trigger.targetInstanceId;
@@ -721,7 +781,12 @@ function runAiReactionStep(state: GameState, aiPlayerId: string): AiStepOutcome 
       aiPlayerId,
       decision.play.instanceId,
       decision.targetAvatarId,
-      decision.costAttachmentId ? { costAttachmentId: decision.costAttachmentId } : undefined
+      (decision.costAttachmentId || decision.costAvatarId)
+        ? {
+            ...(decision.costAttachmentId ? { costAttachmentId: decision.costAttachmentId } : {}),
+            ...(decision.costAvatarId ? { costAvatarId: decision.costAvatarId } : {})
+          }
+        : undefined
     );
     if (queued.ok) {
       const logs = [`${ai.name} ตอบโต้ด้วย "${decision.play.card.name}" — ${decision.reason}`];
@@ -1565,8 +1630,20 @@ export function applyHandAction(
     const sacrificeIds = ability.costSpec?.kind === 'optional_servant_sacrifice'
       ? ability.costSpec.candidateIds.slice(0, ability.costSpec.maxCount)
       : [];
+    const costInstanceIds = ability.costSpec?.kind === 'send_magic_zone_to_hell'
+      ? ability.costSpec.candidateIds
+          .map(id => ai.magicZone.find(c => c.instanceId === id))
+          .filter((c): c is CardInstance => !!c)
+          .sort((a, b) => Number(a.card.name === 'ต้นมะม่วง') - Number(b.card.name === 'ต้นมะม่วง') || a.card.power - b.card.power)
+          .slice(0, ability.costSpec.minCount)
+          .map(c => c.instanceId)
+      : [];
+    if (ability.costSpec?.kind === 'send_magic_zone_to_hell' && costInstanceIds.length < ability.costSpec.minCount) {
+      return null;
+    }
     const activated = activateRegisteredCardTextAbility(state, handCard.instanceId, ability.abilityIndex, {
       actorId: aiPlayerId,
+      ...(costInstanceIds.length > 0 ? { costInstanceIds } : {}),
       targetInstanceIds: sacrificeIds
     });
     if (!activated.ok) return null;
@@ -1928,21 +2005,44 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
               .filter((c): c is CardInstance => !!c)
               .sort((a, b) => calculateNetPower(a) - calculateNetPower(b));
             costInstanceIds = weakest.slice(0, ability.costSpec.minCount).map(c => c.instanceId);
+          } else if (ability.costSpec.kind === 'send_magic_zone_to_hell') {
+            const sortedMz = ability.costSpec.candidateIds
+              .map(id => ai.magicZone.find(c => c.instanceId === id))
+              .filter((c): c is CardInstance => !!c)
+              .sort((a, b) => Number(a.card.name === 'ต้นมะม่วง') - Number(b.card.name === 'ต้นมะม่วง') || a.card.power - b.card.power);
+            costInstanceIds = sortedMz.slice(0, ability.costSpec.minCount).map(c => c.instanceId);
           }
           if (costInstanceIds.length < ability.costSpec.minCount) continue;
         }
         if (ability.targetSpec && ability.targetSpec.minCount > 0) {
-          targetInstanceIds = ability.targetSpec.candidateIds.slice(0, ability.targetSpec.minCount);
+          if (ability.targetSpec.kind === 'magic_zone_mango') {
+            const sortedTargets = ability.targetSpec.candidateIds
+              .map(id => ai.magicZone.find(c => c.instanceId === id))
+              .filter((c): c is CardInstance => !!c)
+              .sort((a, b) => b.card.power - a.card.power || b.card.cost - a.card.cost);
+            targetInstanceIds = sortedTargets.slice(0, ability.targetSpec.minCount).map(c => c.instanceId);
+          } else {
+            targetInstanceIds = ability.targetSpec.candidateIds.slice(0, ability.targetSpec.minCount);
+          }
           if (targetInstanceIds.length < ability.targetSpec.minCount) continue;
         }
       }
+      const prevAvatarIds = new Set(ai.avatarZone.map(av => av.instanceId));
       const activated = activateRegisteredCardTextAbility(state, card.instanceId, ability.abilityIndex, {
         actorId: aiPlayerId,
         costInstanceIds,
         targetInstanceIds
       });
       if (!activated.ok) continue;
-      const recomputed = recomputeContinuousAuras(activated.state);
+      let recomputed = recomputeContinuousAuras(activated.state);
+      const newlySummoned = (recomputed.players[aiPlayerId]?.avatarZone ?? []).find(av => !prevAvatarIds.has(av.instanceId));
+      const hadPaidCostEvent = (recomputed.gameEvents ?? []).slice(state.gameEvents?.length ?? 0).some(
+        ({ event }) => event.type === 'AVATAR_SUMMONED' && event.instanceId === newlySummoned?.instanceId && event.paidCost === true
+      );
+      if (newlySummoned && hadPaidCostEvent && parseCardAbility(newlySummoned.card).hasJuti && !recomputed.pendingDeckChoice && !recomputed.pendingHellChoice && !recomputed.pendingModalChoice) {
+        const jutiRes = executeCardAbility(recomputed, aiPlayerId, newlySummoned, 'SUMMON_JUTI');
+        recomputed = recomputeContinuousAuras(jutiRes.state);
+      }
       const logs = [`${ai.name} สั่งใช้ความสามารถของ "${card.card.name}" (${ability.label})`];
       const deckOut = detectTransitionDeckOut(state, appendEventLog(recomputed, logs, 'ABILITY', aiPlayerId));
       const aiEliminated = deckOut.eliminatedIds.includes(aiPlayerId);

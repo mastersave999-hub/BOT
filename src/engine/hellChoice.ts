@@ -9,6 +9,8 @@ import type { CardInstance, GameState, PendingHellChoice } from './types';
 
 export type HellChoiceRequest = Omit<PendingHellChoice, 'candidateInstanceIds' | 'expectedRevision' | 'commandId' | 'minSelect' | 'maxSelect'> & {
   count: number;
+  minSelect?: number;
+  maxSelect?: number;
 };
 
 export type HellChoiceResult =
@@ -66,7 +68,9 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
       validateAvatarSummonRules(state, request.playerId, card, { fromZone: 'hell' }) === null
     ))
   ).map(card => card.instanceId);
-  if (candidates.length < request.count) return { ok: false, state, reason: 'Not enough matching cards in Hell' };
+  const minSelect = request.minSelect ?? request.count;
+  const maxSelect = request.maxSelect ?? request.count;
+  if (candidates.length < minSelect) return { ok: false, state, reason: 'Not enough matching cards in Hell' };
   const expectedRevision = (state.stateRevision ?? 0) + 1;
   const pending: PendingHellChoice = {
     effectKind: request.effectKind,
@@ -74,8 +78,8 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     actorId: request.actorId,
     authorizedViewerId: request.authorizedViewerId,
     candidateInstanceIds: candidates,
-    minSelect: request.count,
-    maxSelect: request.count,
+    minSelect,
+    maxSelect: Math.min(maxSelect, candidates.length),
     cardType: request.cardType,
     ...(request.names?.length ? { names: request.names } : {}),
     ...(request.excludeExactName ? { excludeExactName: request.excludeExactName } : {}),
@@ -95,6 +99,9 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     ...(request.setSymbolTo ? { setSymbolTo: request.setSymbolTo } : {}),
     ...(request.hospitalRestrict ? { hospitalRestrict: true } : {}),
     ...(request.rested !== undefined ? { rested: request.rested } : {}),
+    ...(request.uniqueNamesOnly ? { uniqueNamesOnly: true } : {}),
+    ...(request.grantPowerBonus !== undefined ? { grantPowerBonus: request.grantPowerBonus } : {}),
+    ...(request.grantMangoLastWords ? { grantMangoLastWords: true } : {}),
     expectedRevision,
   };
   const transaction = runGameTransaction(state, draft => ({
@@ -124,6 +131,21 @@ export function resolveHellChoice(
     selectedInstanceIds.length < pending.minSelect || selectedInstanceIds.length > pending.maxSelect ||
     selectedInstanceIds.some(id => !pending.candidateInstanceIds.includes(id))) {
     return { ok: false, state, reason: 'Invalid Hell choice selection' };
+  }
+  if (pending.uniqueNamesOnly) {
+    const seenNames = new Set<string>();
+    const hellPool = pending.allPlayersHell
+      ? state.playerOrder.flatMap(pid => state.players[pid]?.hell ?? [])
+      : (state.players[pending.playerId]?.hell ?? []);
+    for (const id of selectedInstanceIds) {
+      const card = hellPool.find(item => item.instanceId === id);
+      if (!card) return { ok: false, state, reason: 'Invalid Hell choice selection' };
+      const normalized = (card.nameOverride ?? card.card.name).trim();
+      if (seenNames.has(normalized)) {
+        return { ok: false, state, reason: 'Selected cards must have unique names' };
+      }
+      seenNames.add(normalized);
+    }
   }
   const events: GameEvent[] = [{
     type: 'EFFECT_RESOLVED', actorId: pending.actorId, effectKind: pending.effectKind,
@@ -221,7 +243,15 @@ export function resolveHellChoice(
         const player = next.players[pending.playerId];
         next = recomputeContinuousEffects({ ...next, players: { ...next.players, [player.id]: {
           ...player, avatarZone: player.avatarZone.map(item => item.instanceId === instanceId
-            ? { ...item, isFaceUp: true, isRested: pending.rested ?? false, layerModifiers: [] }
+            ? {
+              ...item,
+              isFaceUp: true,
+              isRested: pending.rested ?? false,
+              layerModifiers: pending.grantPowerBonus !== undefined
+                ? [{ layer: 3 as const, powerMod: pending.grantPowerBonus, sourceCardId: pending.effectKind }]
+                : [],
+              ...(pending.grantMangoLastWords ? { grantedMangoLastWords: true } : {})
+            }
             : item)
         } } });
       } else if (pending.destination === 'magicZone') {

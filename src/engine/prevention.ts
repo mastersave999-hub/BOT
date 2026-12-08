@@ -136,12 +136,14 @@ export interface DestructionContext {
 function matchesCondition(
   shield: PreventionShield,
   context: DestructionContext,
-  cause: 'EFFECT' | 'COMBAT' | 'PLAYER_ACTION' = 'EFFECT'
+  cause: 'EFFECT' | 'COMBAT' | 'PLAYER_ACTION' = 'EFFECT',
+  isOpponentAction = false
 ): boolean {
   const condition = shield.condition;
   if (!condition) return true;
   if (condition.effectOnly && cause !== 'EFFECT') return false;
   if (condition.combatOnly && cause !== 'COMBAT') return false;
+  if (condition.opponentOnly && !isOpponentAction) return false;
   if (condition.attackerPowerLessThan !== undefined &&
     (context.attackerPower === undefined || context.attackerPower >= condition.attackerPowerLessThan)) return false;
   if (condition.sourceCardType !== undefined && context.sourceCardType !== condition.sourceCardType) return false;
@@ -176,9 +178,10 @@ export function preventDestruction(
   ) {
     return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
   }
+  const isOpponentAction = actorId !== found.card.controllerId;
   const shields = [...(found.card.preventionShields ?? [])]
     .filter(item => item.kind === 'DESTRUCTION' && (item.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && item.usesRemaining !== 0 &&
-      matchesCause(item, cause) && matchesCondition(item, context, cause))
+      matchesCause(item, cause) && matchesCondition(item, context, cause, isOpponentAction))
     .sort((left, right) => left.id.localeCompare(right.id));
   if (shields.length === 0) return { prevented: false, preventedAmount: 0, remainingAmount: 0, state };
   let next = state;

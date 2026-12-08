@@ -312,6 +312,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     // Phase 9.3 AI registration must not ALSO contribute a legacy heuristic
     // aura — that would double-count the same printed effect.
     if (source.cardTextContinuousEffects?.length || source.aiCompiledContinuousEffects?.length ||
+      isPrmo140Mako(source) ||
       (text.includes('ต่อเนื่อง') && !source.registeredContinuousAbilities?.length)) continue;
     const powerMod = cardPowerMod(source);
     if (powerMod === 0 || source.instanceId === state.landMagicZone?.instanceId) continue;
@@ -329,6 +330,8 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   if (land && !isTargetImmuneToSourceCard(target, land)) {
     const text = land.card.mainEffect ?? '';
     if (land.cardTextContinuousEffects?.length || land.aiCompiledContinuousEffects?.length ||
+      land.card.printId === 'BT11-070' ||
+      /ความสามารถ\s*ของการ์ดใบนี้จะเพิ่มขึ้นตามจำนวน\s*ต้นมะม่วง/.test(text) ||
       (text.includes('ต่อเนื่อง') && !land.registeredContinuousAbilities?.length)) return result;
     const powerMod = cardPowerMod(land);
     const appliesToAll = !text.includes('ชื่อ') && !text.includes('{symbol');
@@ -342,7 +345,62 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   return result;
 }
 
+function countMangoTreesInMagicZone(state: GameState, playerId: string): number {
+  return (state.players[playerId]?.magicZone ?? []).filter(
+    card => card.card.type === 'Avatar' && (card.nameOverride ?? card.card.name).trim() === 'ต้นมะม่วง'
+  ).length;
+}
+
+function isMangoPlantAvatar(card: CardInstance): boolean {
+  return (
+    card.card.type === 'Avatar' &&
+    cardMatchesName(card, 'มะม่วง') &&
+    (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes('ต้นไม้')
+  );
+}
+
+function isBt11070Land(card: CardInstance | null | undefined): card is CardInstance {
+  if (!card || card.card.type !== 'Magic' || card.card.subtype !== 'Land') return false;
+  return (
+    card.card.printId === 'BT11-070' ||
+    /ความสามารถ\s*ของการ์ดใบนี้จะเพิ่มขึ้นตามจำนวน\s*ต้นมะม่วง\s*ใน\s*Magic Zone\s*เรา/.test(card.card.mainEffect ?? '')
+  );
+}
+
+function isBt10042Guardian(card: CardInstance): boolean {
+  return (
+    card.card.printId === 'BT10-042' ||
+    /ตราบเท่าที่การ์ดใบนี้อยู่บน\s*Magic Zone\s*Avatar\s*ต้นมะม่วง\s*ทุกใบบน\s*Magic Zone\s*เราจะไม่ถูกทำลายจากความสามารถการ์ดฝ่ายตรงข้าม/.test(
+      card.card.mainEffect ?? ''
+    )
+  );
+}
+
+function isPrmo140Mako(card: CardInstance): boolean {
+  return (
+    card.card.printId === 'PRMO-140' ||
+    /ต่อเนื่อง\s+POWER\s*\+1\s*ตามจำนวน\s*ต้นมะม่วง\s*บน\s*Magic Zone\s*เรา/.test(card.card.mainEffect ?? '')
+  );
+}
+
+function isCc03021MangoDragon(card: CardInstance): boolean {
+  return (
+    card.card.printId === 'CC03-021' ||
+    /ต่อเนื่อง\s+ถ้า\s*Magic Zone\s*เรา\s*ไม่มี\s*Avatar\s*"มะม่วง"\s*ที่เป็น\s*\{\s*[Ss]ymbol\s+ต้นไม้\s*\}\s*ส่ง\s*Avatar\s*ใบนี้ลงนรก/i.test(
+      card.card.mainEffect ?? ''
+    )
+  );
+}
+
 function recalculatePlayer(state: GameState, player: PlayerState, sources: CardInstance[]): PlayerState {
+  const mangoTreeCount = countMangoTreesInMagicZone(state, player.id);
+  const bt11070Land =
+    state.landMagicZone &&
+    !isCardAbilitiesBlanked(state.landMagicZone, state.turnNumber) &&
+    isBt11070Land(state.landMagicZone)
+      ? state.landMagicZone
+      : null;
+  const avatarZoneIds = new Set(player.avatarZone.map(card => card.instanceId));
   const recalculate = (target: CardInstance): CardInstance => {
     const retained = target.layerModifiers.filter(modifier =>
       !modifier.sourceCardId.startsWith('continuous:') && !modifier.sourceCardId.startsWith('card-text-continuous:') &&
@@ -397,7 +455,16 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       ...(source.cardTextContinuousEffects ?? []),
       ...(source.aiCompiledContinuousEffects ?? []).filter(effect => isApplicableAiContinuousEffect(source, effect))
     ].some(effect => effect.grantControlChangeImmune === true && isEffectTarget(state, source, effect, target)));
-    const derived = [...legacyAuras(state, applicableSources, target), ...typed]
+    const mangoDynamicMods: CardInstance['layerModifiers'] = [];
+    if (avatarZoneIds.has(target.instanceId)) {
+      if (bt11070Land && mangoTreeCount >= 2 && isMangoPlantAvatar(target) && !isTargetImmuneToSourceCard(target, bt11070Land)) {
+        mangoDynamicMods.push({ layer: 2, powerMod: 1, sourceCardId: `aura-bt11-070:${bt11070Land.instanceId}` });
+      }
+      if (!isCardAbilitiesBlanked(target, state.turnNumber) && isPrmo140Mako(target) && mangoTreeCount > 0) {
+        mangoDynamicMods.push({ layer: 2, powerMod: mangoTreeCount, sourceCardId: `aura-prmo-140:${target.instanceId}` });
+      }
+    }
+    const derived = [...legacyAuras(state, applicableSources, target), ...typed, ...mangoDynamicMods]
       .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
     return {
       ...target,
@@ -471,13 +538,94 @@ function enforceModificationEquipLegality(state: GameState): GameState {
   return events.length ? appendGameEvents(next, events) : next;
 }
 
+function enforceCc03021MangoRequirement(state: GameState): GameState {
+  const players = { ...state.players };
+  const events: GameEvent[] = [];
+  for (const playerId of state.playerOrder) {
+    const player = players[playerId];
+    if (!player) continue;
+    const hasMangoPlantInMagicZone = player.magicZone.some(isMangoPlantAvatar);
+    if (hasMangoPlantInMagicZone) continue;
+    const toRemove = player.avatarZone.filter(
+      avatar => !isCardAbilitiesBlanked(avatar, state.turnNumber) && isCc03021MangoDragon(avatar)
+    );
+    if (toRemove.length === 0) continue;
+    const removeIds = new Set(toRemove.map(avatar => avatar.instanceId));
+    players[playerId] = {
+      ...player,
+      avatarZone: player.avatarZone.filter(avatar => !removeIds.has(avatar.instanceId))
+    };
+    for (const avatar of toRemove) {
+      const ownerId = avatar.originalOwnerId ?? avatar.ownerId;
+      const collectAttached = (items: CardInstance[]): CardInstance[] =>
+        items.flatMap(item => [item, ...collectAttached(item.attachedInstances)]);
+      for (const attached of collectAttached(avatar.attachedInstances)) {
+        const attOwnerId = attached.originalOwnerId ?? attached.ownerId;
+        const attOwner = players[attOwnerId];
+        if (!attOwner) continue;
+        players[attOwnerId] = {
+          ...attOwner,
+          hell: [...attOwner.hell, { ...attached, controllerId: attOwnerId, isRested: false, attachedInstances: [], layerModifiers: [] }]
+        };
+      }
+      const owner = players[ownerId];
+      if (!owner) continue;
+      const cleanedAvatar: CardInstance = {
+        ...avatar,
+        controllerId: ownerId,
+        isRested: false,
+        attachedInstances: [],
+        layerModifiers: [],
+        nameOverride: undefined,
+        symbolOverride: undefined,
+        abilitiesBlankedUntilTurnNumber: undefined,
+        grantedMangoLastWords: undefined
+      };
+      players[ownerId] = { ...owner, hell: [...owner.hell, cleanedAvatar] };
+      events.push(
+        {
+          type: 'CARD_MOVED',
+          instanceId: avatar.instanceId,
+          ownerId,
+          controllerId: avatar.controllerId,
+          from: `${playerId}:avatarZone`,
+          to: `${ownerId}:hell`,
+          actorId: playerId,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-021-no-mango:${avatar.instanceId}`
+        },
+        {
+          type: 'CARD_LEFT_FIELD',
+          instanceId: avatar.instanceId,
+          ownerId,
+          controllerId: avatar.controllerId,
+          actorId: playerId,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-021-left:${avatar.instanceId}`
+        }
+      );
+    }
+  }
+  const next = { ...state, players };
+  return events.length ? appendGameEvents(next, events) : next;
+}
+
 /** Rebuilds only derived source-based modifiers; printed card.power is never mutated. */
 export function recomputeContinuousEffects(state: GameState): GameState {
-  const legallyEquippedState = enforceModificationEquipLegality(state);
+  const legallyEquippedState = enforceCc03021MangoRequirement(enforceModificationEquipLegality(state));
   const activeCards = activeFieldCards(legallyEquippedState);
   const activeSourceIds = new Set(activeCards.filter(card => !isCardAbilitiesBlanked(card, legallyEquippedState.turnNumber)).map(card => card.instanceId));
   const avatarZoneIds = new Set(legallyEquippedState.playerOrder.flatMap(pid =>
     (legallyEquippedState.players[pid]?.avatarZone ?? []).map(c => c.instanceId)));
+  const magicZoneIds = new Set(legallyEquippedState.playerOrder.flatMap(pid =>
+    (legallyEquippedState.players[pid]?.magicZone ?? []).map(c => c.instanceId)));
+  const bt11070ActiveLand =
+    legallyEquippedState.landMagicZone &&
+    !isCardAbilitiesBlanked(legallyEquippedState.landMagicZone, legallyEquippedState.turnNumber) &&
+    isBt11070Land(legallyEquippedState.landMagicZone)
+      ? legallyEquippedState.landMagicZone
+      : null;
+  const anyPlayerHasMangoTreeInMagicZone = legallyEquippedState.playerOrder.some(
+    pid => countMangoTreesInMagicZone(legallyEquippedState, pid) >= 1
+  );
   const cleanShields = (card: CardInstance): CardInstance => {
     const { registeredActivatedAbilities: _oldActivated, registeredContinuousAbilities: _oldContinuous,
       cardTextContinuousEffects: _oldTextEffects, additionalNames: _oldAdditionalNames, ...base } = card;
@@ -485,6 +633,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
     const active = activeSourceIds.has(card.instanceId) &&
       (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
     const onAvatarZone = avatarZoneIds.has(card.instanceId);
+    const onMagicZone = magicZoneIds.has(card.instanceId);
     const parsed = active && !blanked ? parseCardText(card.card) : undefined;
     // Printed continuous protections ("สว นาโนแมชชีน") register typed DESTRUCTION
     // shields scoped to their printed condition while the source stays on the field.
@@ -518,7 +667,46 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         }
       }
     }
-    const allNewShields = [...shieldInstances, ...constructProtectionShields];
+    const mangoAuraShields: PreventionShield[] = [];
+    // BT10-042 ผู้พิทักษ์แห่งภาคีมะม่วง: while on Magic Zone, own "ต้นมะม่วง" on Magic Zone cannot be destroyed by opponent card abilities.
+    if (
+      onMagicZone &&
+      card.card.type === 'Avatar' &&
+      (card.nameOverride ?? card.card.name).trim() === 'ต้นมะม่วง'
+    ) {
+      const hasBt10042 = (legallyEquippedState.players[card.controllerId]?.magicZone ?? []).some(
+        mzCard => !isCardAbilitiesBlanked(mzCard, legallyEquippedState.turnNumber) && isBt10042Guardian(mzCard)
+      );
+      if (hasBt10042) {
+        mangoAuraShields.push({
+          id: `mango-aura:bt10-042:${card.instanceId}`,
+          kind: 'DESTRUCTION',
+          condition: { effectOnly: true, opponentOnly: true }
+        });
+      }
+    }
+    // BT11-070 มะม่วงดราชิลด์ Tier 1 (>=1 ต้นมะม่วง): this Land Magic cannot be destroyed by card abilities.
+    if (bt11070ActiveLand && card.instanceId === bt11070ActiveLand.instanceId && anyPlayerHasMangoTreeInMagicZone) {
+      mangoAuraShields.push({
+        id: `mango-aura:bt11-070-land:${card.instanceId}`,
+        kind: 'DESTRUCTION',
+        condition: { effectOnly: true }
+      });
+    }
+    // BT11-070 มะม่วงดราชิลด์ Tier 3 (>=3 ต้นมะม่วง): own "มะม่วง" {ต้นไม้} Avatars on field cannot be targeted by opponent card abilities.
+    if (
+      bt11070ActiveLand &&
+      (onAvatarZone || onMagicZone) &&
+      isMangoPlantAvatar(card) &&
+      countMangoTreesInMagicZone(legallyEquippedState, card.controllerId) >= 3
+    ) {
+      mangoAuraShields.push({
+        id: `mango-aura:bt11-070-target:${card.instanceId}`,
+        kind: 'TARGETING',
+        condition: { opponentOnly: true }
+      });
+    }
+    const allNewShields = [...shieldInstances, ...constructProtectionShields, ...mangoAuraShields];
     const attachedControlImmune = onAvatarZone && card.attachedInstances.some(attached =>
       attached.card.type === 'Magic' && attached.card.subtype === 'Modification' && hasControlChangeImmunityText(attached.card));
     const controlImmune = Boolean(card.duoWithInstanceId) || attachedControlImmune ||
@@ -528,6 +716,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       : card.preventionShields?.filter(shield =>
           !shield.id.startsWith('construct-protection:') &&
           !shield.id.startsWith('printed-protection:') &&
+          !shield.id.startsWith('mango-aura:') &&
           (!shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId))
         );
 
@@ -942,7 +1131,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   );
 
   const recomputed = { ...onceState, players };
-  const postEnforced = enforceModificationEquipLegality(recomputed);
+  const postEnforced = enforceCc03021MangoRequirement(enforceModificationEquipLegality(recomputed));
   const detachedIllegal = (postEnforced.gameEvents?.length ?? 0) > (recomputed.gameEvents?.length ?? 0);
   return detachedIllegal ? recomputeContinuousEffects(postEnforced) : recomputed;
 }

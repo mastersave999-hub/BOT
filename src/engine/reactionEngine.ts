@@ -11,11 +11,13 @@ import {
   getOriginalOwnerId,
   getRemainingAvatarSlots,
   isHospitalRestrictedThisTurn,
+  moveCardBetweenZones,
   resolveExitPreventionChainEntry,
   validateAvatarSummonRules
 } from './gameRules';
 import { canPayCost } from './gemPayment';
-import { calculateNetPower, cardMatchesName } from './layers';
+import { calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
+import { dispatchTriggersForEvent } from './triggerEngine';
 import type {
   Card,
   CardInstance,
@@ -109,6 +111,31 @@ export function findBt12065Candidates(
   return pairs;
 }
 
+export function findBt10063CostCandidates(state: GameState, playerId: string): CardInstance[] {
+  const player = state.players[playerId];
+  if (!player) return [];
+  return player.avatarZone.filter(
+    av =>
+      av.card.type === 'Avatar' &&
+      cardMatchesName(av, 'มะม่วง') &&
+      (calculateEffectiveSymbol(av) ?? av.card.symbol ?? '').includes('ต้นไม้')
+  );
+}
+
+export function findBt10063TargetCandidates(state: GameState, playerId: string): CardInstance[] {
+  const result: CardInstance[] = [];
+  for (const oppId of state.playerOrder) {
+    if (oppId === playerId) continue;
+    const opp = state.players[oppId];
+    if (!opp) continue;
+    result.push(...opp.avatarZone, ...opp.constructZone, ...opp.magicZone);
+  }
+  if (state.landMagicZone && state.landMagicZone.controllerId !== playerId) {
+    result.push(state.landMagicZone);
+  }
+  return result;
+}
+
 export function hasEligibleDestroyedManaoForTrigger(trigger: ReactionTrigger | undefined, playerId: string): boolean {
   if (!trigger || (trigger.type !== 'AVATAR_DESTROYED_IN_BATTLE' && trigger.type !== 'AVATAR_DESTROYED')) {
     return false;
@@ -128,6 +155,8 @@ function getReactionTargetRequirement(card: Card): {
   autoPickOwnBattleAvatar?: boolean;
   autoPickSingleRestedOpponentAvatar?: boolean;
   autoPickBt12065Himlein?: boolean;
+  requiresOpponentFieldCardTarget?: boolean;
+  requiresBt10063CostAvatar?: boolean;
 } {
   const effect = card.mainEffect ?? '';
   const textParsed = parseCardText(card);
@@ -135,6 +164,14 @@ function getReactionTargetRequirement(card: Card): {
     const effects = textParsed.clauses
       .filter(clause => clause.timing.mode !== 'ACTIVATED')
       .flatMap(clause => clause.effects);
+    if (effects.some(effect => effect.kind === 'bt10_063_mango_roots')) {
+      return {
+        requiresAvatarTarget: false,
+        targetScope: 'NONE',
+        requiresOpponentFieldCardTarget: true,
+        requiresBt10063CostAvatar: true
+      };
+    }
     if (effects.some(effect => effect.kind === 'bt12_065_himlein_redirect')) {
       return { requiresAvatarTarget: true, targetScope: 'OWN_AVATAR', autoPickBt12065Himlein: true };
     }
@@ -334,6 +371,11 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
 
   if (/เปลี่ยนเป้าหมายการโจมตีมาที่\s*["“]ฮิมไลน์["”]/.test(effect)) {
     if (findBt12065Candidates(state, playerId).length === 0) return false;
+  }
+
+  if (getReactionTargetRequirement(card).requiresBt10063CostAvatar) {
+    if (findBt10063CostCandidates(state, playerId).length === 0) return false;
+    if (findBt10063TargetCandidates(state, playerId).length === 0) return false;
   }
 
   return true;
@@ -826,7 +868,7 @@ export function queueReactionCard(
   playerId: string,
   cardInstanceId: string,
   targetAvatarId?: string,
-  options?: { costAttachmentId?: string }
+  options?: { costAttachmentId?: string; costAvatarId?: string }
 ): { ok: false; state: GameState; reason: string } | { ok: true; state: GameState } {
   const window = state.reactionWindow;
   if (!window || !isReactionWindowStructurallyValid(state)) {
@@ -842,9 +884,35 @@ export function queueReactionCard(
   const req = getReactionTargetRequirement(sourceCard.card);
   let selectedTargetId = req.defaultSourceTarget
     ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
-    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar || req.autoPickBt12065Himlein)
+    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar || req.autoPickBt12065Himlein || req.requiresOpponentFieldCardTarget)
       ? targetAvatarId
       : (targetAvatarId ?? window.trigger.targetInstanceId);
+  let bt10063CostAvatar: CardInstance | undefined;
+  if (req.requiresBt10063CostAvatar) {
+    const costCandidates = findBt10063CostCandidates(state, playerId);
+    if (costCandidates.length === 0) {
+      return { ok: false, state, reason: 'ไม่มี Avatar "มะม่วง" {ต้นไม้} บน Avatar Zone ฝ่ายเราสำหรับทำลายเป็น Cost' };
+    }
+    bt10063CostAvatar = options?.costAvatarId
+      ? costCandidates.find(av => av.instanceId === options.costAvatarId)
+      : costCandidates[0];
+    if (!bt10063CostAvatar) {
+      return { ok: false, state, reason: 'กรุณาเลือก Avatar "มะม่วง" {ต้นไม้} บน Avatar Zone ฝ่ายเรา 1 ใบเพื่อทำลายเป็น Cost' };
+    }
+    const targetCandidates = findBt10063TargetCandidates(state, playerId);
+    if (targetCandidates.length === 0) {
+      return { ok: false, state, reason: 'ไม่มีการ์ดบนสนามของฝ่ายตรงข้ามให้ทำลาย' };
+    }
+    if (!selectedTargetId) {
+      if (targetCandidates.length === 1) {
+        selectedTargetId = targetCandidates[0].instanceId;
+      } else {
+        return { ok: false, state, reason: 'กรุณาเลือกการ์ดบนสนามของฝ่ายตรงข้าม 1 ใบเพื่อทำลาย' };
+      }
+    } else if (!targetCandidates.some(card => card.instanceId === selectedTargetId)) {
+      return { ok: false, state, reason: 'เป้าหมายต้องเป็นการ์ดบนสนามของฝ่ายตรงข้าม' };
+    }
+  }
   let bt12065ChosenPair: { himlein: CardInstance; mod: CardInstance } | undefined;
   if (req.autoPickBt12065Himlein) {
     const candidates = findBt12065Candidates(state, playerId);
@@ -1019,6 +1087,28 @@ export function queueReactionCard(
   if (bt12065ChosenPair) {
     nextState = recomputeContinuousEffects(appendGameEvents(nextState, extraEvents));
   }
+  if (bt10063CostAvatar) {
+    const prevEventCount = nextState.gameEvents?.length ?? 0;
+    const destroyedCost = moveCardBetweenZones(nextState, {
+      instanceId: bt10063CostAvatar.instanceId,
+      actorId: playerId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(bt10063CostAvatar),
+      effectMove: true,
+      cause: 'EFFECT',
+      sourceCardName: sourceCard.card.name
+    });
+    if (!destroyedCost.ok) {
+      return { ok: false, state, reason: 'ไม่สามารถทำลาย Avatar "มะม่วง" {ต้นไม้} เป็น Cost ได้' };
+    }
+    nextState = recomputeContinuousEffects(destroyedCost.state);
+    const newEvents = (nextState.gameEvents ?? []).slice(prevEventCount);
+    for (const { event: ev } of newEvents) {
+      if (ev.type === 'AVATAR_DESTROYED') {
+        nextState = dispatchTriggersForEvent(nextState, ev);
+      }
+    }
+  }
   return { ok: true, state: nextState };
 }
 
@@ -1182,9 +1272,11 @@ function resolveQueuedReaction(state: GameState, window: ReactionWindow, entry: 
   const targetOwnerId = entry.targetAvatarId
     ? state.playerOrder.find(id => state.players[id]?.avatarZone.some(avatar => avatar.instanceId === entry.targetAvatarId))
     : undefined;
-  const targetIsLegal = !req.requiresAvatarTarget || (!!targetOwnerId &&
-    (req.targetScope !== 'OWN_AVATAR' || targetOwnerId === entry.playerId) &&
-    (req.targetScope !== 'OPPONENT_AVATAR' || targetOwnerId !== entry.playerId));
+  const targetIsLegal = req.requiresOpponentFieldCardTarget
+    ? Boolean(entry.targetAvatarId && findBt10063TargetCandidates(state, entry.playerId).some(card => card.instanceId === entry.targetAvatarId))
+    : !req.requiresAvatarTarget || (!!targetOwnerId &&
+      (req.targetScope !== 'OWN_AVATAR' || targetOwnerId === entry.playerId) &&
+      (req.targetScope !== 'OPPONENT_AVATAR' || targetOwnerId !== entry.playerId));
   if (!targetIsLegal) {
     return {
       state: sendResolvedMagicToHell(state, entry.playerId, entry.sourceCard),
@@ -1345,9 +1437,24 @@ export function resolveReactionCard(
   const req = getReactionTargetRequirement(pendingReaction.sourceCard.card);
   let targetId = req.defaultSourceTarget
     ? (targetAvatarId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
-    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar)
+    : (req.autoPickOwnBattlePower8 || req.autoPickOwnBattleAvatar || req.autoPickSingleRestedOpponentAvatar || req.requiresOpponentFieldCardTarget)
       ? targetAvatarId
       : (targetAvatarId ?? window.trigger.targetInstanceId);
+  if (req.requiresOpponentFieldCardTarget) {
+    const fieldTargets = findBt10063TargetCandidates(state, pendingReaction.playerId);
+    if (fieldTargets.length === 0) {
+      return { ok: false, state, reason: 'ไม่มีการ์ดบนสนามของฝ่ายตรงข้ามให้ทำลาย' };
+    }
+    if (!targetId) {
+      if (fieldTargets.length === 1) {
+        targetId = fieldTargets[0].instanceId;
+      } else {
+        return { ok: false, state, reason: 'กรุณาเลือกการ์ดบนสนามของฝ่ายตรงข้าม 1 ใบเพื่อทำลาย' };
+      }
+    } else if (!fieldTargets.some(card => card.instanceId === targetId)) {
+      return { ok: false, state, reason: 'เป้าหมายต้องเป็นการ์ดบนสนามของฝ่ายตรงข้าม' };
+    }
+  }
   if (req.autoPickSingleRestedOpponentAvatar) {
     const reactPlayer = state.players[pendingReaction.playerId];
     if (!reactPlayer || getRemainingAvatarSlots(reactPlayer) <= 0) {

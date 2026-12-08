@@ -1149,13 +1149,17 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       Number(a.controllerId !== attackerPlayerId) - Number(b.controllerId !== attackerPlayerId)
     );
     for (const avatar of orderedDefeats) {
+      const isAttackerDefeated = avatar.instanceId === currentAttacker.instanceId;
+      const destroyerActorId = isAttackerDefeated ? targetPlayerId : attackerPlayerId;
+      const destroyerCard = isAttackerDefeated ? resolvedTarget : currentAttacker;
       const moved = moveCardBetweenZones(next, {
         instanceId: avatar.instanceId,
-        actorId: attackerPlayerId,
+        actorId: destroyerActorId,
         destination: 'hell',
         destinationPlayerId: getOriginalOwnerId(avatar),
         effectMove: true,
         cause: 'COMBAT',
+        sourceCardName: destroyerCard.nameOverride ?? destroyerCard.card.name,
         // "สว นาโนแมชชีน": printed shields match on the attacking Avatar's POWER.
         preventionContext: { attackerPower: attackPower }
       });
@@ -1187,7 +1191,8 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       if (!helper || !survivingAttacker || !avatarHasKeyword(helper, 'แทงหลัง', next.turnNumber) || !backstabPenalty(survivingAttacker, helper)) continue;
       const moved = moveCardBetweenZones(next, {
         instanceId: currentAttacker.instanceId, actorId: attackerPlayerId, destination: 'hell',
-        destinationPlayerId: getOriginalOwnerId(survivingAttacker), effectMove: true, cause: 'EFFECT'
+        destinationPlayerId: getOriginalOwnerId(survivingAttacker), effectMove: true, cause: 'EFFECT',
+        sourceCardName: helper.nameOverride ?? helper.card.name
       });
       if (!moved.ok) return { ok: false, state, events: [], reason: moved.reason };
       next = moved.state;
@@ -1238,7 +1243,8 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
         destination: 'hell',
         destinationPlayerId: getOriginalOwnerId(survivingAttacker),
         effectMove: true,
-        cause: 'EFFECT'
+        cause: 'EFFECT',
+        sourceCardName: 'เท่ระเบิด !!!!'
       });
       if (moved.ok) {
         next = moved.state;

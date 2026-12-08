@@ -127,6 +127,13 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
                   label: opt.index === state.pendingModalChoice!.options.length ? 'ไม่อัญเชิญ' : 'ตัวเลือกจากบนมือ (ซ่อน)'
                 }))
               }
+            : state.pendingModalChoice.kind === 'CC01_050_DISCARD_HAND'
+              ? {
+                  options: state.pendingModalChoice.options.map(opt => ({
+                    ...opt,
+                    label: 'การ์ดบนมือ (ซ่อน)'
+                  }))
+                }
             : state.pendingModalChoice.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'
               ? {
                   options: state.pendingModalChoice.options.map(opt => ({
@@ -574,6 +581,8 @@ export interface ReactionCommand {
   targetInstanceId?: string;
   /** BT12-065: Modification Magic detached from "ฮิมไลน์" to the bottom of Deck as reaction cost. */
   costAttachmentId?: string;
+  /** BT10-063: Own "มะม่วง" {ต้นไม้} Avatar destroyed on Avatar Zone as reaction cost. */
+  costAvatarId?: string;
   /** Reactive hand/field activated ability fields (e.g. BT09-032, RM01-021, BT11-024). */
   abilityIndex?: number;
   costInstanceIds?: string[];
@@ -980,6 +989,7 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
         (command.cardInstanceId !== undefined && typeof command.cardInstanceId !== 'string') ||
         (command.targetInstanceId !== undefined && typeof command.targetInstanceId !== 'string') ||
         (command.costAttachmentId !== undefined && typeof command.costAttachmentId !== 'string') ||
+        (command.costAvatarId !== undefined && typeof command.costAvatarId !== 'string') ||
         (command.abilityIndex !== undefined && (!Number.isSafeInteger(command.abilityIndex) || (command.abilityIndex as number) < 0)) ||
         (command.costInstanceIds !== undefined && (!Array.isArray(command.costInstanceIds) || !command.costInstanceIds.every(id => typeof id === 'string'))) ||
         (command.targetInstanceIds !== undefined && (!Array.isArray(command.targetInstanceIds) || !command.targetInstanceIds.every(id => typeof id === 'string'))) ||
