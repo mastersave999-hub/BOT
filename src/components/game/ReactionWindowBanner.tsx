@@ -91,7 +91,8 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
       role="region"
       aria-label="จังหวะตอบโต้"
       aria-live="polite"
-      className={`z-30 border-b backdrop-blur-md transition-colors duration-200 ${
+      data-testid="reaction-window-banner"
+      className={`shrink-0 z-30 border-b backdrop-blur-md transition-colors duration-200 ${
         isMyPriority
           ? 'border-amber-400/50 bg-gradient-to-r from-slate-950/95 via-amber-950/80 to-slate-950/95 shadow-[0_6px_24px_-6px_rgba(251,191,36,0.28)]'
           : 'border-sky-400/30 bg-slate-950/92'
@@ -115,7 +116,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
                 }`}
                 aria-hidden="true"
               />
-              {isMyPriority ? 'สิทธิ์ตอบโต้ของคุณ' : `รอ ${priorityName} ตัดสินใจ`}
+              {isMyPriority ? 'สิทธิ์ตอบโต้ของคุณ' : `รอ ${priorityName} ตอบสนอง`}
             </span>
 
             {/* Event Type Badge */}
@@ -135,6 +136,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
             {isMyPriority ? (
               <button
                 type="button"
+                data-testid="reaction-pass-button"
                 onClick={onPass}
                 className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-500/70 bg-slate-800/90 px-4 py-1.5 text-xs font-bold text-slate-100 shadow-sm transition hover:border-amber-300/70 hover:bg-slate-700 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
               >
@@ -142,9 +144,12 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
                 <span>ผ่าน / ไม่ตอบโต้</span>
               </button>
             ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 py-1.5 text-xs text-slate-300">
+              <span
+                data-testid="reaction-waiting-banner"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 py-1.5 text-xs text-slate-300"
+              >
                 <Clock className="h-3.5 w-3.5 text-sky-400 animate-spin" style={{ animationDuration: '4s' }} aria-hidden="true" />
-                <span>กำลังรอคู่แข่ง...</span>
+                <span>รออีกฝั่งตอบสนอง (Reaction Window)...</span>
               </span>
             )}
           </div>

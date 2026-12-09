@@ -650,27 +650,25 @@ function hasValidReactionTarget(
   return state.playerOrder.some(pid => (state.players[pid]?.avatarZone.length ?? 0) > 0);
 }
 
+function hasRedactedHand(state: GameState, playerId: string): boolean {
+  const player = state.players[playerId];
+  return Boolean(player?.hand.some(card => card.card.printId === 'hidden-private-card'));
+}
+
 export function isReactionWindowStructurallyValid(state: GameState): boolean {
   const window = state.reactionWindow;
   if (!window || window.turnOwnerId !== state.playerOrder[state.currentTurnPlayerIndex]) return false;
-  if (!state.playerOrder.includes(window.priorityPlayerId)) return false;
+  if (!window.priorityPlayerId || !state.playerOrder.includes(window.priorityPlayerId)) return false;
   if (window.passedPlayerIds.includes(window.priorityPlayerId)) return false;
   if (window.pendingReaction && window.pendingReaction.playerId !== window.priorityPlayerId) return false;
+  if (window.revision !== undefined && (!Number.isInteger(window.revision) || window.revision < 0)) return false;
   const priorityOrder = getWindowPriorityOrder(state, window);
   if (priorityOrder.length !== state.playerOrder.length || new Set(priorityOrder).size !== state.playerOrder.length) return false;
   if (window.passedPlayerIds.length >= priorityOrder.length) return false;
   const expectedPassed = priorityOrder.slice(0, window.passedPlayerIds.length);
   const expectedPriority = priorityOrder[window.passedPlayerIds.length];
-  const validPriority = window.priorityPlayerId === expectedPriority &&
+  return window.priorityPlayerId === expectedPriority &&
     window.passedPlayerIds.every((playerId, index) => playerId === expectedPassed[index]);
-  if (!validPriority) return false;
-  if (window.passedPlayerIds.length > 0 || window.pendingReaction) return true;
-  // Attack declarations may open opponent priority (e.g. online guest -> host sync
-  // or explicit forceOpen / Bluff Hold Priority) regardless of redacted hand contents.
-  if (window.trigger.type === 'ATTACK_DECLARED') return true;
-  return (window.chain?.length ?? 0) > 0 || state.playerOrder.some(playerId =>
-    isHoldPriorityEnabled(state, playerId) || hasLegalReactionAction(state, playerId, window)
-  );
 }
 
 export function getReactionEligibility(
@@ -1007,6 +1005,7 @@ export function openReactionWindow(
       rootTimingPassedPlayerIds: autoPassedIds
     };
     const shouldPause =
+      hasRedactedHand(state, candidateId) ||
       isHoldPriorityEnabled(state, candidateId, options?.holdPriorityPlayerIds) ||
       hasLegalReactionAction(state, candidateId, candidateWindow);
     if (shouldPause) {
@@ -1986,6 +1985,38 @@ export function advanceSmartAutoPass(
     return { state, autoPassed: false };
   }
   const priorityId = rw.priorityPlayerId;
+  // Deadlock safety guard: if priorityPlayerId is somehow stale/eliminated (not in playerOrder),
+  // recover by resolving or advancing to the next surviving non-passed player.
+  if (!priorityId || !state.playerOrder.includes(priorityId)) {
+    const survivingOrder = getWindowPriorityOrder(state, rw).filter(id => state.playerOrder.includes(id));
+    const survivingPassed = rw.passedPlayerIds.filter(id => state.playerOrder.includes(id));
+    const recoveredPriority = survivingOrder.find(id => !survivingPassed.includes(id));
+    if (!recoveredPriority) {
+      const { reactionWindow: _rw, ...closedState } = state;
+      const finalized = finalizeDeferredEffectDestroy(closedState, rw.pendingAction);
+      return {
+        state: finalized.state,
+        autoPassed: true,
+        ...(finalized.pendingAction ? { pendingAction: finalized.pendingAction } : {}),
+        ...(finalized.logs ? { logs: finalized.logs } : {})
+      };
+    }
+    const recoveredState: GameState = {
+      ...state,
+      reactionWindow: {
+        ...rw,
+        priorityOrder: survivingOrder,
+        passedPlayerIds: survivingPassed,
+        priorityPlayerId: recoveredPriority,
+        revision: (rw.revision ?? 0) + 1
+      }
+    };
+    const cascaded = advanceSmartAutoPass(recoveredState, options);
+    return {
+      ...cascaded,
+      autoPassed: true
+    };
+  }
   if (
     isHoldPriorityEnabled(state, priorityId, options?.holdPriorityPlayerIds) ||
     hasLegalReactionAction(state, priorityId, rw)
@@ -2002,6 +2033,112 @@ export function advanceSmartAutoPass(
     ...(passed.pendingAction ? { pendingAction: passed.pendingAction } : {}),
     ...(passed.logs ? { logs: passed.logs } : {}),
     ...(passed.resolvedCard ? { resolvedCard: passed.resolvedCard } : {})
+  };
+}
+
+/**
+ * Authoritative Host re-evaluation of a Guest-opened Reaction Window after
+ * canonical hidden zones and per-player `holdPriorityPlayerIds` have been restored.
+ *
+ * - For a brand-new root window (`chain.length === 0 && revision === 0`), Host
+ *   NEVER trusts the Guest's local auto-pass guesses over redacted Host hands:
+ *   Host re-evaluates `priorityOrder` from index 0 using canonical hands and
+ *   synced `holdPriorityPlayerIds`.
+ * - If Smart Auto-Pass skips every player, `reactionWindow` closes atomically
+ *   (`closed: true`) and returns `pendingAction` so Host resolves and broadcasts
+ *   the final post-action state in one transition.
+ * - If any player pauses, `priorityPlayerId` is guaranteed to be a valid member
+ *   of `state.playerOrder`, and `changed: true` signals Host to broadcast the
+ *   authoritative window back to Guest so both clients agree 100%.
+ */
+export function reevaluateReactionWindowOnHost(
+  state: GameState,
+  options?: Pick<ReactionPassOptions, 'holdPriorityPlayerIds'>
+): {
+  state: GameState;
+  changed: boolean;
+  closed: boolean;
+  pendingAction?: ReactionWindow['pendingAction'];
+  logs?: string[];
+  resolvedCard?: string;
+} {
+  const rw = state.reactionWindow;
+  if (
+    !rw ||
+    rw.pendingReaction ||
+    state.pendingDeckChoice ||
+    state.pendingHellChoice ||
+    state.pendingModalChoice ||
+    state.pendingTopDeckGuess ||
+    state.pendingExitPrevention ||
+    state.pendingDestructionReplacement
+  ) {
+    return { state, changed: false, closed: false };
+  }
+
+  if ((rw.chain?.length ?? 0) === 0 && (rw.revision ?? 0) === 0) {
+    const priorityOrder = getWindowPriorityOrder(state, rw).filter(id => state.playerOrder.includes(id));
+    const autoPassedIds: string[] = [];
+    let firstPausingPlayerId: string | null = null;
+    for (const candidateId of priorityOrder) {
+      const candidateWindow: ReactionWindow = {
+        ...rw,
+        rootTrigger: rw.rootTrigger ?? rw.trigger,
+        priorityOrder,
+        priorityPlayerId: candidateId,
+        passedPlayerIds: autoPassedIds,
+        rootTimingPassedPlayerIds: autoPassedIds
+      };
+      const shouldPause =
+        isHoldPriorityEnabled(state, candidateId, options?.holdPriorityPlayerIds) ||
+        hasLegalReactionAction(state, candidateId, candidateWindow);
+      if (shouldPause) {
+        firstPausingPlayerId = candidateId;
+        break;
+      }
+      autoPassedIds.push(candidateId);
+    }
+
+    if (!firstPausingPlayerId) {
+      const { reactionWindow: _reactionWindow, ...closedState } = state;
+      const finalized = finalizeDeferredEffectDestroy(closedState, rw.pendingAction);
+      return {
+        state: finalized.state,
+        changed: true,
+        closed: true,
+        ...(finalized.pendingAction ? { pendingAction: finalized.pendingAction } : {}),
+        ...(finalized.logs ? { logs: finalized.logs } : {})
+      };
+    }
+
+    const windowMutated =
+      rw.priorityPlayerId !== firstPausingPlayerId ||
+      rw.passedPlayerIds.length !== autoPassedIds.length ||
+      rw.passedPlayerIds.some((id, idx) => id !== autoPassedIds[idx]);
+    const nextWindow: ReactionWindow = {
+      ...rw,
+      rootTrigger: rw.rootTrigger ?? rw.trigger,
+      priorityOrder,
+      priorityPlayerId: firstPausingPlayerId,
+      passedPlayerIds: autoPassedIds,
+      rootTimingPassedPlayerIds: autoPassedIds,
+      revision: windowMutated ? (rw.revision ?? 0) + 1 : (rw.revision ?? 0)
+    };
+    return {
+      state: { ...state, reactionWindow: nextWindow },
+      changed: windowMutated,
+      closed: false
+    };
+  }
+
+  const auto = advanceSmartAutoPass(state, options);
+  return {
+    state: auto.state,
+    changed: auto.autoPassed,
+    closed: !auto.state.reactionWindow,
+    ...(auto.pendingAction ? { pendingAction: auto.pendingAction } : {}),
+    ...(auto.logs ? { logs: auto.logs } : {}),
+    ...(auto.resolvedCard ? { resolvedCard: auto.resolvedCard } : {})
   };
 }
 

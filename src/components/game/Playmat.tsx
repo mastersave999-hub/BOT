@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { GameState, CardInstance, Card, DeferredReactionAction, ManualOverrideAction, ManualOverrideContext, TopDeckGuessType } from '../../engine/types';
+import { GameState, CardInstance, Card, DeferredReactionAction, ManualOverrideAction, ManualOverrideContext, ReactionTrigger, ReactionWindow, TopDeckGuessType } from '../../engine/types';
 import {
   isReactionCommandCurrent,
   isEndPhaseDiscardCommandCurrent,
@@ -39,6 +39,7 @@ import {
   openAvatarSummonedWindowForNewAvatars,
   openReactionWindow,
   passReactionPriority,
+  reevaluateReactionWindowOnHost,
   sendResolvedMagicToHell,
   finalizeResolvedMagic
 } from '../../engine/reactionEngine';
@@ -1015,17 +1016,26 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const [guestHoldPriority, setGuestHoldPriority] = useState<boolean>(() =>
     isHoldPriorityEnabled(initialState, meId)
   );
+  const pendingGuestHoldPriorityRef = useRef<boolean | null>(null);
+  const syncedHoldPriorityForMe = isHoldPriorityEnabled(gameState, meId);
   const isHoldPriority = isOnline && !isHost
     ? guestHoldPriority
-    : isHoldPriorityEnabled(gameState, meId);
+    : syncedHoldPriorityForMe;
   useEffect(() => {
-    if (isOnline && !isHost) {
-      setGuestHoldPriority(isHoldPriorityEnabled(gameState, meId));
+    if (!isOnline || isHost) return;
+    if (pendingGuestHoldPriorityRef.current !== null) {
+      if (syncedHoldPriorityForMe === pendingGuestHoldPriorityRef.current) {
+        pendingGuestHoldPriorityRef.current = null;
+        setGuestHoldPriority(syncedHoldPriorityForMe);
+      }
+      return;
     }
-  }, [gameState.holdPriorityPlayerIds, isOnline, isHost, meId]);
+    setGuestHoldPriority(syncedHoldPriorityForMe);
+  }, [syncedHoldPriorityForMe, isOnline, isHost]);
   const toggleHoldPriority = () => {
     const nextEnabled = !isHoldPriority;
     if (isOnline && !isHost && link) {
+      pendingGuestHoldPriorityRef.current = nextEnabled;
       setGuestHoldPriority(nextEnabled);
       link.send({ type: 'SET_HOLD_PRIORITY', playerId: meId, enabled: nextEnabled });
     } else {
@@ -1045,6 +1055,23 @@ export const Playmat: React.FC<PlaymatProps> = ({
         ? 'เปิดโหมดบลัฟ — หยุดรอทุกจังหวะตอบโต้แม้ไม่มีการ์ดใช้ได้'
         : 'เปิด Smart Auto-Pass — ข้ามจังหวะที่ไม่มีการ์ด/ความสามารถใช้ได้อัตโนมัติ'
     );
+  };
+  // Local / Bot / Host evaluates Smart Auto-Pass immediately (0ms). Online Guest
+  // cannot inspect Host's redacted hand or Bluff toggle, so Guest hands off a
+  // provisional window (forceOpen) and lets Host resolve Smart Auto-Pass canonically.
+  const openOnlineAwareReactionWindow = (
+    state: GameState,
+    trigger: ReactionTrigger,
+    pendingAction?: ReactionWindow['pendingAction']
+  ): { state: GameState; opened: boolean; isGuestHandoff: boolean } => {
+    const isGuestHandoff = Boolean(isOnline && !isHost);
+    const next = openReactionWindow(
+      state,
+      trigger,
+      pendingAction,
+      isGuestHandoff ? { forceOpen: true } : undefined
+    );
+    return { state: next, opened: next !== state, isGuestHandoff };
   };
   // Phase 5: Deck/Hell choice submission guard and Hybrid manual resolution tracking.
   const [submittedChoiceRevision, setSubmittedChoiceRevision] = useState<number | null>(null);
@@ -1335,6 +1362,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       }
       if (msg.type === 'SET_HOLD_PRIORITY') {
         if (!isHost || !senderPlayerId || msg.playerId !== senderPlayerId || msg.playerId === meId) return;
+        baselineStateRef.current = null;
         setGameState(prev => {
           const current = prev.holdPriorityPlayerIds ?? [];
           const updated = msg.enabled
@@ -1663,7 +1691,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
           incomingWindow.id === `${authoritativeView.id}:${authoritativeView.reactionSequence}:${incomingWindow.trigger.type}`;
         if (
           !senderPlayerId ||
-          incomingWindow.passedPlayerIds.length !== 0 ||
+          (isTriggerWindow && incomingWindow.passedPlayerIds.length !== 0) ||
           !!incomingWindow.pendingReaction ||
           (!isStandardWindow && !isTriggerWindow) ||
           incomingWindow.revision < 0 ||
@@ -1687,15 +1715,18 @@ export const Playmat: React.FC<PlaymatProps> = ({
           return;
         }
         // Authoritative Host Smart Auto-Pass on Guest-opened Reaction Windows:
-        // Host holds canonical hands & holdPriorityPlayerIds for every player.
-        const autoPassResult = advanceSmartAutoPass(authoritativeView);
-        if (autoPassResult.autoPassed) {
-          const loggedAuto = autoPassResult.logs?.length
-            ? appendLogs(autoPassResult.state, autoPassResult.logs, 'REACTION', meId)
-            : autoPassResult.state;
+        // Host holds canonical hands & holdPriorityPlayerIds for every player, so Host
+        // re-evaluates priorityOrder from index 0 and resolves/broadcasts atomically.
+        const reevaluated = reevaluateReactionWindowOnHost(authoritativeView);
+        if (reevaluated.closed || reevaluated.changed) {
+          const loggedAuto = reevaluated.logs?.length
+            ? appendLogs(reevaluated.state, reevaluated.logs, 'REACTION', meId)
+            : reevaluated.state;
           baselineStateRef.current = null;
-          if (autoPassResult.pendingAction) {
-            finishDeferredReactionAction(loggedAuto, autoPassResult.pendingAction);
+          if (reevaluated.closed && reevaluated.pendingAction) {
+            finishDeferredReactionAction(loggedAuto, reevaluated.pendingAction);
+          } else if (reevaluated.closed) {
+            setGameState(openAvatarSummonedWindowForNewAvatars(gameState, loggedAuto));
           } else {
             setGameState(loggedAuto);
           }
@@ -2882,7 +2913,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       }
       if (outcome.outcome === 'EXECUTED') {
         const currentLive = latestGameStateRef.current.id === liveBase.id ? latestGameStateRef.current : liveBase;
-        const abilityWindow = openReactionWindow(
+        const abilityWindow = openOnlineAwareReactionWindow(
           currentLive,
           {
             type: 'ABILITY_USED',
@@ -2903,10 +2934,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
               : {})
           }
         );
-        if (abilityWindow !== currentLive) {
+        if (abilityWindow.opened) {
           setInspectedCard(null);
-          setGameState(abilityWindow);
-          showNotification(`สั่งใช้ความสามารถ "${source.card.name}" — เปิด Reaction Window`);
+          setGameState(abilityWindow.state);
+          if (!abilityWindow.isGuestHandoff) {
+            showNotification(`สั่งใช้ความสามารถ "${source.card.name}" — เปิด Reaction Window`);
+          }
           return;
         }
         setInspectedCard(null);
@@ -2996,7 +3029,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       });
       return;
     }
-    const abilityWindow = openReactionWindow(
+    const abilityWindow = openOnlineAwareReactionWindow(
       gameState,
       {
         type: 'ABILITY_USED',
@@ -3014,9 +3047,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
         ...(bindings.targetInstanceIds?.length ? { targetInstanceIds: bindings.targetInstanceIds } : {})
       }
     );
-    if (abilityWindow !== gameState) {
-      setGameState(abilityWindow);
-      showNotification(`สั่งใช้ความสามารถ "${cardLabel}" — เปิด Reaction Window`);
+    if (abilityWindow.opened) {
+      setGameState(abilityWindow.state);
+      if (!abilityWindow.isGuestHandoff) {
+        showNotification(`สั่งใช้ความสามารถ "${cardLabel}" — เปิด Reaction Window`);
+      }
       return;
     }
     const outcome = runEngineActivatedAbility(gameState, meId, sourceCard, ability.abilityIndex, bindings);
@@ -3401,7 +3436,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         shield.kind === 'DESTRUCTION' && (shield.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && shield.usesRemaining !== 0
       );
       if (checkedAvatarIds.includes(leaving.instanceId) || automaticShield) continue;
-      const reactionState = openReactionWindow(declared, {
+      const reactionWindowResult = openOnlineAwareReactionWindow(declared, {
         type: 'AVATAR_WOULD_BE_DESTROYED',
         actorId: attackerPlayerId,
         targetInstanceId: leaving.instanceId,
@@ -3415,8 +3450,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
         targetAvatarId,
         checkedAvatarIds: [...checkedAvatarIds, leaving.instanceId]
       });
-      if (reactionState !== declared) {
-        return { state: reactionState, events: [`${leaving.card.name} กำลังจะออกจากสนาม — เปิด Reaction Window`] };
+      if (reactionWindowResult.opened) {
+        return {
+          state: reactionWindowResult.state,
+          events: reactionWindowResult.isGuestHandoff
+            ? []
+            : [`${leaving.card.name} กำลังจะออกจากสนาม — เปิด Reaction Window`]
+        };
       }
     }
     const result = resolveDeclaredBattle(declared);
@@ -3494,6 +3534,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       const summonHints = detectAvatarTriggerHints(action.sourceCard.card);
       if (
         activeRuleMode === 'HYBRID' &&
+        action.actorId === meId &&
         jutiClassification.status !== 'VERIFIED_WORKING' &&
         shouldAttemptAiResolution(action.sourceCard.card) &&
         ((action.paidCost && parsed.hasJuti) || summonHints.hasOnSummon || parsed.hasContinuous)
@@ -3738,7 +3779,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
       setSelectedAttackerId(null);
       setAttackCommittedId(null);
       setPendingHelperInstanceId(null);
-      showNotification(result.events[result.events.length - 1] ?? 'การต่อสู้สิ้นสุดลง');
+      if (result.events.length > 0 || !result.state.reactionWindow) {
+        showNotification(result.events[result.events.length - 1] ?? 'การต่อสู้สิ้นสุดลง');
+      }
       return;
     } else if (action?.type === 'RESOLVE_LIFE_ATTACK') {
       if (!nextState.battleContext || nextState.battleContext.targetType !== 'LIFE') {
@@ -3778,6 +3821,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         const atkHints = detectAvatarTriggerHints(attacker.card);
         if (
           activeRuleMode === 'HYBRID' &&
+          action.actorId === meId &&
           atkClassification.status !== 'VERIFIED_WORKING' &&
           atkHints.hasOnAttack &&
           shouldAttemptAiResolution(attacker.card)
@@ -4526,14 +4570,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
           ? 'DRAW'
           : null;
     if (nextPhase) {
-      const reactionState = openReactionWindow(
+      const reactionResult = openOnlineAwareReactionWindow(
         gameState,
         { type: 'BEFORE_PHASE_CHANGE', actorId: meId, nextPhase },
         { type: 'ADVANCE_PHASE', actorId: meId, nextPhase }
       );
-      if (reactionState !== gameState) {
-        setGameState(reactionState);
-        showNotification('ก่อนเปลี่ยน Phase — เปิด Reaction Window ตามลำดับสิทธิ์');
+      if (reactionResult.opened) {
+        setGameState(reactionResult.state);
+        if (!reactionResult.isGuestHandoff) {
+          showNotification('ก่อนเปลี่ยน Phase — เปิด Reaction Window ตามลำดับสิทธิ์');
+        }
         return;
       }
     }
@@ -4763,7 +4809,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       showNotification(`อัญเชิญ "${handCard.card.name}" — กรุณาเลือกผลของการ์ด Cost ก่อน`);
       return;
     }
-    const summonWindow = openReactionWindow(
+    const summonWindow = openOnlineAwareReactionWindow(
       nextState,
       {
         type: 'AVATAR_SUMMONED',
@@ -4776,9 +4822,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
         ? { type: 'SUMMON_JUTI', actorId: meId, sourceCard: summoned, paidCost }
         : undefined
     );
-    if (summonWindow !== nextState) {
-      setGameState(summonWindow);
-      showNotification(`อัญเชิญ "${summoned.card.name}" — เปิด Reaction Window ให้ผู้เล่นตามลำดับสิทธิ์`);
+    if (summonWindow.opened) {
+      setGameState(summonWindow.state);
+      if (!summonWindow.isGuestHandoff) {
+        showNotification(`อัญเชิญ "${summoned.card.name}" — เปิด Reaction Window ให้ผู้เล่นตามลำดับสิทธิ์`);
+      }
       return;
     }
 
@@ -4937,7 +4985,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         const stagedMagic: CardInstance = { ...handCard, controllerId: meId, isFaceUp: true };
         const stagedMe = { ...updatedMe, magicZone: [...updatedMe.magicZone, stagedMagic] };
         const stagedState: GameState = { ...nextState, players: { ...nextState.players, [meId]: stagedMe } };
-        const magicWindow = openReactionWindow(
+        const magicWindow = openOnlineAwareReactionWindow(
           stagedState,
           {
             type: 'MAGIC_PLAYED',
@@ -4947,9 +4995,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
           },
           { type: 'RESOLVE_MAGIC', actorId: meId, sourceCard: stagedMagic }
         );
-        if (magicWindow !== stagedState) {
-          setGameState(magicWindow);
-          showNotification(`ร่าย "${handCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
+        if (magicWindow.opened) {
+          setGameState(magicWindow.state);
+          if (!magicWindow.isGuestHandoff) {
+            showNotification(`ร่าย "${handCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
+          }
           return;
         }
         // Replace previous Land Magic and strip transient field/AI flags before returning to Hell.
@@ -5025,7 +5075,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         shouldAttemptAiResolution(handCard.card);
 
       if (subtype !== 'React' && (isAiMagic || !parsed.needsTargetAvatar)) {
-        const magicWindow = openReactionWindow(
+        const magicWindow = openOnlineAwareReactionWindow(
           nextState,
           {
             type: 'MAGIC_PLAYED',
@@ -5035,9 +5085,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
           },
           { type: 'RESOLVE_MAGIC', actorId: meId, sourceCard: handCard }
         );
-        if (magicWindow !== nextState) {
-          setGameState(magicWindow);
-          showNotification(`ร่าย "${handCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
+        if (magicWindow.opened) {
+          setGameState(magicWindow.state);
+          if (!magicWindow.isGuestHandoff) {
+            showNotification(`ร่าย "${handCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
+          }
           return;
         }
       }
@@ -5105,7 +5157,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
     setAttackCommittedId(avatar.instanceId);
     triggerAttackLunge(avatar.instanceId, meId, undefined, true);
 
-    const attackWindow = openReactionWindow(
+    const attackWindow = openOnlineAwareReactionWindow(
       declared,
       {
         type: 'ATTACK_DECLARED',
@@ -5115,18 +5167,17 @@ export const Playmat: React.FC<PlaymatProps> = ({
         targetCardName: avatar.card.name,
         sourceCardName: avatar.card.name
       },
-      { type: 'START_ATTACK', actorId: meId, sourceCard: avatar },
-      // Local / Bot / Host evaluates Smart Auto-Pass immediately (0ms). Online Guest
-      // cannot inspect Host's redacted hand or Bluff toggle, so Guest hands off to Host.
-      isOnline && !isHost ? { forceOpen: true } : undefined
+      { type: 'START_ATTACK', actorId: meId, sourceCard: avatar }
     );
-    if (attackWindow !== declared || declared.reactionWindow) {
-      setGameState(attackWindow);
-      showNotification(
-        attackWindow.reactionWindow?.priorityPlayerId === meId
-          ? `ประกาศโจมตีด้วย "${avatar.card.name}" — ถึงจังหวะใช้สามัคคีหรือตอบโต้ของคุณ`
-          : `ประกาศโจมตีด้วย "${avatar.card.name}" — เปิดจังหวะตอบโต้ให้คู่แข่ง`
-      );
+    if (attackWindow.opened || declared.reactionWindow) {
+      setGameState(attackWindow.state);
+      if (!attackWindow.isGuestHandoff) {
+        showNotification(
+          attackWindow.state.reactionWindow?.priorityPlayerId === meId
+            ? `ประกาศโจมตีด้วย "${avatar.card.name}" — ถึงจังหวะใช้สามัคคีหรือตอบโต้ของคุณ`
+            : `ประกาศโจมตีด้วย "${avatar.card.name}" — เปิดจังหวะตอบโต้ให้คู่แข่ง`
+        );
+      }
       return;
     }
 
@@ -5259,7 +5310,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
             [meId]: { ...meWithoutMod, magicZone: [...meWithoutMod.magicZone, stagedMagic] }
           }
         };
-        const magicWindow = openReactionWindow(
+        const magicWindow = openOnlineAwareReactionWindow(
           stagedState,
           {
             type: 'MAGIC_PLAYED',
@@ -5276,10 +5327,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
             targetAvatarId: avatar.instanceId
           }
         );
-        if (magicWindow !== stagedState) {
-          setGameState(magicWindow);
+        if (magicWindow.opened) {
+          setGameState(magicWindow.state);
           setPendingAbility(null);
-          showNotification(`ร่าย "${liveHandCard.card.name}" — เปิด Reaction Window ก่อนสวมใส่`);
+          if (!magicWindow.isGuestHandoff) {
+            showNotification(`ร่าย "${liveHandCard.card.name}" — เปิด Reaction Window ก่อนสวมใส่`);
+          }
           return;
         }
         let nextState = { ...gameState };
@@ -5311,7 +5364,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         !isNormalMagicTreatedAsReact(pendingAbility.sourceCard.card) &&
         effectiveMagicSubtype(pendingAbility.sourceCard.card) !== 'React'
       ) {
-        const magicWindow = openReactionWindow(
+        const magicWindow = openOnlineAwareReactionWindow(
           gameState,
           {
             type: 'MAGIC_PLAYED',
@@ -5328,10 +5381,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
             targetAvatarId: avatar.instanceId
           }
         );
-        if (magicWindow !== gameState) {
-          setGameState(magicWindow);
+        if (magicWindow.opened) {
+          setGameState(magicWindow.state);
           setPendingAbility(null);
-          showNotification(`ร่าย "${pendingAbility.sourceCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
+          if (!magicWindow.isGuestHandoff) {
+            showNotification(`ร่าย "${pendingAbility.sourceCard.card.name}" — เปิด Reaction Window ก่อนออกผล`);
+          }
           return;
         }
       }
@@ -5466,7 +5521,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       return;
     }
 
-    const targetWindow = openReactionWindow(
+    const targetWindow = openOnlineAwareReactionWindow(
       battleState,
       {
         type: 'AVATAR_TARGETED',
@@ -5483,9 +5538,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
         targetAvatarId: avatar.instanceId
       }
     );
-    if (targetWindow !== battleState) {
-      setGameState(targetWindow);
-      showNotification(`"${avatar.card.name}" เป็นเป้าหมายโจมตี — เปิด Reaction Window`);
+    if (targetWindow.opened) {
+      setGameState(targetWindow.state);
+      if (!targetWindow.isGuestHandoff) {
+        showNotification(`"${avatar.card.name}" เป็นเป้าหมายโจมตี — เปิด Reaction Window`);
+      }
       return;
     }
 
@@ -5507,7 +5564,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
 
     // Combat Step (Rulebook p.23 — Avatar vs. Avatar ONLY): Open Combat Reaction Window
     // with Opponent priority FIRST, then Turn Player (supporting chained reactions).
-    const step5 = enterCombatStep5(battleState);
+    const step5 = enterCombatStep5(battleState, isOnline && !isHost ? { forceOpenWindow: true } : undefined);
     if (step5.ok && step5.aborted) {
       setGameState(step5.state);
       setSelectedAttackerId(null);
@@ -5518,7 +5575,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
     }
     if (step5.ok && step5.windowOpened) {
       setGameState(step5.state);
-      showNotification(`ช่วงต่อสู้: "${attacker.card.name}" vs "${avatar.card.name}" — เปิด Reaction Window`);
+      if (!(isOnline && !isHost)) {
+        showNotification(`ช่วงต่อสู้: "${attacker.card.name}" vs "${avatar.card.name}" — เปิด Reaction Window`);
+      }
       return;
     }
 
@@ -5527,7 +5586,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
     setSelectedAttackerId(null);
     setAttackCommittedId(null);
     setPendingHelperInstanceId(null);
-    showNotification(combatResult.events[combatResult.events.length - 1] ?? 'การต่อสู้สิ้นสุดลง');
+    if (combatResult.events.length > 0 || !combatResult.state.reactionWindow) {
+      showNotification(combatResult.events[combatResult.events.length - 1] ?? 'การต่อสู้สิ้นสุดลง');
+    }
   };
 
   // Attack Opponent LIFE Zone Directly — only for an attack already declared
@@ -5588,7 +5649,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       showNotification('reason' in confirmed ? confirmed.reason : 'การโจมตี LIFE ไม่ถูกต้อง');
       return;
     }
-    const lifeWindow = openReactionWindow(
+    const lifeWindow = openOnlineAwareReactionWindow(
       confirmed.state,
       {
         type: 'LIFE_ATTACK',
@@ -5604,9 +5665,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
         targetPlayerId
       }
     );
-    if (lifeWindow !== confirmed.state) {
-      setGameState(lifeWindow);
-      showNotification(`โจมตี LIFE Card Zone ด้วย "${attacker.card.name}" — เปิด Reaction Window`);
+    if (lifeWindow.opened) {
+      setGameState(lifeWindow.state);
+      if (!lifeWindow.isGuestHandoff) {
+        showNotification(`โจมตี LIFE Card Zone ด้วย "${attacker.card.name}" — เปิด Reaction Window`);
+      }
       return;
     }
     const battle = resolveDeclaredBattle(confirmed.state);
@@ -7391,8 +7454,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   </button>
                 ) : (
                   <button
+                    type="button"
+                    disabled={Boolean(gameState.reactionWindow)}
+                    aria-disabled={Boolean(gameState.reactionWindow)}
+                    title={gameState.reactionWindow ? 'กรุณาตัดสินใจใน Reaction Window ก่อน' : undefined}
                     onClick={handleDrawAction}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
+                    className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1 shadow transition ${
+                      gameState.reactionWindow
+                        ? 'bg-slate-800 text-slate-400 border border-slate-700 opacity-50 cursor-not-allowed'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
                   >
                     <Play className="w-3.5 h-3.5" />
                     <span>จั่วการ์ด (Draw)</span>
@@ -7400,8 +7471,17 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 )
               ) : (
                 <button
+                  type="button"
+                  data-testid="phase-advance-button"
+                  disabled={Boolean(gameState.reactionWindow)}
+                  aria-disabled={Boolean(gameState.reactionWindow)}
+                  title={gameState.reactionWindow ? 'กรุณาตัดสินใจใน Reaction Window ก่อน' : undefined}
                   onClick={handleNextPhase}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1 shadow transition"
+                  className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1 shadow transition ${
+                    gameState.reactionWindow
+                      ? 'bg-slate-800 text-slate-400 border border-slate-700 opacity-50 cursor-not-allowed'
+                      : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                  }`}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>
