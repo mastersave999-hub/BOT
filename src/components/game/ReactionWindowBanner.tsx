@@ -92,10 +92,10 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
       aria-label="จังหวะตอบโต้"
       aria-live="polite"
       data-testid="reaction-window-banner"
-      className={`shrink-0 z-30 border-b backdrop-blur-md transition-colors duration-200 ${
+      className={`sketch-alert-banner shrink-0 z-30 backdrop-blur-md transition-colors duration-200 ${
         isMyPriority
-          ? 'border-amber-400/50 bg-gradient-to-r from-slate-950/95 via-amber-950/80 to-slate-950/95 shadow-[0_6px_24px_-6px_rgba(251,191,36,0.28)]'
-          : 'border-sky-400/30 bg-slate-950/92'
+          ? 'border-amber-400/80 bg-gradient-to-r from-[#0E1116]/96 via-amber-950/85 to-[#0E1116]/96'
+          : 'border-sky-400/50 bg-[#0E1116]/95'
       }`}
     >
       <div className="mx-auto flex flex-col gap-2.5 px-3 py-2.5 sm:px-4">
@@ -104,10 +104,10 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {/* Status Pill */}
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold tracking-wide ${
+              className={`font-sketch inline-flex items-center gap-1.5 rounded-md border-[1.5px] px-2.5 py-0.5 text-[11px] font-bold tracking-wide ${
                 isMyPriority
-                  ? 'border-amber-300/60 bg-amber-400/20 text-amber-200'
-                  : 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                  ? 'border-amber-300/80 bg-amber-400/20 text-amber-200'
+                  : 'border-sky-400/50 bg-sky-500/15 text-sky-200'
               }`}
             >
               <span
@@ -120,7 +120,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
             </span>
 
             {/* Event Type Badge */}
-            <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${toneBadgeClass}`}>
+            <span className={`inline-flex items-center gap-1 rounded-md border-[1.5px] px-2 py-0.5 text-[11px] font-semibold ${toneBadgeClass}`}>
               <TriggerIcon tone={presentation.tone} type={rw.trigger.type} />
               <span>{presentation.badge}</span>
             </span>
@@ -138,7 +138,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
                 type="button"
                 data-testid="reaction-pass-button"
                 onClick={onPass}
-                className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-500/70 bg-slate-800/90 px-4 py-1.5 text-xs font-bold text-slate-100 shadow-sm transition hover:border-amber-300/70 hover:bg-slate-700 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                className="sketch-btn inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 border-slate-400/80 bg-[#181e29] px-4 py-1.5 text-xs font-bold text-slate-100 transition hover:border-amber-300/90 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
               >
                 <Check className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
                 <span>ผ่าน / ไม่ตอบโต้</span>
@@ -146,7 +146,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
             ) : (
               <span
                 data-testid="reaction-waiting-banner"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 py-1.5 text-xs text-slate-300"
+                className="inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-slate-600/80 bg-[#141821] px-3 py-1.5 text-xs text-slate-300"
               >
                 <Clock className="h-3.5 w-3.5 text-sky-400 animate-spin" style={{ animationDuration: '4s' }} aria-hidden="true" />
                 <span>รออีกฝั่งตอบสนอง (Reaction Window)...</span>
@@ -157,7 +157,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
 
         {/* Middle Row (Only when my priority): Quick-Cast React Cards, Reactive Abilities & Combat Keywords */}
         {isMyPriority && (totalOptions > 0 || hasBodyguardOrShield || passedRoot || isHoldPriority) && (
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-400/20 bg-slate-900/70 px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border-[1.5px] border-amber-400/35 bg-[#12161f]/90 px-2.5 py-2">
             <span className="text-[11px] font-medium text-amber-200/90">
               {totalOptions > 0
                 ? `เลือกตอบโต้ (${totalOptions}):`
@@ -173,7 +173,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
                 key={card.instanceId}
                 type="button"
                 onClick={() => onPlayReactCard(card)}
-                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300/70 bg-gradient-to-b from-amber-400 to-amber-500 px-3 py-1 text-xs font-bold text-slate-950 shadow-sm transition hover:from-amber-300 hover:to-amber-400 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="sketch-btn inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border-[#0b0d12] bg-gradient-to-b from-amber-300 to-amber-500 px-3 py-1 text-xs font-extrabold text-[#0E1116] transition hover:from-amber-200 hover:to-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>ร่าย {card.nameOverride ?? card.card.name}</span>
@@ -185,7 +185,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
                 key={`${card.instanceId}-${ability.abilityIndex}`}
                 type="button"
                 onClick={() => onActivateAbility(card, ability)}
-                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-300/70 bg-gradient-to-b from-emerald-400 to-emerald-500 px-3 py-1 text-xs font-bold text-slate-950 shadow-sm transition hover:from-emerald-300 hover:to-emerald-400 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="sketch-btn inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border-[#0b0d12] bg-gradient-to-b from-emerald-300 to-emerald-500 px-3 py-1 text-xs font-extrabold text-[#0E1116] transition hover:from-emerald-200 hover:to-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>ใช้ {card.nameOverride ?? card.card.name}</span>
@@ -197,7 +197,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
                 key={`${avatar.instanceId}-${keyword}`}
                 type="button"
                 onClick={() => onUseCombatKeyword?.(avatar, keyword)}
-                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-300/70 bg-gradient-to-b from-cyan-400 to-cyan-500 px-3 py-1 text-xs font-bold text-slate-950 shadow-sm transition hover:from-cyan-300 hover:to-cyan-400 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="sketch-btn inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border-[#0b0d12] bg-gradient-to-b from-cyan-300 to-cyan-500 px-3 py-1 text-xs font-extrabold text-[#0E1116] transition hover:from-cyan-200 hover:to-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>ใช้ {keyword}: {avatar.nameOverride ?? avatar.card.name}</span>
