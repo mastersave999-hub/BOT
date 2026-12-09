@@ -561,9 +561,17 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     if (!hasMagicSource && !hasFieldHellSource) return false;
   }
   if (incoming.pendingEndPhaseDiscardPlayerId) {
+    // Guest views redact hidden zones (LIFE, and opponents' deck/hand), so the guest's state is never
+    // byte-equal to the Host's canonical state there. Compare only counts for those hidden zones;
+    // otherwise the Host rejects every guest discard-selection SYNC and the prompt stalls.
     const withoutDiscardMetadata = (state: GameState) => Object.fromEntries(Object.entries(state).filter(([key]) =>
       !['pendingEndPhaseDiscardPlayerId', 'pendingEndPhaseDiscardRevision', 'stateRevision'].includes(key)
-    ));
+    ).map(([key, value]) => key === 'players'
+      ? [key, Object.fromEntries(Object.entries(state.players).map(([id, player]) =>
+          [id, id === senderPlayerId
+            ? { ...player, lifeDeck: player.lifeDeck.length }
+            : { ...player, deck: player.deck.length, hand: player.hand.length, lifeDeck: player.lifeDeck.length }]))]
+      : [key, value]));
     const expectedRevision = (previous.stateRevision ?? 0) + 1;
     if (incoming.pendingEndPhaseDiscardPlayerId !== activePlayerId || previous.currentPhase !== 'END' || incoming.currentPhase !== 'END' ||
       incoming.stateRevision !== expectedRevision || incoming.pendingEndPhaseDiscardRevision !== expectedRevision ||
