@@ -153,6 +153,8 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
     pendingChoiceContinuation: state.pendingChoiceContinuation && state.pendingChoiceContinuation.actorId !== viewerId
       ? undefined
       : state.pendingChoiceContinuation,
+    // Zero-leak bluff privacy: each viewer only sees whether THEY enabled Hold Priority.
+    holdPriorityPlayerIds: state.holdPriorityPlayerIds?.includes(viewerId) ? [viewerId] : undefined,
     ...(gameEvents ? { gameEvents } : {})
   };
 }
@@ -240,7 +242,12 @@ export function restoreHiddenZonesFromCanonical(
       };
     }
   }
-  return { ...incoming, players, ...(pendingHandReveal !== incoming.pendingHandReveal ? { pendingHandReveal } : {}) };
+  return {
+    ...incoming,
+    players,
+    holdPriorityPlayerIds: canonical.holdPriorityPlayerIds,
+    ...(pendingHandReveal !== incoming.pendingHandReveal ? { pendingHandReveal } : {})
+  };
 }
 
 export function isGameStateValidForSync(state: GameState): boolean {
@@ -448,6 +455,10 @@ function isLegalMulliganSync(previous: GameState, incoming: GameState, senderPla
 export function isLegalGameStateSync(previous: GameState, incoming: GameState, senderPlayerId: string): boolean {
   if (previous.winnerId) return false;
   if (incoming.winnerId !== undefined && !incoming.players[incoming.winnerId]) return false;
+  if (incoming.holdPriorityPlayerIds !== undefined && (
+    !Array.isArray(incoming.holdPriorityPlayerIds) ||
+    incoming.holdPriorityPlayerIds.some(id => typeof id !== 'string' || !incoming.players[id])
+  )) return false;
   if (!isGameStateValidForSync(incoming) || incoming.id !== previous.id || incoming.mode !== previous.mode || incoming.ruleMode !== previous.ruleMode ||
     !isEliminationSafePlayerOrder(previous, incoming) ||
     Object.keys(incoming.players).sort().join('|') !== Object.keys(previous.players).sort().join('|') ||
@@ -565,7 +576,7 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     // byte-equal to the Host's canonical state there. Compare only counts for those hidden zones;
     // otherwise the Host rejects every guest discard-selection SYNC and the prompt stalls.
     const withoutDiscardMetadata = (state: GameState) => Object.fromEntries(Object.entries(state).filter(([key]) =>
-      !['pendingEndPhaseDiscardPlayerId', 'pendingEndPhaseDiscardRevision', 'stateRevision'].includes(key)
+      !['pendingEndPhaseDiscardPlayerId', 'pendingEndPhaseDiscardRevision', 'stateRevision', 'holdPriorityPlayerIds'].includes(key)
     ).map(([key, value]) => key === 'players'
       ? [key, Object.fromEntries(Object.entries(state.players).map(([id, player]) =>
           [id, id === senderPlayerId
@@ -601,7 +612,7 @@ export interface PlayerSetup {
 }
 
 export interface ReactionCommand {
-  kind: 'PASS' | 'PLAY' | 'ACTIVATE_ABILITY';
+  kind: 'PASS' | 'PLAY' | 'ACTIVATE_ABILITY' | 'PAY_COMBAT_KEYWORD';
   playerId: string;
   windowId: string;
   expectedRevision?: number;
@@ -616,6 +627,8 @@ export interface ReactionCommand {
   abilityIndex?: number;
   costInstanceIds?: string[];
   targetInstanceIds?: string[];
+  /** Combat keyword helper paid during ATTACK_DECLARED reaction priority (สามัคคี / แทงหลัง). */
+  combatKeyword?: 'สามัคคี' | 'แทงหลัง';
 }
 
 export interface EndPhaseDiscardCommand {
@@ -901,6 +914,7 @@ export type NetMessage =
   | { type: 'MODAL_CHOICE_COMMAND'; command: ModalChoiceCommand }
   | { type: 'TOP_DECK_GUESS_COMMAND'; command: TopDeckGuessCommand }
   | { type: 'MANUAL_OVERRIDE_COMMAND'; command: ManualOverrideCommand }
+  | { type: 'SET_HOLD_PRIORITY'; playerId: string; enabled: boolean }
   | { type: 'PING' }
   | { type: 'LEAVE' };
 
@@ -1005,11 +1019,15 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null;
     const message = decoded as Record<string, unknown>;
     if (typeof message.type !== 'string') return null;
+    if (message.type === 'SET_HOLD_PRIORITY') {
+      if (typeof message.playerId !== 'string' || typeof message.enabled !== 'boolean') return null;
+      return decoded as NetMessage;
+    }
     if (message.type === 'REACTION_COMMAND') {
       if (!message.command || typeof message.command !== 'object' || Array.isArray(message.command)) return null;
       const command = message.command as Record<string, unknown>;
       if (
-        (command.kind !== 'PASS' && command.kind !== 'PLAY' && command.kind !== 'ACTIVATE_ABILITY') ||
+        (command.kind !== 'PASS' && command.kind !== 'PLAY' && command.kind !== 'ACTIVATE_ABILITY' && command.kind !== 'PAY_COMBAT_KEYWORD') ||
         typeof command.playerId !== 'string' ||
         typeof command.windowId !== 'string' ||
         !Number.isSafeInteger(command.expectedRevision) ||
@@ -1022,7 +1040,9 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
         (command.abilityIndex !== undefined && (!Number.isSafeInteger(command.abilityIndex) || (command.abilityIndex as number) < 0)) ||
         (command.costInstanceIds !== undefined && (!Array.isArray(command.costInstanceIds) || !command.costInstanceIds.every(id => typeof id === 'string'))) ||
         (command.targetInstanceIds !== undefined && (!Array.isArray(command.targetInstanceIds) || !command.targetInstanceIds.every(id => typeof id === 'string'))) ||
-        ((command.kind === 'PLAY' || command.kind === 'ACTIVATE_ABILITY') && typeof command.cardInstanceId !== 'string')
+        (command.combatKeyword !== undefined && command.combatKeyword !== 'สามัคคี' && command.combatKeyword !== 'แทงหลัง') ||
+        ((command.kind === 'PLAY' || command.kind === 'ACTIVATE_ABILITY' || command.kind === 'PAY_COMBAT_KEYWORD') && typeof command.cardInstanceId !== 'string') ||
+        (command.kind === 'PAY_COMBAT_KEYWORD' && command.combatKeyword !== 'สามัคคี' && command.combatKeyword !== 'แทงหลัง')
       ) return null;
       return decoded as NetMessage;
     }

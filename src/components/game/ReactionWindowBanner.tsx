@@ -41,9 +41,12 @@ export interface ReactionWindowBannerProps {
   meId: string;
   eligibleReactCards: CardInstance[];
   reactiveAbilities: Array<{ card: CardInstance; ability: LegalActivatedAbility }>;
+  combatKeywordHelpers?: Array<{ avatar: CardInstance; keyword: 'สามัคคี' | 'แทงหลัง' }>;
   hasBodyguardOrShield: boolean;
+  isHoldPriority?: boolean;
   onPlayReactCard: (card: CardInstance) => void;
   onActivateAbility: (card: CardInstance, ability: LegalActivatedAbility) => void;
+  onUseCombatKeyword?: (avatar: CardInstance, keyword: 'สามัคคี' | 'แทงหลัง') => void;
   onPass: () => void;
 }
 
@@ -52,9 +55,12 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
   meId,
   eligibleReactCards,
   reactiveAbilities,
+  combatKeywordHelpers = [],
   hasBodyguardOrShield,
+  isHoldPriority = false,
   onPlayReactCard,
   onActivateAbility,
+  onUseCombatKeyword,
   onPass
 }) => {
   const rw = gameState.reactionWindow;
@@ -67,7 +73,7 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
   const presentation = describeReactionTrigger(rw.trigger, gameState, meId);
   const chain = rw.chain ?? [];
   const passedRoot = Boolean(rw.rootTimingPassedPlayerIds?.includes(meId)) && chain.length > 0;
-  const totalOptions = eligibleReactCards.length + reactiveAbilities.length;
+  const totalOptions = eligibleReactCards.length + reactiveAbilities.length + combatKeywordHelpers.length;
 
   const toneBadgeClass =
     presentation.tone === 'attack'
@@ -144,15 +150,17 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
           </div>
         </div>
 
-        {/* Middle Row (Only when my priority): Quick-Cast React Cards & Reactive Abilities */}
-        {isMyPriority && (totalOptions > 0 || hasBodyguardOrShield || passedRoot) && (
+        {/* Middle Row (Only when my priority): Quick-Cast React Cards, Reactive Abilities & Combat Keywords */}
+        {isMyPriority && (totalOptions > 0 || hasBodyguardOrShield || passedRoot || isHoldPriority) && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-400/20 bg-slate-900/70 px-2.5 py-2">
             <span className="text-[11px] font-medium text-amber-200/90">
               {totalOptions > 0
                 ? `เลือกตอบโต้ (${totalOptions}):`
                 : hasBodyguardOrShield
                   ? 'มีความสามารถป้องกันบนสนามพร้อมใช้'
-                  : 'ไม่มีการ์ดตอบโต้ที่ใช้ได้'}
+                  : isHoldPriority
+                    ? 'หยุดรอตามโหมดบลัฟ (Hold Priority)'
+                    : 'ไม่มีการ์ดตอบโต้ที่ใช้ได้'}
             </span>
 
             {eligibleReactCards.map(card => (
@@ -176,6 +184,18 @@ export const ReactionWindowBanner: React.FC<ReactionWindowBannerProps> = ({
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>ใช้ {card.nameOverride ?? card.card.name}</span>
+              </button>
+            ))}
+
+            {combatKeywordHelpers.map(({ avatar, keyword }) => (
+              <button
+                key={`${avatar.instanceId}-${keyword}`}
+                type="button"
+                onClick={() => onUseCombatKeyword?.(avatar, keyword)}
+                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-300/70 bg-gradient-to-b from-cyan-400 to-cyan-500 px-3 py-1 text-xs font-bold text-slate-950 shadow-sm transition hover:from-cyan-300 hover:to-cyan-400 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>ใช้ {keyword}: {avatar.nameOverride ?? avatar.card.name}</span>
               </button>
             ))}
 

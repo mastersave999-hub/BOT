@@ -824,6 +824,8 @@ export interface GameState {
   landMagicZone: CardInstance | null; // 1 shared global slot
   reactionWindow?: ReactionWindow;
   reactionSequence?: number;
+  /** Player IDs who enabled Hold Priority / Bluff Mode (pause Reaction Windows even with 0 legal actions). */
+  holdPriorityPlayerIds?: string[];
   pendingEndPhaseDiscardPlayerId?: string;
   /** Revision captured when End Phase discard selection opens; commands must match it. */
   pendingEndPhaseDiscardRevision?: number;

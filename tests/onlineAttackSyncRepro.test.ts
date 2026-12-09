@@ -126,7 +126,7 @@ describe('Online guest attack declaration & resolution sync', () => {
     const withWindow = openReactionWindow(declared, {
       type: 'ATTACK_DECLARED', actorId: 'p2', targetInstanceId: attacker.instanceId,
       targetCardName: attacker.card.name, sourceCardName: attacker.card.name
-    }, { type: 'START_ATTACK', actorId: 'p2', sourceCard: attacker });
+    }, { type: 'START_ATTACK', actorId: 'p2', sourceCard: attacker }, { forceOpen: true });
     expect(withWindow.reactionWindow).toBeDefined();
     expect(isGameStateValidForSync(withWindow)).toBe(true);
     expect(isLegalGameStateSync(canonical, withWindow, 'p2')).toBe(true);

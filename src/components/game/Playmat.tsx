@@ -21,6 +21,7 @@ import {
   type RoomLink
 } from '../../engine/multiplayer';
 import {
+  advanceSmartAutoPass,
   canUseNormalMagicAsReactOnOwnBattle,
   effectiveMagicSubtype,
   queueReactionCard,
@@ -28,8 +29,11 @@ import {
   findBt10063TargetCandidates,
   findBt12065Candidates,
   findStealableRestedOpponentAvatars,
+  getEligibleCombatKeywordHelpersForReaction,
   getEligibleReactionCards,
   getReactionEligibility,
+  hasLegalReactionAction,
+  isHoldPriorityEnabled,
   isReactionWindowStructurallyValid,
   isNormalMagicTreatedAsReact,
   openAvatarSummonedWindowForNewAvatars,
@@ -164,7 +168,7 @@ import {
 import {
   Swords, Shield, Flame, Play, RefreshCw,
   CheckCircle2, Check, BookOpen, X, Sparkles, Skull, Info, List, Wrench, Pause,
-  Volume2, VolumeX, MessageSquare, Send, RotateCcw, Zap, Eye, LogOut
+  Volume2, VolumeX, MessageSquare, Send, RotateCcw, Zap, Eye, LogOut, FastForward, Hand
 } from 'lucide-react';
 import { clearLocalMatch, saveLocalMatch } from '../../engine/localMatchPersistence';
 import {
@@ -1007,6 +1011,41 @@ export const Playmat: React.FC<PlaymatProps> = ({
   );
   const leftPlayerIdsRef = useRef<Set<string>>(new Set());
   const [leftTick, setLeftTick] = useState<number>(0);
+  // Smart Auto-Pass (default ON: holdPriority = false) vs Bluff / Hold Priority Mode.
+  const [guestHoldPriority, setGuestHoldPriority] = useState<boolean>(() =>
+    isHoldPriorityEnabled(initialState, meId)
+  );
+  const isHoldPriority = isOnline && !isHost
+    ? guestHoldPriority
+    : isHoldPriorityEnabled(gameState, meId);
+  useEffect(() => {
+    if (isOnline && !isHost) {
+      setGuestHoldPriority(isHoldPriorityEnabled(gameState, meId));
+    }
+  }, [gameState.holdPriorityPlayerIds, isOnline, isHost, meId]);
+  const toggleHoldPriority = () => {
+    const nextEnabled = !isHoldPriority;
+    if (isOnline && !isHost && link) {
+      setGuestHoldPriority(nextEnabled);
+      link.send({ type: 'SET_HOLD_PRIORITY', playerId: meId, enabled: nextEnabled });
+    } else {
+      setGameState(prev => {
+        const current = prev.holdPriorityPlayerIds ?? [];
+        const updated = nextEnabled
+          ? (current.includes(meId) ? current : [...current, meId])
+          : current.filter(id => id !== meId);
+        return {
+          ...prev,
+          holdPriorityPlayerIds: updated.length > 0 ? updated : undefined
+        };
+      });
+    }
+    showNotification(
+      nextEnabled
+        ? 'เปิดโหมดบลัฟ — หยุดรอทุกจังหวะตอบโต้แม้ไม่มีการ์ดใช้ได้'
+        : 'เปิด Smart Auto-Pass — ข้ามจังหวะที่ไม่มีการ์ด/ความสามารถใช้ได้อัตโนมัติ'
+    );
+  };
   // Phase 5: Deck/Hell choice submission guard and Hybrid manual resolution tracking.
   const [submittedChoiceRevision, setSubmittedChoiceRevision] = useState<number | null>(null);
   const [dismissedHandRevealId, setDismissedHandRevealId] = useState<string | null>(null);
@@ -1294,6 +1333,20 @@ export const Playmat: React.FC<PlaymatProps> = ({
         setGameState({ ...result.state, processedCommandIds: [...(gameState.processedCommandIds ?? []), msg.command.commandId].slice(-128) });
         return;
       }
+      if (msg.type === 'SET_HOLD_PRIORITY') {
+        if (!isHost || !senderPlayerId || msg.playerId !== senderPlayerId || msg.playerId === meId) return;
+        setGameState(prev => {
+          const current = prev.holdPriorityPlayerIds ?? [];
+          const updated = msg.enabled
+            ? (current.includes(senderPlayerId) ? current : [...current, senderPlayerId])
+            : current.filter(id => id !== senderPlayerId);
+          return {
+            ...prev,
+            holdPriorityPlayerIds: updated.length > 0 ? updated : undefined
+          };
+        });
+        return;
+      }
       if (msg.type === 'REACTION_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId || msg.command.playerId === meId) return;
         const currentWindow = gameState.reactionWindow;
@@ -1313,6 +1366,33 @@ export const Playmat: React.FC<PlaymatProps> = ({
             : result.state;
           if (result.pendingAction) finishDeferredReactionAction(loggedState, result.pendingAction);
           else setGameState(loggedState);
+          return;
+        }
+
+        if (msg.command.kind === 'PAY_COMBAT_KEYWORD') {
+          const helperId = msg.command.cardInstanceId;
+          const keyword = msg.command.combatKeyword;
+          const attackerId = gameState.battleContext?.attackerInstanceId ?? currentWindow.trigger.sourceInstanceId ?? currentWindow.trigger.targetInstanceId;
+          if (!helperId || !keyword || !attackerId || currentWindow.trigger.type !== 'ATTACK_DECLARED' || currentWindow.trigger.actorId !== senderPlayerId) {
+            sendAuthoritativeResync();
+            return;
+          }
+          const paid = payCombatKeyword(gameState, attackerId, helperId, keyword);
+          if (!paid) {
+            sendAuthoritativeResync();
+            return;
+          }
+          const helperCard = gameState.players[senderPlayerId]?.avatarZone.find(c => c.instanceId === helperId);
+          const bonus = paid.players[senderPlayerId]?.avatarZone.find(c => c.instanceId === attackerId)?.layerModifiers.at(-1)?.powerMod ?? 0;
+          const withRevision: GameState = paid.reactionWindow
+            ? { ...paid, reactionWindow: { ...paid.reactionWindow, revision: (paid.reactionWindow.revision ?? 0) + 1 } }
+            : paid;
+          setGameState(appendLogs(
+            withRevision,
+            [`"${helperCard?.card.name ?? 'Avatar'}" ใช้ ${keyword} และเพิ่ม POWER ${bonus >= 0 ? '+' : ''}${bonus}`],
+            'ABILITY',
+            senderPlayerId
+          ));
           return;
         }
 
@@ -1606,6 +1686,21 @@ export const Playmat: React.FC<PlaymatProps> = ({
           sendAuthoritativeResync();
           return;
         }
+        // Authoritative Host Smart Auto-Pass on Guest-opened Reaction Windows:
+        // Host holds canonical hands & holdPriorityPlayerIds for every player.
+        const autoPassResult = advanceSmartAutoPass(authoritativeView);
+        if (autoPassResult.autoPassed) {
+          const loggedAuto = autoPassResult.logs?.length
+            ? appendLogs(autoPassResult.state, autoPassResult.logs, 'REACTION', meId)
+            : autoPassResult.state;
+          baselineStateRef.current = null;
+          if (autoPassResult.pendingAction) {
+            finishDeferredReactionAction(loggedAuto, autoPassResult.pendingAction);
+          } else {
+            setGameState(loggedAuto);
+          }
+          return;
+        }
       }
       const restoredOwnLife = preserveOwnLifeCardIdentities(authoritativeView, gameState, meId);
       const nextState = msg.forceResync ? recomputeContinuousAuras(restoredOwnLife) : restoredOwnLife;
@@ -1891,6 +1986,38 @@ export const Playmat: React.FC<PlaymatProps> = ({
       clearTimeout(timer);
     };
   }, [gameState, isOnline, isPaused, winnerName, aiControlledIds]);
+
+  // Authoritative Smart Auto-Pass (Local / Host): if a Reaction Window is open
+  // (e.g. after queueing a React card, trigger dispatch, or combat keyword use) and
+  // the current priority player has 0 legal non-pass actions and Hold Priority OFF,
+  // auto-pass immediately without forcing manual clicks.
+  useEffect(() => {
+    if ((isOnline && !isHost) || isPaused || winnerName) return;
+    const rw = gameState.reactionWindow;
+    if (!rw || rw.pendingReaction) return;
+    const priorityId = rw.priorityPlayerId;
+    if (isHoldPriorityEnabled(gameState, priorityId) || hasLegalReactionAction(gameState, priorityId, rw)) {
+      return;
+    }
+    const auto = advanceSmartAutoPass(gameState);
+    if (!auto.autoPassed) return;
+    const loggedState = auto.logs?.length
+      ? appendLogs(auto.state, auto.logs, 'REACTION', priorityId)
+      : auto.state;
+    if (auto.pendingAction) {
+      if (!isOnline && aiControlledIds.includes(auto.pendingAction.actorId)) {
+        const applied = applyAiDeferredAction(loggedState, auto.pendingAction, auto.pendingAction.actorId);
+        if (applied.winnerId) {
+          setWinnerName(applied.state.players[applied.winnerId]?.name ?? applied.winnerId);
+        }
+        setGameState(applied.state);
+      } else {
+        finishDeferredReactionAction(loggedState, auto.pendingAction);
+      }
+      return;
+    }
+    setGameState(openAvatarSummonedWindowForNewAvatars(gameState, loggedState));
+  }, [gameState, isOnline, isHost, isPaused, winnerName, aiControlledIds]);
 
   const scheduleJuiceTimer = (fn: () => void, ms: number) => {
     const timer = setTimeout(() => {
@@ -3754,6 +3881,44 @@ export const Playmat: React.FC<PlaymatProps> = ({
     setGameState(openAvatarSummonedWindowForNewAvatars(gameState, loggedState));
   };
 
+  const handleUseReactionCombatKeyword = (helper: CardInstance, keyword: 'สามัคคี' | 'แทงหลัง') => {
+    if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
+    const window = gameState.reactionWindow;
+    if (!window || window.priorityPlayerId !== meId) return;
+    const attackerId = gameState.battleContext?.attackerInstanceId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId;
+    if (!attackerId) return;
+    if (link && !isHost) {
+      link.send({
+        type: 'REACTION_COMMAND',
+        command: {
+          kind: 'PAY_COMBAT_KEYWORD',
+          playerId: meId,
+          windowId: window.id,
+          expectedRevision: window.revision,
+          cardInstanceId: helper.instanceId,
+          combatKeyword: keyword
+        }
+      });
+      return;
+    }
+    const paid = payCombatKeyword(gameState, attackerId, helper.instanceId, keyword);
+    if (!paid) {
+      showNotification(`ไม่สามารถใช้ ${keyword} จาก "${helper.card.name}" ได้ในขณะนี้`);
+      return;
+    }
+    const bonus = paid.players[meId]?.avatarZone.find(c => c.instanceId === attackerId)?.layerModifiers.at(-1)?.powerMod ?? 0;
+    const withRevision: GameState = paid.reactionWindow
+      ? { ...paid, reactionWindow: { ...paid.reactionWindow, revision: (paid.reactionWindow.revision ?? 0) + 1 } }
+      : paid;
+    setGameState(appendLogs(
+      withRevision,
+      [`"${helper.card.name}" ใช้ ${keyword} และเพิ่ม POWER ${bonus >= 0 ? '+' : ''}${bonus}`],
+      'ABILITY',
+      meId
+    ));
+    showNotification(`${keyword}: POWER ${bonus >= 0 ? '+' : ''}${bonus} ให้ตัวโจมตี`);
+  };
+
   const handleReactionCard = (handCard: CardInstance) => {
     if (gameState.pendingEndPhaseDiscardPlayerId || (gameState.pendingExitPrevention && !gameState.pendingExitPrevention.usedActivatedPrevention)) return;
     const eligibility = getReactionEligibility(gameState, meId, handCard.card);
@@ -4951,11 +5116,17 @@ export const Playmat: React.FC<PlaymatProps> = ({
         sourceCardName: avatar.card.name
       },
       { type: 'START_ATTACK', actorId: meId, sourceCard: avatar },
-      { forceOpen: true }
+      // Local / Bot / Host evaluates Smart Auto-Pass immediately (0ms). Online Guest
+      // cannot inspect Host's redacted hand or Bluff toggle, so Guest hands off to Host.
+      isOnline && !isHost ? { forceOpen: true } : undefined
     );
     if (attackWindow !== declared || declared.reactionWindow) {
       setGameState(attackWindow);
-      showNotification(`ประกาศโจมตีด้วย "${avatar.card.name}" — เปิดจังหวะตอบโต้ให้คู่แข่ง`);
+      showNotification(
+        attackWindow.reactionWindow?.priorityPlayerId === meId
+          ? `ประกาศโจมตีด้วย "${avatar.card.name}" — ถึงจังหวะใช้สามัคคีหรือตอบโต้ของคุณ`
+          : `ประกาศโจมตีด้วย "${avatar.card.name}" — เปิดจังหวะตอบโต้ให้คู่แข่ง`
+      );
       return;
     }
 
@@ -6110,8 +6281,27 @@ export const Playmat: React.FC<PlaymatProps> = ({
           </span>
         </div>
 
-        {/* Utility controls: Audio toggle & Rulebook reference */}
+        {/* Utility controls: Smart Auto-Pass / Bluff toggle, Audio toggle & Rulebook reference */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleHoldPriority}
+            aria-pressed={isHoldPriority}
+            aria-label={isHoldPriority ? 'โหมดบลัฟเปิดอยู่ (หยุดทุกจังหวะตอบโต้) — คลิกเพื่อกลับเป็น Auto-Pass' : 'Smart Auto-Pass เปิดอยู่ — คลิกเพื่อเปิดโหมดบลัฟ'}
+            title={isHoldPriority ? 'โหมดบลัฟเปิดอยู่: หยุดรอทุกจังหวะตอบโต้แม้ไม่มีการ์ดใช้ได้' : 'Smart Auto-Pass เปิดอยู่: ข้ามจังหวะที่ไม่มีการ์ด/ความสามารถใช้ได้อัตโนมัติ'}
+            className={`flex h-7 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition ${
+              isHoldPriority
+                ? 'border-amber-400/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                : 'border-emerald-500/40 bg-slate-800/90 text-emerald-300 hover:border-emerald-400/70 hover:text-emerald-200'
+            }`}
+          >
+            {isHoldPriority ? (
+              <Hand className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+            ) : (
+              <FastForward className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">{isHoldPriority ? 'บลัฟ' : 'Auto-Pass'}</span>
+          </button>
           <button
             type="button"
             onClick={toggleSoundMute}
@@ -6438,6 +6628,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
             )
           : [];
         const reactiveAbilities = [...reactiveHandAbilities, ...reactiveFieldAbilities];
+        const combatKeywordHelpers = isMyPriority
+          ? getEligibleCombatKeywordHelpersForReaction(gameState, meId, rw)
+          : [];
         const defendingPlayerId = gameState.battleContext?.targetPlayerId;
         const isPotentialDefender = rw.trigger.actorId !== meId && (!defendingPlayerId || defendingPlayerId === meId);
         const hasBodyguardOrShield = isMyPriority && me.avatarZone.some(a =>
@@ -6452,9 +6645,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
             meId={meId}
             eligibleReactCards={eligibleReactCards}
             reactiveAbilities={reactiveAbilities}
+            combatKeywordHelpers={combatKeywordHelpers}
             hasBodyguardOrShield={hasBodyguardOrShield}
+            isHoldPriority={isHoldPriority}
             onPlayReactCard={handleReactionCard}
             onActivateAbility={startActivateEngineAbility}
+            onUseCombatKeyword={handleUseReactionCombatKeyword}
             onPass={handleReactionPass}
           />
         );

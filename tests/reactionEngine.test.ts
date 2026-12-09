@@ -230,7 +230,7 @@ describe('reaction window engine', () => {
 
   it('assigns a new synchronized identifier to every reaction window', () => {
     const genericReact = makeCard({ mainEffect: 'จั่วการ์ด 1 ใบ' });
-    const state = makeState([makeInstance(genericReact, 'player-2', 'generic-react')]);
+    const state = { ...makeState([makeInstance(genericReact, 'player-2', 'generic-react')]), holdPriorityPlayerIds: ['player-1', 'player-2'] };
     const firstWindow = openReactionWindow(state, summon);
     const firstPass = passReactionPriority(firstWindow, 'player-2');
     expect(firstPass.ok).toBe(true);
@@ -250,7 +250,7 @@ describe('reaction window engine', () => {
     expect(invalidPass.ok).toBe(false);
 
     const reactCard = makeCard({ mainEffect: 'เมื่อมี Avatar อัญเชิญลงมาบนสนาม : ทำลาย Avatar ตัวนั้น' });
-    const opened = openReactionWindow(makeState([makeInstance(reactCard, 'player-2', 'react-1')]), summon);
+    const opened = openReactionWindow({ ...makeState([makeInstance(reactCard, 'player-2', 'react-1')]), holdPriorityPlayerIds: ['player-1', 'player-2'] }, summon);
     const opponentPass = passReactionPriority(opened, 'player-2');
     expect(opponentPass.ok).toBe(true);
     if (!opponentPass.ok) return;
@@ -265,7 +265,7 @@ describe('reaction window engine', () => {
 
   it('keeps a phase change pending until both priority passes are recorded', () => {
     const genericReact = makeCard({ mainEffect: 'จั่วการ์ด 1 ใบ' });
-    const state = makeState([makeInstance(genericReact, 'player-2', 'generic-react')]);
+    const state = { ...makeState([makeInstance(genericReact, 'player-2', 'generic-react')]), holdPriorityPlayerIds: ['player-1', 'player-2'] };
     const opened = openReactionWindow(
       state,
       { type: 'BEFORE_PHASE_CHANGE', actorId: 'player-1' },
@@ -287,7 +287,7 @@ describe('reaction window engine', () => {
     const reactB = makeInstance(makeCard({ name: 'Second response', mainEffect: 'จั่วการ์ด 1 ใบ' }), 'player-1', 'react-b');
     const drawCard = makeInstance(makeCard({ type: 'Avatar', subtype: null }), 'player-1', 'deck-p1');
     const drawCard2 = makeInstance(makeCard({ type: 'Avatar', subtype: null }), 'player-2', 'deck-p2');
-    const state = makeState([reactA], [], [drawCard2]);
+    const state = { ...makeState([reactA], [], [drawCard2]), holdPriorityPlayerIds: ['player-1', 'player-2'] };
     state.players['player-1'].hand = [reactB];
     state.players['player-1'].deck = [drawCard];
     const opened = openReactionWindow(state, summon);
@@ -351,7 +351,7 @@ describe('reaction window engine', () => {
     const passOpponent = passReactionPriority(queued.state, 'player-1');
     expect(passOpponent.ok).toBe(true);
     if (!passOpponent.ok) return;
-    const resolved = passReactionPriority(passOpponent.state, 'player-2');
+    const resolved = passOpponent.state.reactionWindow ? passReactionPriority(passOpponent.state, 'player-2') : passOpponent;
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
     expect(resolved.state.players['player-1'].avatarZone).toHaveLength(0);
@@ -381,7 +381,7 @@ describe('reaction window engine', () => {
     const passOne = passReactionPriority(stateAfterTargetLeaves, 'player-1');
     expect(passOne.ok).toBe(true);
     if (!passOne.ok) return;
-    const resolved = passReactionPriority(passOne.state, 'player-2');
+    const resolved = passOne.state.reactionWindow ? passReactionPriority(passOne.state, 'player-2') : passOne;
     expect(resolved.ok).toBe(true);
     if (resolved.ok) expect(resolved.logs?.[0]).toContain('เป้าหมายไม่ถูกต้อง');
   });
@@ -438,7 +438,7 @@ describe('reaction window engine', () => {
     const p1Pass = passReactionPriority(queued.state, 'player-1');
     expect(p1Pass.ok).toBe(true);
     if (!p1Pass.ok) return;
-    const resolved = passReactionPriority(p1Pass.state, 'player-2');
+    const resolved = p1Pass.state.reactionWindow ? passReactionPriority(p1Pass.state, 'player-2') : p1Pass;
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 

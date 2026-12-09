@@ -359,11 +359,11 @@ describe('Phase 13.4b — Freelance Remaining 5 Cards Certification (28/28 Auto 
     expect(queued.state.players.p2.deck.map(c => c.instanceId)).toEqual(['p2-d1', 'asc-1']);
     expect(queued.state.players.p2.avatarZone.find(c => c.instanceId === 'himlein-p2')!.attachedInstances).toHaveLength(0);
 
-    // Both players pass -> Chain resolves BT12-065 -> redirects battleContext & pendingAction to Himlein
+    // Pass priority -> Chain resolves BT12-065 -> redirects battleContext & pendingAction to Himlein
     const pass1 = passReactionPriority(queued.state, 'p1');
     expect(pass1.ok).toBe(true);
     if (!pass1.ok) return;
-    const pass2 = passReactionPriority(pass1.state, 'p2');
+    const pass2 = pass1.state.reactionWindow ? passReactionPriority(pass1.state, 'p2') : pass1;
     expect(pass2.ok).toBe(true);
     if (!pass2.ok) return;
     expect(pass2.state.battleContext?.targetInstanceId).toBe('himlein-p2');
@@ -442,7 +442,7 @@ describe('Phase 13.4b — Freelance Remaining 5 Cards Certification (28/28 Auto 
     const p1Pass = passReactionPriority(activated.state, 'p1');
     expect(p1Pass.ok).toBe(true);
     if (!p1Pass.ok) return;
-    const p2Pass = passReactionPriority(p1Pass.state, 'p2');
+    const p2Pass = p1Pass.state.reactionWindow ? passReactionPriority(p1Pass.state, 'p2') : p1Pass;
     expect(p2Pass.ok).toBe(true);
     if (!p2Pass.ok) return;
 

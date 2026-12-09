@@ -1,7 +1,7 @@
-import { executeCardAbility, getUnsupportedEffectReason, hasCompleteCardTextExecution, parseCardAbility } from './abilityEngine';
+import { avatarHasKeyword, executeCardAbility, getUnsupportedEffectReason, hasCompleteCardTextExecution, parseCardAbility } from './abilityEngine';
 import { parseCardText } from './cardTextAdapter';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
-import { battlePower } from './combatKeywords';
+import { battlePower, isUnityBlockedByConstruct } from './combatKeywords';
 import { recomputeContinuousEffects } from './continuousEffects';
 import { registerEffectDestructionReactionOpener, registerPostEffectDestructionReactionOpener, resolveEffectPlan } from './effectResolver';
 import {
@@ -519,6 +519,137 @@ function rotatePriorityOrder(state: GameState, playerId: string): string[] {
   return [...state.playerOrder.slice(index + 1), ...state.playerOrder.slice(0, index + 1)];
 }
 
+export function isHoldPriorityEnabled(
+  state: GameState,
+  playerId: string,
+  overrideHoldPriorityPlayerIds?: string[]
+): boolean {
+  const list = overrideHoldPriorityPlayerIds ?? state.holdPriorityPlayerIds;
+  return Boolean(list?.includes(playerId));
+}
+
+export function getEligibleCombatKeywordHelpersForReaction(
+  state: GameState,
+  playerId: string,
+  window: ReactionWindow
+): Array<{ avatar: CardInstance; keyword: 'สามัคคี' | 'แทงหลัง' }> {
+  if (window.trigger.type !== 'ATTACK_DECLARED') return [];
+  if (window.trigger.actorId !== playerId) return [];
+  if ((window.chain?.length ?? 0) > 0) return [];
+  const player = state.players[playerId];
+  if (!player) return [];
+  const attackerInstanceId = state.battleContext?.attackerInstanceId ?? window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId;
+  if (!attackerInstanceId) return [];
+  const unityBlocked = isUnityBlockedByConstruct(state, playerId);
+  const helpers: Array<{ avatar: CardInstance; keyword: 'สามัคคี' | 'แทงหลัง' }> = [];
+  for (const avatar of player.avatarZone) {
+    if (avatar.card.type === 'Construct' || avatar.isRested || avatar.instanceId === attackerInstanceId) continue;
+    if (!unityBlocked && avatarHasKeyword(avatar, 'สามัคคี', state.turnNumber)) {
+      helpers.push({ avatar, keyword: 'สามัคคี' });
+    } else if (avatarHasKeyword(avatar, 'แทงหลัง', state.turnNumber)) {
+      helpers.push({ avatar, keyword: 'แทงหลัง' });
+    }
+  }
+  return helpers;
+}
+
+export function hasEligibleCombatKeywordForReaction(
+  state: GameState,
+  playerId: string,
+  window: ReactionWindow
+): boolean {
+  return getEligibleCombatKeywordHelpersForReaction(state, playerId, window).length > 0;
+}
+
+export function hasLegalReactionAction(
+  state: GameState,
+  playerId: string,
+  window: ReactionWindow = state.reactionWindow!
+): boolean {
+  if (!window) return false;
+  const player = state.players[playerId];
+  if (!player) return false;
+  const candidateWindow: ReactionWindow = { ...window, priorityPlayerId: playerId };
+  const candidateState: GameState = { ...state, reactionWindow: candidateWindow };
+  const hasHandReact = player.hand.some(({ card }) =>
+    getReactionEligibility(candidateState, playerId, card).eligible
+  );
+  if (hasHandReact) return true;
+  if (hasEligibleReactiveFieldOrHandAbility(state, playerId, candidateWindow)) return true;
+  if (hasEligibleCombatKeywordForReaction(state, playerId, candidateWindow)) return true;
+  return false;
+}
+
+function hasValidReactionTarget(
+  card: Card,
+  state: GameState,
+  playerId: string,
+  window: ReactionWindow
+): boolean {
+  const req = getReactionTargetRequirement(card);
+  const player = state.players[playerId];
+  if (!player) return false;
+  if (req.requiresBt10063CostAvatar) {
+    return findBt10063CostCandidates(state, playerId).length > 0 &&
+      findBt10063TargetCandidates(state, playerId).length > 0;
+  }
+  if (req.requiresOpponentFieldCardTarget) {
+    return findBt10063TargetCandidates(state, playerId).length > 0;
+  }
+  if (req.autoPickBt12065Himlein) {
+    return findBt12065Candidates(state, playerId).length > 0;
+  }
+  if (req.autoPickSingleRestedOpponentAvatar) {
+    return getRemainingAvatarSlots(player) > 0 &&
+      findStealableRestedOpponentAvatars(state, playerId).length > 0;
+  }
+  if (req.autoPickOwnBattlePower8) {
+    if (!state.battleContext) return false;
+    const { attacker, defender } = getBattleAvatars(state);
+    const attackerOk = attacker?.controllerId === playerId && battlePower(state.battleContext.snapshotPower, attacker) >= 8;
+    const defenderOk = defender?.controllerId === playerId && calculateNetPower(defender) >= 8;
+    return attackerOk || defenderOk;
+  }
+  if (req.autoPickOwnBattleAvatar) {
+    if (!state.battleContext) return false;
+    const { attacker, defender } = getBattleAvatars(state);
+    return attacker?.controllerId === playerId || defender?.controllerId === playerId;
+  }
+  if (!req.requiresAvatarTarget) return true;
+
+  const effectText = card.mainEffect ?? '';
+  const hasExplicitTargetPrompt = /เลือก\s*(?:Avatar|การ์ด)/.test(effectText);
+  const implicitTargetId = req.defaultSourceTarget
+    ? (window.trigger.sourceInstanceId ?? window.trigger.targetInstanceId)
+    : window.trigger.targetInstanceId;
+
+  if (!hasExplicitTargetPrompt && implicitTargetId) {
+    const ownerOfImplicit = state.playerOrder.find(pid =>
+      state.players[pid]?.avatarZone.some(av => av.instanceId === implicitTargetId)
+    );
+    if (ownerOfImplicit) {
+      if (req.targetScope === 'OWN_AVATAR' && ownerOfImplicit !== playerId) return false;
+      if (req.targetScope === 'OPPONENT_AVATAR' && ownerOfImplicit === playerId) return false;
+    }
+    return true;
+  }
+
+  const mentionsOpponent = /ฝ่ายตรงข้าม|อีกฝ่าย/.test(effectText.split(/หาก|ถ้า/, 1)[0]);
+  const mentionsOwn = /ฝ่ายเรา|ของเรา/.test(effectText.split(/หาก|ถ้า/, 1)[0]);
+  const effectiveScope =
+    req.targetScope === 'OPPONENT_AVATAR' && !mentionsOpponent && !mentionsOwn && /บนสนาม/.test(effectText)
+      ? 'ANY_AVATAR'
+      : req.targetScope;
+
+  if (effectiveScope === 'OWN_AVATAR') {
+    return player.avatarZone.length > 0;
+  }
+  if (effectiveScope === 'OPPONENT_AVATAR') {
+    return state.playerOrder.some(pid => pid !== playerId && (state.players[pid]?.avatarZone.length ?? 0) > 0);
+  }
+  return state.playerOrder.some(pid => (state.players[pid]?.avatarZone.length ?? 0) > 0);
+}
+
 export function isReactionWindowStructurallyValid(state: GameState): boolean {
   const window = state.reactionWindow;
   if (!window || window.turnOwnerId !== state.playerOrder[state.currentTurnPlayerIndex]) return false;
@@ -534,16 +665,12 @@ export function isReactionWindowStructurallyValid(state: GameState): boolean {
     window.passedPlayerIds.every((playerId, index) => playerId === expectedPassed[index]);
   if (!validPriority) return false;
   if (window.passedPlayerIds.length > 0 || window.pendingReaction) return true;
-  // Attack declarations always open opponent priority (forceOpen: true in Playmat)
-  // so every opponent receives a chance to react or bluff regardless of hand contents.
+  // Attack declarations may open opponent priority (e.g. online guest -> host sync
+  // or explicit forceOpen / Bluff Hold Priority) regardless of redacted hand contents.
   if (window.trigger.type === 'ATTACK_DECLARED') return true;
-  return (window.chain?.length ?? 0) > 0 || state.playerOrder.some(playerId => {
-    const candidateWindow = { ...window, priorityPlayerId: playerId };
-    const hasHandReact = state.players[playerId]?.hand.some(({ card }) =>
-      getReactionEligibility({ ...state, reactionWindow: candidateWindow }, playerId, card).eligible
-    );
-    return hasHandReact || hasEligibleReactiveFieldOrHandAbility(state, playerId, candidateWindow);
-  });
+  return (window.chain?.length ?? 0) > 0 || state.playerOrder.some(playerId =>
+    isHoldPriorityEnabled(state, playerId) || hasLegalReactionAction(state, playerId, window)
+  );
 }
 
 export function getReactionEligibility(
@@ -615,6 +742,26 @@ export function getReactionEligibility(
     };
   }
 
+  const handInstance = player.hand.find(item => item.card === card) ??
+    player.hand.find(item => item.card.printId === card.printId && item.card.name === card.name);
+  const effectiveCost = handInstance ? getEffectiveCost(state, playerId, handInstance) : (card.cost ?? 0);
+  if (effectiveCost > 0) {
+    const probeInstance: CardInstance = handInstance ?? {
+      instanceId: '__react_cost_probe__',
+      card,
+      ownerId: playerId,
+      controllerId: playerId,
+      isFaceUp: true,
+      isRested: false,
+      attachedInstances: [],
+      layerModifiers: []
+    };
+    const colorlessGemInstanceIds = getColorlessGemInstanceIds(state, playerId, player.hand);
+    if (!canPayCost(player.hand, probeInstance, effectiveCost, { colorlessGemInstanceIds })) {
+      return { eligible: false, reason: 'GEM บนมือไม่เพียงพอสำหรับจ่ายค่าร่ายของการ์ดนี้', treatedAsReact };
+    }
+  }
+
   if (treatedAsReact) {
     const effect = card.mainEffect ?? '';
     const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
@@ -626,6 +773,9 @@ export function getReactionEligibility(
     if (!hasRequiredBoardCondition(card, state, playerId)) {
       return { eligible: false, reason: 'A card-specific condition is not satisfied.', treatedAsReact: true };
     }
+    if (!hasValidReactionTarget(card, state, playerId, window)) {
+      return { eligible: false, reason: 'ไม่มีเป้าหมายที่ถูกต้องบนสนามสำหรับการ์ดตอบโต้ใบนี้', treatedAsReact: true };
+    }
     return { eligible: true, treatedAsReact: true };
   }
 
@@ -635,6 +785,10 @@ export function getReactionEligibility(
 
   if (!hasRequiredBoardCondition(card, state, playerId)) {
     return { eligible: false, reason: 'A card-specific condition is not satisfied.', treatedAsReact: false };
+  }
+
+  if (!hasValidReactionTarget(card, state, playerId, window)) {
+    return { eligible: false, reason: 'ไม่มีเป้าหมายที่ถูกต้องบนสนามสำหรับการ์ดตอบโต้ใบนี้', treatedAsReact: false };
   }
 
   return { eligible: true, treatedAsReact: false };
@@ -795,7 +949,7 @@ export function openReactionWindow(
   state: GameState,
   trigger: ReactionTrigger,
   pendingAction?: ReactionWindow['pendingAction'],
-  options?: { forceOpen?: boolean }
+  options?: { forceOpen?: boolean; holdPriorityPlayerIds?: string[] }
 ): GameState {
   // Rule Book 3.2 p.18 defines Duel priority (Opponent FIRST, then Turn Player);
   // the AD_MUA house rules extend the same window clockwise across every surviving player.
@@ -821,6 +975,7 @@ export function openReactionWindow(
   if (!priorityPlayerId) return state;
 
   const nextSequence = (state.reactionSequence ?? 0) + 1;
+  const fullPriorityOrder = [...opponentPriorityOrder, trigger.actorId];
   const provisional: ReactionWindow = {
     id: `${state.id}:${nextSequence}:${trigger.type}`,
     trigger,
@@ -829,23 +984,52 @@ export function openReactionWindow(
     turnOwnerId,
     priorityPlayerId,
     passedPlayerIds: [],
-    priorityOrder: [...opponentPriorityOrder, trigger.actorId],
+    priorityOrder: fullPriorityOrder,
     chain: [],
     revision: 0,
     pendingAction
   };
-  if (!options?.forceOpen) {
-    const candidateExists = state.playerOrder.some(playerId => {
-      const candidateWindow = { ...provisional, priorityPlayerId: playerId };
-      const hasHandReact = state.players[playerId]?.hand.some(({ card }) =>
-        getReactionEligibility({ ...state, reactionWindow: candidateWindow }, playerId, card).eligible
-      );
-      return hasHandReact || hasEligibleReactiveFieldOrHandAbility(state, playerId, candidateWindow);
-    });
-    if (!candidateExists) return state;
+
+  if (options?.forceOpen) {
+    return { ...state, reactionSequence: nextSequence, reactionWindow: provisional };
   }
 
-  return { ...state, reactionSequence: nextSequence, reactionWindow: provisional };
+  // Smart Auto-Pass: skip leading players in priorityOrder who have 0 legal non-pass
+  // actions and do NOT have Hold Priority / Bluff Mode enabled. If all players
+  // auto-pass, skip the Reaction Window completely without flashing an empty prompt.
+  const autoPassedIds: string[] = [];
+  let firstPausingPlayerId: string | null = null;
+  for (const candidateId of fullPriorityOrder) {
+    const candidateWindow: ReactionWindow = {
+      ...provisional,
+      priorityPlayerId: candidateId,
+      passedPlayerIds: autoPassedIds,
+      rootTimingPassedPlayerIds: autoPassedIds
+    };
+    const shouldPause =
+      isHoldPriorityEnabled(state, candidateId, options?.holdPriorityPlayerIds) ||
+      hasLegalReactionAction(state, candidateId, candidateWindow);
+    if (shouldPause) {
+      firstPausingPlayerId = candidateId;
+      break;
+    }
+    autoPassedIds.push(candidateId);
+  }
+
+  if (!firstPausingPlayerId) {
+    return state;
+  }
+
+  return {
+    ...state,
+    reactionSequence: nextSequence,
+    reactionWindow: {
+      ...provisional,
+      priorityPlayerId: firstPausingPlayerId,
+      passedPlayerIds: autoPassedIds,
+      rootTimingPassedPlayerIds: autoPassedIds
+    }
+  };
 }
 
 /**
@@ -1592,7 +1776,15 @@ function finalizeDeferredEffectDestroy(
   };
 }
 
-export function passReactionPriority(state: GameState, playerId: string): ReactionPassResult {
+const MAX_SMART_AUTO_PASS_STEPS = 64;
+
+export interface ReactionPassOptions {
+  holdPriorityPlayerIds?: string[];
+  /** Disable Smart Auto-Pass cascading (only used when callers explicitly test step-by-step empty-hand passes). */
+  disableSmartAutoPass?: boolean;
+}
+
+function stepSingleReactionPass(state: GameState, playerId: string): ReactionPassResult {
   const window = state.reactionWindow;
   if (!window) return { ok: false, state, reason: 'No valid Reaction Window is open.' };
   if (window.priorityPlayerId !== playerId) {
@@ -1705,6 +1897,111 @@ export function passReactionPriority(state: GameState, playerId: string): Reacti
     logs,
     state: finalized.state,
     pendingAction: finalized.pendingAction
+  };
+}
+
+export function passReactionPriority(
+  state: GameState,
+  playerId: string,
+  options?: ReactionPassOptions
+): ReactionPassResult {
+  const firstStep = stepSingleReactionPass(state, playerId);
+  if (!firstStep.ok || options?.disableSmartAutoPass) {
+    return firstStep;
+  }
+
+  let currentState = firstStep.state;
+  const combinedLogs: string[] = [...(firstStep.logs ?? [])];
+  let resolvedCard = firstStep.resolvedCard;
+  let pendingAction = firstStep.pendingAction;
+
+  // Smart Auto-Pass cascade: while the window remains open (and no pending choice/modal
+  // interrupted resolution), automatically pass any subsequent priority player who has
+  // 0 legal non-pass actions and has NOT enabled Hold Priority / Bluff Mode.
+  for (let steps = 0; steps < MAX_SMART_AUTO_PASS_STEPS; steps += 1) {
+    const rw = currentState.reactionWindow;
+    if (
+      !rw ||
+      rw.pendingReaction ||
+      currentState.pendingDeckChoice ||
+      currentState.pendingHellChoice ||
+      currentState.pendingModalChoice ||
+      currentState.pendingTopDeckGuess ||
+      currentState.pendingExitPrevention ||
+      currentState.pendingDestructionReplacement
+    ) {
+      break;
+    }
+    const nextPriorityId = rw.priorityPlayerId;
+    if (
+      isHoldPriorityEnabled(currentState, nextPriorityId, options?.holdPriorityPlayerIds) ||
+      hasLegalReactionAction(currentState, nextPriorityId, rw)
+    ) {
+      break;
+    }
+    const nextStep = stepSingleReactionPass(currentState, nextPriorityId);
+    if (!nextStep.ok) break;
+    currentState = nextStep.state;
+    if (nextStep.logs?.length) combinedLogs.push(...nextStep.logs);
+    if (nextStep.resolvedCard) resolvedCard = nextStep.resolvedCard;
+    if (nextStep.pendingAction) pendingAction = nextStep.pendingAction;
+  }
+
+  return {
+    ok: true,
+    state: currentState,
+    ...(resolvedCard ? { resolvedCard } : {}),
+    ...(combinedLogs.length > 0 ? { logs: combinedLogs } : {}),
+    ...(pendingAction ? { pendingAction } : {})
+  };
+}
+
+/**
+ * Evaluates an already-open Reaction Window (e.g. after `queueReactionCard`,
+ * `dispatchTriggersForEvent`, or Host receiving a Guest `SYNC`) and auto-passes
+ * the current priority player(s) if they have 0 legal non-pass actions and
+ * Hold Priority / Bluff Mode is disabled.
+ */
+export function advanceSmartAutoPass(
+  state: GameState,
+  options?: Pick<ReactionPassOptions, 'holdPriorityPlayerIds'>
+): {
+  state: GameState;
+  autoPassed: boolean;
+  pendingAction?: ReactionWindow['pendingAction'];
+  logs?: string[];
+  resolvedCard?: string;
+} {
+  const rw = state.reactionWindow;
+  if (
+    !rw ||
+    rw.pendingReaction ||
+    state.pendingDeckChoice ||
+    state.pendingHellChoice ||
+    state.pendingModalChoice ||
+    state.pendingTopDeckGuess ||
+    state.pendingExitPrevention ||
+    state.pendingDestructionReplacement
+  ) {
+    return { state, autoPassed: false };
+  }
+  const priorityId = rw.priorityPlayerId;
+  if (
+    isHoldPriorityEnabled(state, priorityId, options?.holdPriorityPlayerIds) ||
+    hasLegalReactionAction(state, priorityId, rw)
+  ) {
+    return { state, autoPassed: false };
+  }
+  const passed = passReactionPriority(state, priorityId, options);
+  if (!passed.ok) {
+    return { state, autoPassed: false };
+  }
+  return {
+    state: passed.state,
+    autoPassed: true,
+    ...(passed.pendingAction ? { pendingAction: passed.pendingAction } : {}),
+    ...(passed.logs ? { logs: passed.logs } : {}),
+    ...(passed.resolvedCard ? { resolvedCard: passed.resolvedCard } : {})
   };
 }
 

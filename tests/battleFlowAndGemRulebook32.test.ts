@@ -186,7 +186,7 @@ describe('Rulebook v3.2: 1) Exact Battle Phase Flow & Chained Reaction Windows (
     expect(s4.defenderPower).toBe(7);
 
     // Step 5 (Combat Step — Avatar vs. Avatar ONLY): Open Reaction Window with Opponent priority FIRST, then Turn Player.
-    const s5 = enterCombatStep5(s4.state);
+    const s5 = enterCombatStep5({ ...s4.state, holdPriorityPlayerIds: ['p2'] });
     expect(s5.ok).toBe(true);
     if (!s5.ok) return;
     expect(s5.isCombat).toBe(true);
@@ -280,11 +280,11 @@ describe('Rulebook v3.2: 1) Exact Battle Phase Flow & Chained Reaction Windows (
     expect(p2Counter.state.reactionWindow?.chain).toHaveLength(2);
     expect(p2Counter.state.reactionWindow?.priorityPlayerId).toBe('p1');
 
-    // 5) Both pass -> LIFO resolves ชายจากอนาคต canceling พลังแฝง -> attacker stays at 5 POWER and loses to 6 POWER defender!
+    // 5) Pass -> Smart Auto-Pass resolves ชายจากอนาคต canceling พลังแฝง -> attacker stays at 5 POWER and loses to 6 POWER defender!
     const pass1 = passReactionPriority(p2Counter.state, 'p1');
     expect(pass1.ok).toBe(true);
     if (!pass1.ok) return;
-    const pass2 = passReactionPriority(pass1.state, 'p2');
+    const pass2 = pass1.state.reactionWindow ? passReactionPriority(pass1.state, 'p2') : pass1;
     expect(pass2.ok).toBe(true);
     if (!pass2.ok) return;
     expect(pass2.state.reactionWindow).toBeUndefined();

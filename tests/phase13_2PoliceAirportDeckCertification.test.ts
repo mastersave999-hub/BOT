@@ -848,10 +848,10 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       expect('reason' in queuedMulti).toBe(false);
       if ('reason' in queuedMulti) return;
 
-      // Both players pass priority to resolve the chain entry
+      // Pass priority to resolve the chain entry (Smart Auto-Pass auto-passes empty-handed p2)
       const pass1 = passReactionPriority(queuedMulti.state, 'p1');
       expect(pass1.ok).toBe(true);
-      const pass2 = passReactionPriority(pass1.state, 'p2');
+      const pass2 = pass1.state.reactionWindow ? passReactionPriority(pass1.state, 'p2') : pass1;
       expect(pass2.ok).toBe(true);
 
       const resolvedState = pass2.state;
@@ -1358,11 +1358,11 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       expect(queuedFuture.ok).toBe(true);
       if (!queuedFuture.ok) return;
 
-      // 4. Both players pass priority to resolve the chain LIFO
+      // 4. Pass priority to resolve the chain LIFO (Smart Auto-Pass auto-passes empty-handed p1)
       const passP2 = passReactionPriority(queuedFuture.state, 'p2');
       expect(passP2.ok).toBe(true);
       if (!passP2.ok) return;
-      const passP1 = passReactionPriority(passP2.state, 'p1');
+      const passP1 = passP2.state.reactionWindow ? passReactionPriority(passP2.state, 'p1') : passP2;
       expect(passP1.ok).toBe(true);
       if (!passP1.ok) return;
 

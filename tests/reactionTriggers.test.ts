@@ -40,10 +40,12 @@ function emitLiveEvent(state: GameState): GameState {
 
 function passTwice(state: GameState): GameState {
   if (!state.reactionWindow) return state;
-  const first = passReactionPriority(state, state.reactionWindow.priorityPlayerId);
+  const holdOpts = { holdPriorityPlayerIds: ['p1', 'p2'] };
+  const first = passReactionPriority(state, state.reactionWindow.priorityPlayerId, holdOpts);
   expect(first.ok).toBe(true);
   if (!first.ok) return state;
-  const second = passReactionPriority(first.state, first.state.reactionWindow!.priorityPlayerId);
+  if (!first.state.reactionWindow) return first.state;
+  const second = passReactionPriority(first.state, first.state.reactionWindow.priorityPlayerId, holdOpts);
   expect(second.ok).toBe(true);
   return second.ok ? second.state : first.state;
 }

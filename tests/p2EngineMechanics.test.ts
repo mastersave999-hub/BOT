@@ -345,7 +345,7 @@ describe('P2 Engine Mechanics (P2.1 -> P2.4)', () => {
       if (afterDuoTrigger.reactionWindow) {
         const p1 = passReactionPriority(afterDuoTrigger, afterDuoTrigger.reactionWindow.priorityPlayerId);
         expect(p1.ok).toBe(true);
-        const p2 = passReactionPriority(p1.state, p1.state.reactionWindow!.priorityPlayerId);
+        const p2 = p1.state.reactionWindow ? passReactionPriority(p1.state, p1.state.reactionWindow.priorityPlayerId) : p1;
         expect(p2.ok).toBe(true);
         afterDuoTrigger = p2.state;
       }
