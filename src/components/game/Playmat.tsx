@@ -5836,18 +5836,18 @@ export const Playmat: React.FC<PlaymatProps> = ({
               type="button"
               onClick={() => setShowMagicModalPlayerId(boardPlayerId)}
               aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
-              className="bot-zone flex flex-1 cursor-pointer items-center justify-between rounded-md px-1.5 py-0.5 text-[8px] font-black tracking-wider text-violet-300 transition hover:border-violet-400"
+              className="sketch-opp-magic flex flex-1 cursor-pointer items-center justify-between px-1.5 py-0.5 text-[8px] font-bold tracking-wider text-sky-200/90 transition hover:brightness-125"
             >
-              MAGIC
+              <span className="font-sketch">MAGIC</span>
               <span className="font-mono text-[8px] text-slate-200">{boardPlayer.magicZone.length}</span>
             </button>
             <button
               type="button"
               onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
               aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
-              className="bot-zone flex flex-1 cursor-pointer items-center justify-between rounded-md px-1.5 py-0.5 text-[8px] font-black tracking-wider text-emerald-300 transition hover:border-emerald-400"
+              className="sketch-opp-construct flex flex-1 cursor-pointer items-center justify-between px-1.5 py-0.5 text-[8px] font-bold tracking-wider text-amber-200/90 transition hover:brightness-125"
             >
-              CONSTRUCT
+              <span className="font-sketch">CONSTRUCT</span>
               <span className="font-mono text-[8px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
             </button>
           </div>
@@ -5880,7 +5880,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
           <div className="mt-1 flex items-stretch gap-1">
             {/* Deck + Hell mini column */}
             <div className="flex w-12 shrink-0 flex-col gap-0.5">
-              <div className={`bot-zone flex flex-1 flex-col items-center justify-center gap-px rounded-md py-0.5 ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
+              <div className={`sketch-opp-deck flex flex-1 flex-col items-center justify-center gap-px py-0.5 ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
                 {revealedTopDeck ? (
                   <button
                     type="button"
@@ -5901,11 +5901,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 ) : (
                   <DeckPile count={boardPlayer.deck.length} mini />
                 )}
-                <span className="text-[8px] font-black tracking-wider text-amber-300">DECK {boardPlayer.deck.length}</span>
+                <span className="font-sketch text-[8px] font-bold tracking-wider text-slate-200/90">DECK {boardPlayer.deck.length}</span>
               </div>
               <div
                 onClick={() => setShowHellModalPlayerId(boardPlayerId)}
-                className="bot-zone-crimson flex h-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-[8px] font-black tracking-wider text-red-300 transition hover:border-red-400"
+                className="sketch-opp-hell font-sketch flex h-5 shrink-0 cursor-pointer items-center justify-center text-[8px] font-bold tracking-wider text-orange-200/90 transition hover:brightness-125"
               >
                 HELL {boardPlayer.hell.length}
               </div>
@@ -5914,7 +5914,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
             <div
               data-testid="opponent-avatar-zone"
               data-zone-owner={boardPlayerId}
-              className="bot-zone flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar rounded-lg px-1 py-2"
+              className="sketch-opp-avatar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar px-1 py-2"
             >
               {boardPlayer.avatarZone.length === 0 ? (
                 canAttackOpponentLife(boardPlayerId) ? (
@@ -5927,7 +5927,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     <span>ตี LIFE โดยตรง!</span>
                   </button>
                 ) : (
-                  <span className="font-mono text-[9px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
+                  <span className="font-sketch text-[9px] tracking-wider text-rose-200/55">AVATAR 0/4 (0/6)</span>
                 )
               ) : (
                 boardPlayer.avatarZone.map(avatar => {
@@ -5999,15 +5999,15 @@ export const Playmat: React.FC<PlaymatProps> = ({
             {/* LIFE horizontal fan */}
             <div
               onClick={() => handleAttackLifeZone(boardPlayerId)}
-              className={`flex w-[5.25rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 bg-slate-950/90 p-1 transition ${
+              className={`flex w-[5.25rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 p-1 transition ${
                 canAttackOpponentLife(boardPlayerId)
-                  ? 'animate-pulse border-red-500 bg-red-950/45 ring-2 ring-red-500/60 hover:bg-red-900/55'
-                  : 'border-red-500/45 hover:border-red-400'
+                  ? 'animate-pulse rounded-xl border-2 border-red-500 bg-red-950/55 ring-2 ring-red-500/60 hover:bg-red-900/60'
+                  : 'sketch-opp-life hover:brightness-120'
               }`}
               title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
             >
-              <span className="flex items-center gap-0.5 rounded-full bg-red-950/80 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-red-200 border border-red-500/40 whitespace-nowrap">
-                <Shield className="h-2.5 w-2.5 text-red-400 shrink-0" aria-hidden="true" />
+              <span className="font-sketch flex items-center gap-0.5 rounded bg-[#a93226]/90 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-rose-50 border border-[#0b0d12] whitespace-nowrap">
+                <Shield className="h-2.5 w-2.5 text-amber-200 shrink-0" aria-hidden="true" />
                 <span>LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}/{boardPlayer.lifeDeck.length}</span>
               </span>
               {canAttackOpponentLife(boardPlayerId) && (
@@ -6031,9 +6031,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
             </div>
           </div>
           {boardPlayer.magicZone.length > 0 && (
-            <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-lg border border-violet-400/55 bg-violet-950/40 px-2 py-1">
-              <span className="flex shrink-0 items-center gap-1 text-[10px] font-black tracking-wider text-violet-200">
-                <Sparkles className="h-3 w-3 text-violet-300" aria-hidden="true" />
+            <div className="sketch-opp-magic mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar px-2 py-1">
+              <span className="font-sketch flex shrink-0 items-center gap-1 text-[10px] font-bold tracking-wider text-sky-200/90">
+                <Sparkles className="h-3 w-3 text-sky-300" aria-hidden="true" />
                 MAGIC ({boardPlayer.magicZone.length})
               </span>
               {boardPlayer.magicZone.map(m => (
@@ -6107,7 +6107,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         <div className="grid grid-cols-12 items-stretch gap-1 sm:gap-2">
           {/* Left Col: Deck & Hell (2 cols) */}
           <div className="col-span-2 flex flex-col gap-1.5">
-            <div className={`bot-zone flex flex-1 flex-col items-center justify-center gap-1 rounded-lg p-1 text-center ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
+            <div className={`sketch-opp-deck flex flex-1 flex-col items-center justify-center gap-1 p-1 text-center ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
               {revealedTopDeck ? (
                 <button
                   type="button"
@@ -6131,14 +6131,14 @@ export const Playmat: React.FC<PlaymatProps> = ({
               ) : (
                 <DeckPile count={boardPlayer.deck.length} />
               )}
-              <span className="text-[9px] font-black tracking-wider text-amber-300">DECK {boardPlayer.deck.length}</span>
+              <span className="font-sketch text-[9px] font-bold tracking-wider text-slate-200/90">DECK {boardPlayer.deck.length}</span>
             </div>
             <div
               onClick={() => {
                 setFocusedOpponentId(boardPlayerId);
                 setShowHellModalPlayerId(boardPlayerId);
               }}
-              className="bot-zone-crimson flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg p-1 text-center transition hover:border-red-400"
+              className="sketch-opp-hell flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 p-1 text-center transition hover:brightness-125"
             >
               {(() => {
                 const topOpponentHellCard = pileTopCard(boardPlayer.hell);
@@ -6154,8 +6154,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   />
                 ) : null;
               })()}
-              <span className="text-[9px] font-black tracking-wider text-red-300">HELL</span>
-              <span className="text-sm font-black text-red-400">{boardPlayer.hell.length}</span>
+              <span className="font-sketch text-[9px] font-bold tracking-wider text-orange-200/90">HELL</span>
+              <span className="text-sm font-black text-orange-300/95">{boardPlayer.hell.length}</span>
             </div>
           </div>
 
@@ -6163,10 +6163,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
           <div className="col-span-8 flex flex-col gap-1.5">
             {/* Opponent Magic Zone — face-up Magic is public info (Rule Book 3.2), so the chips render inline;
                 tap the header to inspect the full zone modal */}
-            <div className={`flex min-h-[38px] sm:min-h-[48px] flex-col justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs transition ${
+            <div className={`sketch-opp-magic flex min-h-[38px] sm:min-h-[48px] flex-col justify-center gap-1 px-2.5 py-1.5 text-xs transition ${
               boardPlayer.magicZone.length > 0
-                ? 'border-violet-400/65 bg-violet-950/40 shadow-[0_0_14px_rgba(139,92,246,0.2)]'
-                : 'border-violet-500/30 bg-slate-950/75 hover:border-violet-400/60'
+                ? 'ring-1 ring-sky-400/45 shadow-[0_0_12px_rgba(96,165,250,0.18)]'
+                : 'hover:brightness-120'
             }`}>
               <button
                 type="button"
@@ -6174,11 +6174,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
                 className="flex cursor-pointer items-center justify-between"
               >
-                <span className="flex items-center gap-1 font-black tracking-wider text-violet-200 text-[11px] sm:text-xs">
-                  <Sparkles className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                <span className="font-sketch flex items-center gap-1 font-bold tracking-wider text-sky-200/90 text-[11px] sm:text-xs">
+                  <Sparkles className="h-3.5 w-3.5 text-sky-300/85" aria-hidden="true" />
                   MAGIC
                 </span>
-                <span className="rounded-full border border-violet-400/40 bg-violet-950/80 px-2 py-0.5 font-mono text-[10px] font-bold text-violet-200">
+                <span className="rounded-full border border-sky-400/40 bg-[#0E1116]/75 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-200/90">
                   {boardPlayer.magicZone.length} ใบ
                 </span>
               </button>
@@ -6189,20 +6189,20 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   ))}
                 </div>
               ) : (
-                <span className="text-[10px] text-slate-500">ยังไม่มี Magic บนสนาม</span>
+                <span className="text-[10px] text-sky-100/45">ยังไม่มี Magic บนสนาม</span>
               )}
             </div>
 
             {/* Opponent Construct Zone — full face-up Construct cards; click to inspect or attack */}
-            <div className="bot-zone flex min-h-[26px] flex-col justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] transition hover:border-emerald-400">
+            <div className="sketch-opp-construct flex min-h-[26px] flex-col justify-center gap-1 px-2 py-1.5 text-[10px] transition hover:brightness-120">
               <button
                 type="button"
                 onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
                 aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
                 className="flex cursor-pointer items-center justify-between"
               >
-                <span className="font-black tracking-wider text-emerald-300">CONSTRUCT</span>
-                <span className="font-mono text-[10px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
+                <span className="font-sketch font-bold tracking-wider text-amber-200/90">CONSTRUCT</span>
+                <span className="font-mono text-[10px] text-amber-100/85">{boardPlayer.constructZone.length}/3</span>
               </button>
               {boardPlayer.constructZone.length > 0 && (
                 <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar py-1">
@@ -6242,7 +6242,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
             <div
               data-testid="opponent-avatar-zone"
               data-zone-owner={boardPlayerId}
-              className={`bot-zone relative flex items-center justify-center gap-2 overflow-visible rounded-xl p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}
+              className={`sketch-opp-avatar relative flex items-center justify-center gap-2 overflow-visible p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}
             >
               {boardPlayer.avatarZone.length === 0 ? (
                 canAttackOpponentLife(boardPlayerId) ? (
@@ -6255,7 +6255,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     <span>โจมตี LIFE โดยตรง!</span>
                   </button>
                 ) : (
-                  <span className="font-mono text-[10px] tracking-wider text-slate-500">AVATAR 0/4 (0/6)</span>
+                  <span className="font-sketch text-[10px] tracking-wider text-rose-200/55">AVATAR 0/4 (0/6)</span>
                 )
               ) : (
                 boardPlayer.avatarZone.map(avatar => {
@@ -6301,15 +6301,15 @@ export const Playmat: React.FC<PlaymatProps> = ({
           {/* Right Col: Opponent Life Zone (2 cols) */}
           <div
             onClick={() => handleAttackLifeZone(boardPlayerId)}
-            className={`col-span-2 flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 bg-slate-950/90 p-1.5 transition ${
+            className={`col-span-2 flex cursor-pointer flex-col items-center justify-center gap-1 p-1.5 transition ${
               canAttackOpponentLife(boardPlayerId)
-                ? 'animate-pulse border-red-500 bg-red-950/45 ring-2 ring-red-500/60 hover:bg-red-900/55'
-                : 'border-red-500/45 hover:border-red-400'
+                ? 'animate-pulse rounded-xl border-2 border-red-500 bg-red-950/55 ring-2 ring-red-500/60 hover:bg-red-900/60'
+                : 'sketch-opp-life hover:brightness-120'
             }`}
             title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
           >
-            <span className="flex items-center gap-1 rounded-full border border-red-500/45 bg-red-950/80 px-2 py-0.5 text-xs font-black tracking-wider text-red-200">
-              <Shield className="h-3.5 w-3.5 text-red-400" aria-hidden="true" />
+            <span className="font-sketch flex items-center gap-1 rounded border border-[#0b0d12] bg-[#a93226]/90 px-2 py-0.5 text-xs font-bold tracking-wider text-rose-50">
+              <Shield className="h-3.5 w-3.5 text-amber-200" aria-hidden="true" />
               <span>LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}/{boardPlayer.lifeDeck.length}</span>
             </span>
             {canAttackOpponentLife(boardPlayerId) && (
@@ -6913,12 +6913,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 type="button"
                 onClick={() => setShowConstructModalPlayerId(meId)}
                 aria-label={`ดูการ์ดใน Construct Zone ของ ${me.name}`}
-                className="relative z-10 flex cursor-pointer items-center justify-between text-[10px] hover:opacity-90"
+                className="relative z-10 flex cursor-pointer items-center justify-end text-[10px] hover:opacity-90"
               >
-                <span className="font-sketch font-extrabold tracking-wider text-[#14120a] drop-shadow-[0_1px_0_rgba(254,240,138,0.55)]">CONSTRUCT</span>
                 <span className="rounded bg-[#0E1116]/75 px-1.5 py-px font-mono text-[10px] font-bold text-amber-200 border border-amber-400/50">{me.constructZone.length}/3</span>
               </button>
-              <div className="relative z-10 flex flex-1 items-center justify-center sm:justify-start gap-1.5 sm:gap-2 mt-1 overflow-x-auto no-scrollbar py-0.5">
+              <div className="relative z-10 flex flex-1 items-center justify-center sm:justify-start gap-1.5 sm:gap-2 mt-0.5 overflow-x-auto no-scrollbar py-0.5">
                 {me.constructZone.length === 0 ? null : (
                   me.constructZone.map(cons => {
                     const readyConstructAbility =
@@ -7054,7 +7053,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 ) : (
                   <div className="relative z-10 flex flex-1 flex-col items-center justify-center text-center leading-tight">
                     <span className="font-sketch text-[10px] sm:text-xs font-bold tracking-wider text-purple-100 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
-                      DARK DIMENSION/
+                      DARK DIMENSION
                     </span>
                     <span className="font-sketch text-[10px] sm:text-xs font-bold text-purple-200 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
                       มิติมืด
@@ -7118,8 +7117,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   className="sketch-zone-avatar min-w-0 min-h-[4.25rem] sm:min-h-[124px] flex-[2] overflow-visible p-1 sm:p-2 flex flex-col justify-between relative"
                 >
                   <SketchBorderOverlay variant="avatar" />
-                  <div className="relative z-10 flex items-center justify-between gap-1 text-[10px]">
-                    <span className="font-sketch font-extrabold tracking-wider text-rose-100 text-xs drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">AVATAR</span>
+                  <div className="relative z-10 flex items-center justify-end gap-1 text-[10px]">
                     <span className="flex items-center gap-1 whitespace-nowrap rounded bg-[#0E1116]/65 px-1.5 py-px font-mono text-rose-100 border border-rose-400/40">
                       <span>{me.avatarZone.filter(card => card.card.type === 'Avatar').length}/4</span>
                       <span className="text-rose-300/70">·</span>
@@ -7241,8 +7239,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   <SketchBorderOverlay variant="magic" />
                   <SketchMagicFlourishes />
                   <div className="relative z-10 flex items-center justify-between pl-5 sm:pl-6 text-[10px]">
-                    <span className="font-sketch flex items-center gap-1 font-extrabold tracking-wider text-sky-100 text-xs drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
-                      <Sparkles className="h-3.5 w-3.5 text-sky-200" aria-hidden="true" />
+                    <span className="font-sketch font-extrabold tracking-wider text-sky-100 text-xs drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
                       MAGIC
                     </span>
                     <span className="rounded-full border-[1.5px] border-sky-300/60 bg-[#0E1116]/75 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-100 shadow-[1px_1px_0_rgba(0,0,0,0.8)]">
@@ -7279,7 +7276,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   className="sketch-zone-hell flex-1 hover:brightness-115 p-1.5 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition"
                   title="คลิกเพื่อดูการ์ดในนรก"
                 >
-                  <SketchHellFlames />
+                  <SketchHellFlames active={me.hell.length > 0} />
                   <Skull className="relative z-10 w-4 h-4 text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] mb-0.5" />
                   {(() => {
                     const topHellCard = pileTopCard(me.hell);
@@ -7338,12 +7335,14 @@ export const Playmat: React.FC<PlaymatProps> = ({
                         ) : (
                           <DeckPile count={me.deck.length} mini={isCompactViewport} />
                         )}
-                        <span className="font-sketch text-xs sm:text-sm font-extrabold tracking-wider text-slate-100 leading-none">
-                          DECK {me.deck.length}
-                        </span>
-                        <span className="font-sketch text-[9px] font-bold text-slate-300/90 leading-none">
-                          กองจั่ว
-                        </span>
+                        <div className="mt-0.5 flex flex-col items-center gap-0.5 leading-none">
+                          <span className="font-sketch text-xs sm:text-sm font-extrabold tracking-wider text-slate-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                            DECK {me.deck.length}
+                          </span>
+                          <span className="font-sketch text-[9px] font-bold text-slate-300/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                            กองจั่ว
+                          </span>
+                        </div>
                       </button>
                       {myRevealedTop && (
                         <button

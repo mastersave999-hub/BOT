@@ -130,7 +130,7 @@ export const SketchVoidNebula: React.FC<{ className?: string }> = ({ className =
     aria-hidden="true"
     viewBox="0 0 240 110"
     preserveAspectRatio="none"
-    className={`pointer-events-none absolute -inset-1 z-0 h-[calc(100%+8px)] w-[calc(100%+8px)] overflow-visible ${className}`}
+    className={`sketch-void-nebula-anim pointer-events-none absolute -inset-1 z-0 h-[calc(100%+8px)] w-[calc(100%+8px)] overflow-visible ${className}`}
   >
     <defs>
       <radialGradient id="bot-void-nebula-grad" cx="50%" cy="50%" r="54%">
@@ -146,24 +146,26 @@ export const SketchVoidNebula: React.FC<{ className?: string }> = ({ className =
       fill="url(#bot-void-nebula-grad)"
     />
     {/* Rough marker swirl arcs */}
-    <path
-      d="M 28 32 C 52 14, 102 15, 138 14 C 176 13, 210 22, 218 44"
-      fill="none"
-      stroke="#c084fc"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeDasharray="10 6 4 5"
-      opacity="0.52"
-    />
-    <path
-      d="M 212 76 C 188 96, 136 96, 92 94 C 54 92, 24 84, 18 62"
-      fill="none"
-      stroke="#a855f7"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeDasharray="12 5 3 6"
-      opacity="0.48"
-    />
+    <g className="sketch-void-swirl-anim">
+      <path
+        d="M 28 32 C 52 14, 102 15, 138 14 C 176 13, 210 22, 218 44"
+        fill="none"
+        stroke="#c084fc"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeDasharray="10 6 4 5"
+        opacity="0.58"
+      />
+      <path
+        d="M 212 76 C 188 96, 136 96, 92 94 C 54 92, 24 84, 18 62"
+        fill="none"
+        stroke="#a855f7"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeDasharray="12 5 3 6"
+        opacity="0.54"
+      />
+    </g>
     {/* Curly marker doodle spiral — top right */}
     <path
       d="M 214 18 C 221 12, 229 18, 224 25 C 219 30, 212 24, 217 20"
@@ -279,12 +281,15 @@ export const SketchMagicFlourishes: React.FC<{ className?: string }> = ({ classN
 );
 
 /** Blazing orange-red hand-drawn flame ring framing the HELL นรก zone. */
-export const SketchHellFlames: React.FC<{ className?: string }> = ({ className = '' }) => (
+export const SketchHellFlames: React.FC<{ active?: boolean; className?: string }> = ({
+  active = false,
+  className = '',
+}) => (
   <svg
     aria-hidden="true"
     viewBox="0 0 120 140"
     preserveAspectRatio="none"
-    className={`pointer-events-none absolute -inset-1.5 z-0 h-[calc(100%+12px)] w-[calc(100%+12px)] overflow-visible ${className}`}
+    className={`${active ? 'sketch-hell-flame-active' : 'sketch-hell-flame-idle'} pointer-events-none absolute -inset-1.5 z-0 h-[calc(100%+12px)] w-[calc(100%+12px)] overflow-visible ${className}`}
   >
     <defs>
       <linearGradient id="bot-hell-flame-outer" x1="0%" y1="100%" x2="0%" y2="0%">
@@ -318,26 +323,26 @@ export const SketchHellFlames: React.FC<{ className?: string }> = ({ className =
   </svg>
 );
 
-/** Subtle chalky upward draw arrows & corner doodle accents for DECK กองจั่ว. */
+/** Subtle chalky top draw arc & upper-corner chevrons for DECK กองจั่ว (positioned well clear of bottom text). */
 export const SketchDeckArrows: React.FC<{ className?: string }> = ({ className = '' }) => (
   <svg
     aria-hidden="true"
     viewBox="0 0 100 100"
     preserveAspectRatio="none"
-    className={`pointer-events-none absolute inset-0 z-0 h-full w-full opacity-25 ${className}`}
+    className={`pointer-events-none absolute inset-0 z-0 h-full w-full opacity-[0.16] ${className}`}
   >
     <path
-      d="M 24 14 Q 50 5 76 14"
+      d="M 24 10 Q 50 3 76 10"
       fill="none"
       stroke="#f8fafc"
-      strokeWidth="2"
+      strokeWidth="1.8"
       strokeLinecap="round"
     />
     <path
-      d="M 16 86 L 26 76 L 34 86 M 66 86 L 74 76 L 84 86"
+      d="M 10 24 L 15 16 L 20 24 M 80 24 L 85 16 L 90 24"
       fill="none"
       stroke="#f8fafc"
-      strokeWidth="2"
+      strokeWidth="1.8"
       strokeLinecap="round"
       strokeLinejoin="round"
     />

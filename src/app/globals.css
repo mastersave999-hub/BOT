@@ -1047,5 +1047,166 @@ body {
     0 0 18px rgba(245, 158, 11, 0.45);
 }
 
+/* ============================================================================
+   MUTED DARK MARKER OPPONENT ZONES (Lower saturation/opacity for visual focus)
+   ============================================================================ */
+
+.sketch-opp-construct {
+  background-color: #16150d;
+  background-image:
+    linear-gradient(158deg, rgba(168, 140, 32, 0.24) 0%, rgba(110, 90, 18, 0.18) 100%),
+    repeating-linear-gradient(-24deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 5.5px);
+  border: 1.5px solid rgba(212, 175, 55, 0.46);
+  border-radius: 9px 7px 10px 8px / 7px 9px 8px 10px;
+  box-shadow: inset 0 0 10px rgba(14, 17, 22, 0.55), 0 1.5px 0 rgba(0, 0, 0, 0.72);
+}
+
+.sketch-opp-magic {
+  background-color: #101624;
+  background-image:
+    linear-gradient(158deg, rgba(44, 82, 166, 0.28) 0%, rgba(24, 46, 102, 0.22) 100%),
+    repeating-linear-gradient(-26deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 5.5px);
+  border: 1.5px solid rgba(96, 165, 250, 0.44);
+  border-radius: 9px 11px 8px 10px / 10px 8px 11px 9px;
+  box-shadow: inset 0 0 10px rgba(10, 16, 30, 0.58), 0 1.5px 0 rgba(0, 0, 0, 0.72);
+}
+
+.sketch-opp-avatar {
+  background-color: #181013;
+  background-image:
+    linear-gradient(160deg, rgba(140, 32, 36, 0.28) 0%, rgba(84, 18, 22, 0.24) 100%),
+    repeating-linear-gradient(-26deg, rgba(0, 0, 0, 0.24) 0 2px, transparent 2px 5.5px);
+  border: 1.5px solid rgba(220, 74, 74, 0.42);
+  border-radius: 11px 9px 12px 10px / 9px 11px 10px 12px;
+  box-shadow: inset 0 0 12px rgba(14, 17, 22, 0.62), 0 1.5px 0 rgba(0, 0, 0, 0.75);
+}
+
+.sketch-opp-life {
+  background-color: #0e1928;
+  background-image:
+    linear-gradient(175deg, rgba(28, 78, 138, 0.34) 0%, rgba(16, 48, 88, 0.28) 100%),
+    repeating-linear-gradient(-28deg, rgba(0, 0, 0, 0.2) 0 2px, transparent 2px 5.5px);
+  border: 1.5px solid rgba(96, 165, 250, 0.46);
+  border-radius: 11px 9px 10px 12px / 9px 11px 12px 10px;
+  box-shadow: inset 0 0 10px rgba(8, 16, 30, 0.6), 0 1.5px 0 rgba(0, 0, 0, 0.78);
+}
+
+.sketch-opp-hell {
+  background-color: #1c0d0a;
+  background-image:
+    radial-gradient(ellipse 85% 85% at 50% 50%, rgba(176, 56, 16, 0.34) 0%, rgba(92, 22, 18, 0.3) 65%, rgba(24, 10, 8, 0.9) 100%);
+  border: 1.5px solid rgba(249, 115, 22, 0.5);
+  border-radius: 9px 10px 8px 11px / 10px 8px 11px 9px;
+  box-shadow: 0 0 8px rgba(249, 115, 22, 0.18), 0 1.5px 0 rgba(0, 0, 0, 0.75);
+}
+
+.sketch-opp-deck {
+  background-color: #11151d;
+  background-image:
+    repeating-linear-gradient(-35deg, rgba(255, 255, 255, 0.018) 0 1.5px, transparent 1.5px 6px);
+  border: 1.5px solid rgba(226, 232, 240, 0.42);
+  border-radius: 8px 10px 9px 11px / 10px 8px 11px 9px;
+  box-shadow: inset 0 0 8px rgba(0, 0, 0, 0.65), 0 1.5px 0 rgba(0, 0, 0, 0.78);
+}
+
+/* ============================================================================
+   GPU-FRIENDLY ZONE MICRO-ANIMATIONS (transform / opacity / filter only)
+   ============================================================================ */
+
+@keyframes bot-hell-flame-idle {
+  0%, 100% {
+    opacity: 0.76;
+    transform: scale(1);
+    filter: drop-shadow(0 0 4px rgba(249, 115, 22, 0.34));
+  }
+  45% {
+    opacity: 0.94;
+    transform: scale(1.014, 1.022);
+    filter: drop-shadow(0 0 8px rgba(249, 115, 22, 0.56));
+  }
+  72% {
+    opacity: 0.84;
+    transform: scale(0.996, 1.008);
+    filter: drop-shadow(0 0 5px rgba(220, 38, 38, 0.42));
+  }
+}
+
+@keyframes bot-hell-flame-active {
+  0%, 100% {
+    opacity: 0.84;
+    transform: scale(1);
+    filter: drop-shadow(0 0 6px rgba(249, 115, 22, 0.52));
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1.022, 1.032);
+    filter: drop-shadow(0 0 12px rgba(251, 146, 60, 0.78));
+  }
+  58% {
+    opacity: 0.88;
+    transform: scale(0.995, 1.012);
+    filter: drop-shadow(0 0 7px rgba(239, 68, 68, 0.6));
+  }
+  82% {
+    opacity: 0.98;
+    transform: scale(1.016, 1.026);
+    filter: drop-shadow(0 0 10px rgba(249, 115, 22, 0.72));
+  }
+}
+
+.sketch-hell-flame-idle {
+  will-change: transform, opacity, filter;
+  animation: bot-hell-flame-idle 5.2s ease-in-out infinite;
+}
+
+.sketch-hell-flame-active {
+  will-change: transform, opacity, filter;
+  animation: bot-hell-flame-active 3.4s ease-in-out infinite;
+}
+
+@keyframes bot-void-nebula-breathe {
+  0%, 100% {
+    opacity: 0.8;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(1.5px, -1px, 0) scale(1.026);
+  }
+}
+
+@keyframes bot-void-swirl-drift {
+  0%, 100% {
+    opacity: 0.44;
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    opacity: 0.74;
+    transform: translate3d(-1.5px, 1px, 0);
+  }
+}
+
+.sketch-void-nebula-anim {
+  will-change: transform, opacity;
+  animation: bot-void-nebula-breathe 7.2s ease-in-out infinite;
+}
+
+.sketch-void-swirl-anim {
+  will-change: transform, opacity;
+  animation: bot-void-swirl-drift 8.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sketch-hell-flame-idle,
+  .sketch-hell-flame-active,
+  .sketch-void-nebula-anim,
+  .sketch-void-swirl-anim {
+    animation: none;
+    transform: none;
+    filter: none;
+  }
+}
+
+
 
 
