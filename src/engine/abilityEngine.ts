@@ -507,6 +507,10 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'rm01_011_mod_scout_mill': return `${source.name}: สอดแนม Deck ฝ่ายตรงข้าม 1 ใบ (Magic ลงนรก / อื่น ๆ ไว้ใต้ Deck)`;
     case 'cc03_049_on_equip_destroy_magic': return `${source.name}: ทำลายการ์ดบน Magic Zone ฝ่ายตรงข้าม 1 ใบ`;
     case 'cc03_049_attack_discard2_wake': return `${source.name}: ทิ้งการ์ดบนมือ 2 ใบ เปลี่ยนสภาพ Avatar ที่สวมใส่เป็นสภาพตื่น`;
+    case 'kd04_017_micro_plaza_search': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ ค้นหา Modification Magic 1 ใบจาก Deck ขึ้นมือแล้วสับ Deck`;
+    case 'kd04_004_proto_migraine_evolve': return `${source.name}: ส่งลงนรก → อัญเชิญ จุติ หุ่นนักรบผู้กล้า : ไมเกรน จาก Deck (โอนย้ายการ์ดสวมใส่ทั้งหมด) แล้วสับ Deck`;
+    case 'cc03_004_hand_summon_attach_mod': return `${source.name}: อัญเชิญจากบนมือ และติด {mod} "อาวุธหุ่นนักรบผู้กล้า" จากนรกเรา 1 ใบ`;
+    case 'cc03_004_battle_start_evolve': return `${source.name}: ส่งลงนรกช่วงเริ่ม Battle Phase → อัญเชิญ Avatar "ไมเกรน" จากนรก (โอนย้ายการ์ดสวมใส่ทั้งหมด)`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -905,7 +909,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'bt12_016_hitter_summon' ||
         effect.kind === 'cc03_019_mammoth_juti' ||
         effect.kind === 'rm01_011_juti'))) ||
-      (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
+      (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword) &&
+        !(spec.keyword === 'สั่งใช้' && clause.effects.some(effect => effect.kind === 'kd04_004_proto_migraine_evolve'))))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
       !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&
       !(clause.keywordSpecs.length > 0 && clause.keywordSpecs.every(spec => spec.kind === 'COMBAT_KEYWORD')) &&

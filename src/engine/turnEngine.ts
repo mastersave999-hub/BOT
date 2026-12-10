@@ -3,9 +3,12 @@ import { executeCardAbility, expireModifiersAt, clearEndOfTurnModifiers } from '
 import { changeAvatarControl, moveCardBetweenZones } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { appendGameEvents } from './gameEvents';
-import { recomputeContinuousEffects } from './continuousEffects';
+import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { getVerifiedStaticAst } from './ai/verifiedStaticAsts';
 import { analyzeAstClauseRequirements, executeAstClause } from './ai/astEngineAdapter';
+import { resolveEffectPlan } from './effectResolver';
+import { parseCardText } from './cardTextAdapter';
+import { findEligiblePostdromeBattleTargets } from './evolveTransfer';
 
 export function isFirstPlayerFirstTurn(state: GameState, playerId: string): boolean {
   return state.turnNumber === 1 && state.playerOrder[0] === playerId && state.playerOrder[state.currentTurnPlayerIndex] === playerId;
@@ -76,10 +79,55 @@ export function transitionGamePhase(state: GameState, playerId: string, nextPhas
     ? expireModifiersAt(state, 'END_OF_BATTLE')
     : state;
   const transitioned = recomputeContinuousEffects({ ...cleanedState, currentPhase: nextPhase });
-  return appendGameEvents(transitioned, [
+  let nextState = appendGameEvents(transitioned, [
     { type: 'PHASE_ENDED', phase: state.currentPhase, playerId, turnNumber: state.turnNumber, eventId: `${state.id}:phase-ended:${state.currentPhase}:${state.turnNumber}:${playerId}` },
     { type: 'PHASE_STARTED', phase: nextPhase, playerId, turnNumber: nextTurnNumber, eventId: `${state.id}:phase-started:${nextPhase}:${nextTurnNumber}:${playerId}` }
   ]);
+  // CC03-004 ("หุ่นนักรบผู้กล้า : โพสโดรมไมเกรน"): Start of Battle Phase trigger (POWER >= 6 + eligible "ไมเกรน" in Hell).
+  if (
+    nextPhase === 'BATTLE' &&
+    !nextState.pendingModalChoice &&
+    !nextState.pendingDeckChoice &&
+    !nextState.pendingHellChoice &&
+    !nextState.reactionWindow
+  ) {
+    const orderedIds = [playerId, ...nextState.playerOrder.filter(id => id !== playerId)];
+    for (const pid of orderedIds) {
+      if ((nextState.eliminatedPlayerIds ?? []).includes(pid)) continue;
+      const p = nextState.players[pid];
+      if (!p) continue;
+      const postdrome = p.avatarZone.find(av => {
+        if (isCardAbilitiesBlanked(av, nextState.turnNumber)) return false;
+        const usageKey = `${nextState.turnNumber}:${pid}:${av.instanceId}:cc03_004_battle_start_evolve`;
+        if (nextState.triggerUsage?.includes(usageKey)) return false;
+        const parsed = parseCardText(av.card);
+        const hasBattleEvolve = parsed.clauses.some(clause =>
+          clause.effects.some(eff => eff.kind === 'cc03_004_battle_start_evolve')
+        );
+        if (!hasBattleEvolve) return false;
+        return findEligiblePostdromeBattleTargets(nextState, pid, av).candidates.length > 0;
+      });
+      if (!postdrome) continue;
+      const usageKey = `${nextState.turnNumber}:${pid}:${postdrome.instanceId}:cc03_004_battle_start_evolve`;
+      const prompted = resolveEffectPlan(nextState, {
+        actorId: pid,
+        sourceInstanceId: postdrome.instanceId,
+        effects: [{
+          kind: 'cc03_004_battle_start_evolve',
+          playerId: pid,
+          sourceInstanceId: postdrome.instanceId
+        }]
+      });
+      if (prompted.ok) {
+        nextState = {
+          ...prompted.state,
+          triggerUsage: [...(prompted.state.triggerUsage ?? []), usageKey]
+        };
+      }
+      break;
+    }
+  }
+  return nextState;
 }
 
 export function executeDrawPhase(inputState: GameState): GameState {

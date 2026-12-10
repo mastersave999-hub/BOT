@@ -74,12 +74,14 @@ const LIFE_IDS = ['BT11-075', 'KD03-022', 'KD03-025', 'KD04-021', 'PRMO-098'];
 const NEWLY_CERTIFIED_PHASE_13_8 = [
   'BT11-075', 'KD04-005', 'KD04-013', 'KD04-015', 'ODY1-084',
   // Migraine Batch 1 (3 bespoke cards promoted from MANUAL to Tier 1)
-  'KD04-014', 'RM01-011', 'CC03-049'
+  'KD04-014', 'RM01-011', 'CC03-049',
+  // Migraine Batch 2 (3 bespoke core-engine cards promoted from MANUAL to Tier 1)
+  'KD04-017', 'KD04-004', 'CC03-004'
 ];
 
-/** Remaining bespoke mechanics intentionally left MANUAL (fail-closed) until Batches 2-3. */
+/** Remaining bespoke mechanics intentionally left MANUAL (fail-closed) until Batch 3. */
 const EXPECTED_MANUAL_FAIL_CLOSED = [
-  'CC01-045', 'CC03-004', 'KD04-001', 'KD04-004', 'KD04-012', 'KD04-017'
+  'CC01-045', 'KD04-001', 'KD04-012'
 ];
 
 describe('Phase 13.8 — Real Deck Certification (Migraine / Ebola / Bipolar / Cancer deck)', () => {
@@ -103,11 +105,13 @@ describe('Phase 13.8 — Real Deck Certification (Migraine / Ebola / Bipolar / C
     for (const id of EXPECTED_MANUAL_FAIL_CLOSED) {
       expect(resolveCardUiExecutionStatus(getRealCard(id), emptyCache).tier, `${id} must stay MANUAL`).toBe('MANUAL');
     }
-    // Reprints of KD04-013 (BT03-051) and KD04-014 (BT04-053) share the same text and are certified as Tier 1.
-    expect(classifyCard(getRealCard('BT03-051')).status).toBe('VERIFIED_WORKING');
-    expect(classifyCard(getRealCard('BT04-053')).status).toBe('VERIFIED_WORKING');
-    expect(parseCardText(getRealCard('BT04-053')).status).toBe('PARSED_READY');
-    expect(resolveCardUiExecutionStatus(getRealCard('BT04-053'), emptyCache).tier).toBe('ENGINE_VERIFIED');
+    // Reprints of Batch 1 & Batch 2 cards share exact rules and are certified as Tier 1.
+    for (const reprintId of ['BT03-051', 'BT04-053', 'CC01-049', 'BT06-009', 'PRMO-074']) {
+      const card = getRealCard(reprintId);
+      expect(classifyCard(card).status, reprintId).toBe('VERIFIED_WORKING');
+      expect(parseCardText(card).status, reprintId).toBe('PARSED_READY');
+      expect(resolveCardUiExecutionStatus(card, emptyCache).tier, reprintId).toBe('ENGINE_VERIFIED');
+    }
 
     const aiIds = listAutoVerifiedPrintIds().sort();
     const staticIds = listVerifiedStaticAstPrintIds().sort();

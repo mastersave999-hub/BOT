@@ -5,9 +5,11 @@ import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones 
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
 import { countDistinctNamedAvatarsInHell, isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
-import { registerCombatEngagementTriggerApplier } from './effectResolver';
+import { registerCombatEngagementTriggerApplier, resolveEffectPlan } from './effectResolver';
 import { openReactionWindow } from './reactionEngine';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
+import { parseCardText } from './cardTextAdapter';
+import { isExactMigraineAvatar } from './evolveTransfer';
 
 export { abortCombatIfParticipantsMissing };
 
@@ -1468,6 +1470,78 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       destroyedControllerIds,
       destroyedAvatars
     });
+  }
+
+  // KD04-004 ("โปรโตไมเกรน") & Reprints BT06-009 / PRMO-074:
+  // Optional evolution into "หุ่นนักรบผู้กล้า : ไมเกรน" from Deck with full Modification transfer
+  // when this Avatar destroys an opponent Avatar in battle and survives.
+  if (redirected.target.type === 'AVATAR' && resolvedTarget) {
+    const protoWinners: Array<{ card: CardInstance; controllerId: string; wasAttacking: boolean; wasBlanked: boolean }> = [];
+    if (destroyedDefender && !destroyedAttacker) {
+      protoWinners.push({ card: currentAttacker, controllerId: attackerPlayerId, wasAttacking: true, wasBlanked: attackerWasBlanked });
+    }
+    if (destroyedAttacker && !destroyedDefender) {
+      protoWinners.push({ card: resolvedTarget, controllerId: targetPlayerId, wasAttacking: false, wasBlanked: defenderWasBlanked });
+    }
+    for (const winner of protoWinners) {
+      if (winner.wasBlanked) continue;
+      const liveWinner = finalState.players[winner.controllerId]?.avatarZone.find(av => av.instanceId === winner.card.instanceId);
+      if (!liveWinner || isCardAbilitiesBlanked(liveWinner, finalState.turnNumber)) continue;
+      const parsedWinner = parseCardText(liveWinner.card);
+      const protoEffect = parsedWinner.clauses
+        .flatMap(clause => clause.effects)
+        .find((eff): eff is { kind: 'kd04_004_proto_migraine_evolve'; attackOnly?: boolean } =>
+          eff.kind === 'kd04_004_proto_migraine_evolve'
+        );
+      if (!protoEffect) continue;
+      if (protoEffect.attackOnly && !winner.wasAttacking) continue;
+      const hasMigraineInDeck = (finalState.players[winner.controllerId]?.deck ?? []).some(isExactMigraineAvatar);
+      if (!hasMigraineInDeck) continue;
+
+      if (finalState.reactionWindow) {
+        finalState = {
+          ...finalState,
+          reactionWindow: {
+            ...finalState.reactionWindow,
+            chain: [
+              ...(finalState.reactionWindow.chain ?? []),
+              {
+                entryType: 'TRIGGER_ABILITY',
+                sourceCardId: liveWinner.instanceId,
+                controllerId: winner.controllerId,
+                triggerId: `${liveWinner.instanceId}:kd04_004_proto_migraine_evolve`,
+                effects: [{
+                  kind: 'kd04_004_proto_migraine_evolve',
+                  playerId: winner.controllerId,
+                  sourceInstanceId: liveWinner.instanceId
+                }],
+                cancelled: false,
+                eventId: `${eventIdBase}:ended`,
+                respondedTo: {
+                  ...finalState.reactionWindow.trigger,
+                  targetInstanceId: liveWinner.instanceId
+                }
+              }
+            ],
+            revision: (finalState.reactionWindow.revision ?? 0) + 1
+          }
+        };
+      } else if (!finalState.pendingModalChoice && !finalState.pendingDeckChoice && !finalState.pendingHellChoice) {
+        const evolvedPrompt = resolveEffectPlan(finalState, {
+          actorId: winner.controllerId,
+          sourceInstanceId: liveWinner.instanceId,
+          effects: [{
+            kind: 'kd04_004_proto_migraine_evolve',
+            playerId: winner.controllerId,
+            sourceInstanceId: liveWinner.instanceId
+          }]
+        });
+        if (evolvedPrompt.ok) {
+          finalState = evolvedPrompt.state;
+        }
+      }
+      break;
+    }
   }
   return { ok: true, state: finalState, events: logs };
 }

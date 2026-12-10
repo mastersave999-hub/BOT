@@ -1,7 +1,7 @@
 import type { CardInstance, GameState } from './types';
 import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame } from './gameRules';
 import { canPayCost } from './gemPayment';
-import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger } from './reactionEngine';
+import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger, hasEligibleDestroyedMigraineForPostdrome } from './reactionEngine';
 import { classifyCard } from './hybridMode';
 import { matchesCardName, parseCardNameRules, parseCardText, type CardTextCondition, type CardTextEffect, type CardTextSelector, type CardTextZone, type ParsedCardTextClause } from './cardTextAdapter';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
@@ -615,7 +615,7 @@ export function deriveLegalActivatedAbilities(
   for (let abilityIndex = 0; abilityIndex < activatedClauses.length; abilityIndex += 1) {
     const clause = activatedClauses[abilityIndex];
     const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source) ||
-      clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon');
+      clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon' || effect.kind === 'cc03_004_hand_summon_attach_mod');
     const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) || /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source);
     const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
     const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?\s*Magic Zone/.test(clause.source);
@@ -659,11 +659,12 @@ export function deriveLegalActivatedAbilities(
     const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
     const explicitlyWendigoTrigger = clause.effects.some(effect => effect.kind === 'bt09_032_wendigo_hand_summon');
     const explicitlyManaoTrigger = clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon');
+    const explicitlyPostdromeTrigger = clause.effects.some(effect => effect.kind === 'cc03_004_hand_summon_attach_mod');
     const explicitlyCc03049AttackWake = clause.effects.some(effect => effect.kind === 'cc03_049_attack_discard2_wake');
     const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้|หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตี/.test(clause.source);
     const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
 
-    if (explicitlyAnyTurn || explicitlyLifeAttacked || explicitlyWendigoTrigger || explicitlyManaoTrigger || explicitlyCc03049AttackWake ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
+    if (explicitlyAnyTurn || explicitlyLifeAttacked || explicitlyWendigoTrigger || explicitlyManaoTrigger || explicitlyPostdromeTrigger || explicitlyCc03049AttackWake ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
       results.push(buildBlocked('รอแก้ผลหรือเลือกการ์ดอื่นอยู่'));
       continue;
     }
@@ -712,6 +713,16 @@ export function deriveLegalActivatedAbilities(
       state.reactionWindow.priorityPlayerId === playerId &&
       hasEligibleDestroyedManaoForTrigger(state.reactionWindow.trigger, playerId)
     );
+    const postdromeReactive = Boolean(
+      state.reactionWindow &&
+      state.reactionWindow.priorityPlayerId === playerId &&
+      hasEligibleDestroyedMigraineForPostdrome(
+        state,
+        state.reactionWindow.trigger,
+        playerId,
+        sourceCard.nameOverride ?? sourceCard.card.name
+      )
+    );
     const cc03049AttackReactive = Boolean(
       sourceZone === 'attached' &&
       attachedHostAvatar &&
@@ -740,6 +751,8 @@ export function deriveLegalActivatedAbilities(
           ? wendigoReactive
           : explicitlyManaoTrigger
             ? manaoReactive
+            : explicitlyPostdromeTrigger
+              ? postdromeReactive
             : explicitlyOpponentTurn
               ? activePlayerId !== playerId
               : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
@@ -751,6 +764,7 @@ export function deriveLegalActivatedAbilities(
           : explicitlyLifeAttacked ? 'ใช้ได้เมื่อถูกโจมตี LIFE Card Zone ขณะอยู่ในสถานะสาหัส'
           : explicitlyWendigoTrigger ? 'ใช้ได้เมื่อฝ่ายตรงข้ามอัญเชิญ Avatar ตั้งแต่ใบที่ 3 ขึ้นไปในเทิร์นนี้'
           : explicitlyManaoTrigger ? 'ใช้ได้เมื่อ Avatar "จ่ามะนาว" Cost ≤ 3 บน Avatar Zone ฝ่ายเราถูกทำลาย'
+          : explicitlyPostdromeTrigger ? 'ใช้ได้เมื่อ Avatar "ไมเกรน" ชื่ออื่นบน Avatar Zone เราถูกส่งลงนรกในเทิร์นฝ่ายตรงข้าม'
           : explicitlyOpponentTurn ? 'ใช้ได้เฉพาะเทิร์นฝ่ายตรงข้าม'
           : explicitlyBattle ? 'ใช้ได้เฉพาะช่วง Battle Phase ของเรา'
           : activePlayerId !== playerId ? 'ไม่ใช่เทิร์นของคุณ'
@@ -2002,6 +2016,60 @@ export function deriveLegalActivatedAbilities(
           candidateIds: player.hand.map(c => c.instanceId),
           promptTh: 'เลือกทิ้งการ์ดบนมือ 2 ใบ เพื่อเปลี่ยนสภาพ Avatar ที่สวมใส่เป็นสภาพตื่น'
         },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'kd04_017_micro_plaza_search') {
+      if (player.hand.length < 1) {
+        results.push(buildBlocked('ต้องมีการ์ดบนมืออย่างน้อย 1 ใบเพื่อทิ้งเป็น Cost'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกทิ้งการ์ดบนมือ 1 ใบ เพื่อค้นหา Modification Magic จาก Deck ขึ้นมือแล้วสับ Deck'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc03_004_hand_summon_attach_mod') {
+      const summonRuleError = validateAvatarSummonRules(state, playerId, sourceCard, {
+        fromZone: 'hand',
+        viaSourceCardId: sourceCard.instanceId
+      });
+      if (summonRuleError) {
+        results.push(buildBlocked(summonRuleError));
+        continue;
+      }
+      if (validateAvatarZone({ avatarZone: [...player.avatarZone, sourceCard] })) {
+        results.push(buildBlocked('Avatar Zone เต็มแล้ว ไม่สามารถอัญเชิญ โพสโดรมไมเกรน ได้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'สั่งใช้จากมือ (อัญเชิญ + ติดอาวุธจากนรก)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
         targetSpec: null
       });
       continue;

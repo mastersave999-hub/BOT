@@ -47,6 +47,7 @@ export interface TriggerAbility {
   requiresExactGemPaid?: boolean;
   requiresPaidCost?: boolean;
   requiresDestroyedDefender?: boolean;
+  requiresAnyOpponentBattleKill?: boolean;
   requiresConstructDestroyed?: boolean;
   requiresMagicSubtype?: import('./types').MagicSubtype;
   requiresHeroWeaponMagic?: boolean;
@@ -263,6 +264,7 @@ function matchesTriggerPredicates(
     | 'requiresExactGemPaid'
     | 'requiresPaidCost'
     | 'requiresDestroyedDefender'
+    | 'requiresAnyOpponentBattleKill'
     | 'requiresConstructDestroyed'
     | 'requiresMagicSubtype'
     | 'requiresHeroWeaponMagic'
@@ -291,7 +293,7 @@ function matchesTriggerPredicates(
       return false;
     }
   } else if (predicates.eventSubject === 'SOURCE_OR_TARGET') {
-    if (event.type === 'ATTACK_DECLARED') {
+    if (event.type === 'ATTACK_DECLARED' || event.type === 'BATTLE_ENDED') {
       if (event.attackerId !== source.instanceId && event.targetId !== source.instanceId) return false;
     } else if (subjectId !== source.instanceId) {
       return false;
@@ -300,6 +302,11 @@ function matchesTriggerPredicates(
   if (predicates.requiresExactGemPaid && !(event.type === 'AVATAR_SUMMONED' && event.exactGemPaid === true)) return false;
   if (predicates.requiresPaidCost && !(event.type === 'AVATAR_SUMMONED' && event.paidCost === true)) return false;
   if (predicates.requiresDestroyedDefender && !(event.type === 'BATTLE_ENDED' && event.destroyedDefender === true)) return false;
+  if (predicates.requiresAnyOpponentBattleKill) {
+    const killedAsAttacker = event.type === 'BATTLE_ENDED' && event.attackerId === source.instanceId && event.destroyedDefender === true && !event.destroyedAttacker;
+    const killedAsDefender = event.type === 'BATTLE_ENDED' && event.targetId === source.instanceId && event.destroyedAttacker === true && !event.destroyedDefender;
+    if (!killedAsAttacker && !killedAsDefender) return false;
+  }
   if (predicates.requiresConstructDestroyed && !(event.type === 'CONSTRUCT_LEFT' && event.destroyed === true)) return false;
   if (predicates.requiresMagicSubtype && !(event.type === 'MAGIC_PLAYED' && event.subtype === predicates.requiresMagicSubtype)) return false;
   if (predicates.requiresHeroWeaponMagic) {

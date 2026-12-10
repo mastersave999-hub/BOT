@@ -563,6 +563,20 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
     } else if (opt1 && hasSeedInDeck) {
       chosen = opt1;
     }
+  } else if (pending.kind === 'KD04_004_EVOLVE_MIGRAINE') {
+    const evolveOpt = legalOptions.find(opt => opt.index === 1);
+    if (evolveOpt) chosen = evolveOpt;
+  } else if (pending.kind === 'CC03_004_BATTLE_EVOLVE' && legalOptions.length > 1) {
+    const owner = state.players[pending.playerId];
+    const targetOptions = legalOptions.filter(opt => Boolean(pending.optionCardIds?.[opt.index]));
+    if (targetOptions.length > 0) {
+      const scored = targetOptions.map(opt => {
+        const cardId = pending.optionCardIds?.[opt.index];
+        const hellCard = cardId ? owner?.hell.find(c => c.instanceId === cardId) : undefined;
+        return { opt, score: hellCard ? (hellCard.card.power ?? 0) * 10 + (hellCard.card.cost ?? 0) : -Infinity };
+      }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+      if (scored[0]) chosen = scored[0].opt;
+    }
   }
   const result = resolveModalChoice(
     state,
@@ -2043,6 +2057,10 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
     const abilities: LegalActivatedAbility[] = deriveLegalActivatedAbilities(state, aiPlayerId, card, zone)
       .filter(ability => ability.canActivate && ability.executionTier !== 'AI_AST');
     for (const ability of abilities) {
+      if (zone === 'landMagicZone' && /Modification\s+Magic\s*1\s*ใบ\s+จาก\s*(?:ใน\s*)?Deck/.test(ability.sourceText)) {
+        const hasModInDeck = ai.deck.some(c => c.card.type === 'Magic' && c.card.subtype === 'Modification');
+        if (!hasModInDeck) continue;
+      }
       let costInstanceIds: string[] = [];
       let targetInstanceIds: string[] = [];
       if (ability.targetSpec?.kind === 'hand_blue_avatar') {

@@ -30,6 +30,13 @@ import {
   cleanupResolvingMagicToHell,
   isKd01015EligibleAvatar
 } from './modalContinuation';
+import {
+  evolveAvatarWithModTransfer,
+  findEligiblePostdromeBattleTargets,
+  isExactMigraineAvatar,
+  isHeroWeaponModification,
+  shuffleCardsDeterministic
+} from './evolveTransfer';
 
 type EffectDestructionReactionOpener = (
   state: GameState,
@@ -332,7 +339,11 @@ export type EffectDefinition =
   | { kind: 'rm01_011_juti'; playerId: string; sourceInstanceId?: string; hellTargetId?: string }
   | { kind: 'rm01_011_mod_scout_mill'; playerId: string; sourceInstanceId: string }
   | { kind: 'cc03_049_on_equip_destroy_magic'; playerId: string; sourceInstanceId: string; targetId?: string }
-  | { kind: 'cc03_049_attack_discard2_wake'; playerId: string; sourceInstanceId: string; discardInstanceIds?: string[] };
+  | { kind: 'cc03_049_attack_discard2_wake'; playerId: string; sourceInstanceId: string; discardInstanceIds?: string[] }
+  | { kind: 'kd04_017_micro_plaza_search'; playerId: string; sourceInstanceId?: string; discardInstanceId?: string; deckTargetId?: string }
+  | { kind: 'kd04_004_proto_migraine_evolve'; playerId: string; sourceInstanceId: string; deckTargetId?: string }
+  | { kind: 'cc03_004_hand_summon_attach_mod'; playerId: string; sourceInstanceId: string; hellTargetId?: string }
+  | { kind: 'cc03_004_battle_start_evolve'; playerId: string; sourceInstanceId: string; hellTargetId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -4874,6 +4885,10 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!card || card.card.type === 'Life') return null;
     const sourceCardSymbol = resolvePlanSourceSymbol(state, plan);
     if (isCardImmuneToSourceSymbol(card, sourceCardSymbol)) return state;
+    const wasAvatarOnField = Boolean(
+      card.card.type === 'Avatar' &&
+      state.players[card.controllerId]?.avatarZone.some(av => av.instanceId === card.instanceId)
+    );
     const moved = moveCardBetweenZones(state, {
       instanceId: card.instanceId,
       actorId: plan.actorId,
@@ -4883,7 +4898,25 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       cause: 'EFFECT',
       ...(plan.sourceCardType || sourceCardSymbol ? { preventionContext: { ...(plan.sourceCardType ? { sourceCardType: plan.sourceCardType } : {}), ...(sourceCardSymbol ? { sourceCardSymbol } : {}) } } : {})
     });
-    return moved.ok ? moved.state : null;
+    if (!moved.ok) return null;
+    const actuallyLeftField = Boolean(
+      wasAvatarOnField &&
+      !moved.state.players[card.controllerId]?.avatarZone.some(av => av.instanceId === card.instanceId)
+    );
+    if (actuallyLeftField && postEffectDestructionReactionOpener && !moved.state.reactionWindow && !moved.state.pendingDestructionReplacement) {
+      return postEffectDestructionReactionOpener(
+        moved.state,
+        [{
+          instanceId: card.instanceId,
+          name: card.nameOverride ?? card.card.name,
+          controllerId: card.controllerId,
+          cost: calculateEffectiveCost(card),
+          isOnlyOne: card.card.isOnlyOne
+        }],
+        plan.actorId
+      );
+    }
+    return moved.state;
   },
   equip_modification: ({ state, effect }) => {
     if (effect.kind !== 'equip_modification') return null;
@@ -8467,6 +8500,406 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         }
       ]
     };
+  },
+  kd04_017_micro_plaza_search: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd04_017_micro_plaza_search') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const discardCard = effect.discardInstanceId
+      ? player.hand.find(card => card.instanceId === effect.discardInstanceId)
+      : player.hand[0];
+    if (!discardCard) return null;
+
+    const discarded = moveCardBetweenZones(state, {
+      instanceId: discardCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(discardCard),
+      effectMove: true,
+      cause: 'PLAYER_ACTION'
+    });
+    if (!discarded.ok) return null;
+    let next = discarded.state;
+    const curPlayer = next.players[effect.playerId];
+    if (!curPlayer) return null;
+
+    const matches = curPlayer.deck.filter(card => card.card.type === 'Magic' && card.card.subtype === 'Modification');
+    const sourceName = (effect.sourceInstanceId ? findAnyCardInState(state, effect.sourceInstanceId)?.card.name : undefined) ?? 'Micro Plaza สะพานพลาสติก';
+
+    if (effect.deckTargetId) {
+      const chosen = matches.find(card => card.instanceId === effect.deckTargetId);
+      if (!chosen) return null;
+      const moved = moveCardBetweenZones(next, {
+        instanceId: chosen.instanceId,
+        actorId: plan.actorId,
+        destination: 'hand',
+        destinationPlayerId: getOriginalOwnerId(chosen),
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+      const postPlayer = next.players[effect.playerId];
+      const shuffledDeck = shuffleCardsDeterministic(
+        postPlayer.deck,
+        `${next.id}:${next.turnNumber}:${next.stateRevision ?? 0}:${next.eventLog.length}:kd04-017-search:${effect.playerId}`
+      );
+      const baseSeq = next.gameEvents?.length ?? 0;
+      return recomputeContinuousEffects(appendGameEvents({
+        ...next,
+        players: { ...next.players, [effect.playerId]: { ...postPlayer, deck: shuffledDeck } },
+        eventLog: [
+          ...next.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'DECK_SEARCH',
+            description: `${sourceName}: ทิ้ง "${discardCard.card.name}" — ค้นหา Modification Magic "${chosen.card.name}" ขึ้นมือแล้วสับ Deck`,
+            actorId: plan.actorId
+          }
+        ]
+      }, [
+        {
+          type: 'DECK_SEARCHED',
+          deckOwnerId: effect.playerId,
+          actorId: plan.actorId,
+          destination: 'hand',
+          instanceId: chosen.instanceId,
+          found: true,
+          eventId: `${next.id}:${baseSeq}:kd04-017-search`
+        },
+        {
+          type: 'DECK_SHUFFLED',
+          playerId: effect.playerId,
+          cardCount: shuffledDeck.length,
+          eventId: `${next.id}:${baseSeq + 1}:kd04-017-shuffle`
+        }
+      ]));
+    }
+
+    if (matches.length === 0) {
+      const shuffledDeck = shuffleCardsDeterministic(
+        curPlayer.deck,
+        `${next.id}:${next.turnNumber}:${next.stateRevision ?? 0}:${next.eventLog.length}:kd04-017-empty:${effect.playerId}`
+      );
+      const baseSeq = next.gameEvents?.length ?? 0;
+      const events: import('./gameEvents').GameEvent[] = [
+        {
+          type: 'DECK_SEARCHED',
+          deckOwnerId: effect.playerId,
+          actorId: plan.actorId,
+          destination: 'hand',
+          found: false,
+          eventId: `${next.id}:${baseSeq}:kd04-017-search-none`
+        }
+      ];
+      if (shuffledDeck.length > 0) {
+        events.push({
+          type: 'DECK_SHUFFLED',
+          playerId: effect.playerId,
+          cardCount: shuffledDeck.length,
+          eventId: `${next.id}:${baseSeq + 1}:kd04-017-shuffle-none`
+        });
+      }
+      return recomputeContinuousEffects(appendGameEvents({
+        ...next,
+        players: { ...next.players, [effect.playerId]: { ...curPlayer, deck: shuffledDeck } },
+        eventLog: [
+          ...next.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'DECK_SEARCH',
+            description: `${sourceName}: ทิ้ง "${discardCard.card.name}" — ไม่พบ Modification Magic ใน Deck จึงสับ Deck`,
+            actorId: plan.actorId
+          }
+        ]
+      }, events));
+    }
+
+    const expectedRevision = (next.stateRevision ?? 0) + 1;
+    return recomputeContinuousEffects({
+      ...next,
+      stateRevision: expectedRevision,
+      pendingDeckChoice: {
+        kind: 'SEARCH',
+        deckOwnerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        candidateInstanceIds: matches.map(card => card.instanceId),
+        minSelect: 0,
+        maxSelect: 1,
+        destination: 'hand',
+        unselectedDeckPosition: 'shuffle',
+        scoutSourceName: `${sourceName} (เลือก Modification Magic 1 ใบขึ้นมือ)`,
+        expectedRevision
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'DECK_SEARCH',
+          description: `${sourceName}: ทิ้ง "${discardCard.card.name}" — เปิดค้นหา Modification Magic จาก Deck`,
+          actorId: plan.actorId
+        }
+      ]
+    });
+  },
+  kd04_004_proto_migraine_evolve: ({ state, plan, effect }) => {
+    if (effect.kind !== 'kd04_004_proto_migraine_evolve') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceAvatar = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!sourceAvatar || isCardAbilitiesBlanked(sourceAvatar, state.turnNumber)) return state;
+    const candidates = player.deck.filter(isExactMigraineAvatar);
+    if (candidates.length === 0) return state;
+
+    if (effect.deckTargetId) {
+      const chosen = candidates.find(card => card.instanceId === effect.deckTargetId);
+      if (!chosen) return null;
+      const evolved = evolveAvatarWithModTransfer(state, {
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        sourceAvatarId: sourceAvatar.instanceId,
+        targetSourceZone: 'deck',
+        targetInstanceId: chosen.instanceId,
+        shuffleDeckAfter: true,
+        summonWithJuti: true,
+        seedLabel: 'kd04-004-evolve',
+        sourceAbilityName: sourceAvatar.card.name
+      });
+      return evolved.ok ? evolved.state : null;
+    }
+
+    if (state.pendingModalChoice || state.pendingHellChoice || state.pendingDeckChoice) {
+      return state;
+    }
+
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    const modCount = sourceAvatar.attachedInstances.length;
+    const modNote = modCount > 0 ? ` (โอนย้ายการ์ดสวมใส่ ${modCount} ใบ)` : '';
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'KD04_004_EVOLVE_MIGRAINE',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: effect.playerId,
+        sourceCardInstanceId: sourceAvatar.instanceId,
+        sourceCardName: sourceAvatar.card.name,
+        promptLabel: `${sourceAvatar.card.name}: ทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้สำเร็จ — ส่งการ์ดนี้ลงนรกเพื่ออัญเชิญ จุติ "หุ่นนักรบผู้กล้า : ไมเกรน" จาก Deck หรือไม่?`,
+        options: [
+          {
+            index: 1,
+            label: `วิวัฒนาการ: ส่งลงนรก → จุติ "หุ่นนักรบผู้กล้า : ไมเกรน" จาก Deck${modNote}`,
+            legal: true
+          },
+          {
+            index: 2,
+            label: `ไม่ใช้ความสามารถ (เก็บ "${sourceAvatar.card.name}" ไว้บนสนาม)`,
+            legal: true
+          }
+        ],
+        optionCardIds: { 1: candidates[0].instanceId },
+        expectedRevision
+      }
+    };
+  },
+  cc03_004_hand_summon_attach_mod: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc03_004_hand_summon_attach_mod') return null;
+    const player = state.players[effect.playerId];
+    const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+    if (!player || activePlayerId === effect.playerId || getRemainingAvatarSlots(player) <= 0) return null;
+    const postdrome = player.hand.find(card => card.instanceId === effect.sourceInstanceId && card.card.type === 'Avatar');
+    if (!postdrome) return null;
+    if (validateAvatarSummonRules(state, effect.playerId, postdrome, { fromZone: 'hand', viaSourceCardId: postdrome.instanceId }) !== null) {
+      return null;
+    }
+
+    const summoned = moveCardBetweenZones(state, {
+      instanceId: postdrome.instanceId,
+      actorId: plan.actorId,
+      destination: 'avatarZone',
+      destinationPlayerId: effect.playerId,
+      effectMove: true,
+      paidCost: false,
+      exactGemPaid: false
+    });
+    if (!summoned.ok) return null;
+    let next = summoned.state;
+    const postPlayer = next.players[effect.playerId];
+    if (!postPlayer) return null;
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...postPlayer,
+          avatarZone: postPlayer.avatarZone.map(card =>
+            card.instanceId === postdrome.instanceId ? { ...card, isFaceUp: true, isRested: false } : card
+          )
+        }
+      }
+    };
+    const summonedAvatar = next.players[effect.playerId].avatarZone.find(av => av.instanceId === postdrome.instanceId);
+    if (!summonedAvatar) return null;
+
+    const legalHeroWeaponMods = next.players[effect.playerId].hell.filter(card =>
+      isHeroWeaponModification(card) &&
+      checkModificationEquip(card.card, summonedAvatar.card, summonedAvatar, effect.playerId).legal
+    );
+
+    if (legalHeroWeaponMods.length === 0) {
+      return recomputeContinuousEffects({
+        ...next,
+        eventLog: [
+          ...next.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'SUMMON',
+            description: `${postdrome.card.name}: อัญเชิญจากบนมือลง Avatar Zone ของ ${postPlayer.name} (ไม่มี {mod} "อาวุธหุ่นนักรบผู้กล้า" ในนรก)`,
+            actorId: plan.actorId
+          }
+        ]
+      });
+    }
+
+    if (!effect.hellTargetId && legalHeroWeaponMods.length > 1) {
+      const choice = beginHellChoice(next, {
+        effectKind: 'equip_from_hell_to_self',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: effect.playerId,
+        count: 1,
+        cardType: 'Magic',
+        magicSubtype: 'Modification',
+        names: [
+          { value: 'อาวุธหุ่นนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' },
+          { value: 'อาวุธนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' }
+        ],
+        destination: 'attach_to_avatar',
+        attachHostInstanceId: summonedAvatar.instanceId
+      });
+      if (choice.ok) {
+        return recomputeContinuousEffects({
+          ...choice.state,
+          eventLog: [
+            ...choice.state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'SUMMON',
+              description: `${postdrome.card.name}: อัญเชิญจากบนมือลง Avatar Zone ของ ${postPlayer.name} — เลือก {mod} "อาวุธหุ่นนักรบผู้กล้า" จากนรก 1 ใบมาสวมใส่`,
+              actorId: plan.actorId
+            }
+          ]
+        });
+      }
+    }
+
+    const chosenMod = effect.hellTargetId
+      ? legalHeroWeaponMods.find(card => card.instanceId === effect.hellTargetId)
+      : legalHeroWeaponMods[0];
+    if (!chosenMod) return null;
+    const attachedMod: CardInstance = {
+      ...chosenMod,
+      controllerId: effect.playerId,
+      isFaceUp: true,
+      isRested: false,
+      attachedInstances: [],
+      layerModifiers: []
+    };
+    const latestPlayer = next.players[effect.playerId];
+    return recomputeContinuousEffects({
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...latestPlayer,
+          hell: latestPlayer.hell.filter(card => card.instanceId !== chosenMod.instanceId),
+          avatarZone: latestPlayer.avatarZone.map(av =>
+            av.instanceId === summonedAvatar.instanceId
+              ? { ...av, attachedInstances: [...av.attachedInstances, attachedMod] }
+              : av
+          )
+        }
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'SUMMON',
+          description: `${postdrome.card.name}: อัญเชิญจากบนมือลง Avatar Zone และสวมใส่ "${chosenMod.card.name}" จากนรก`,
+          actorId: plan.actorId
+        }
+      ]
+    });
+  },
+  cc03_004_battle_start_evolve: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc03_004_battle_start_evolve') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceAvatar = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!sourceAvatar || isCardAbilitiesBlanked(sourceAvatar, state.turnNumber)) return state;
+    const { currentPower, candidates } = findEligiblePostdromeBattleTargets(state, effect.playerId, sourceAvatar);
+    if (currentPower < 6 || candidates.length === 0) return state;
+
+    if (effect.hellTargetId) {
+      const chosen = candidates.find(card => card.instanceId === effect.hellTargetId);
+      if (!chosen) return null;
+      const evolved = evolveAvatarWithModTransfer(state, {
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        sourceAvatarId: sourceAvatar.instanceId,
+        targetSourceZone: 'hell',
+        targetInstanceId: chosen.instanceId,
+        shuffleDeckAfter: false,
+        summonWithJuti: false,
+        seedLabel: 'cc03-004-battle-evolve',
+        sourceAbilityName: sourceAvatar.card.name
+      });
+      return evolved.ok ? evolved.state : null;
+    }
+
+    if (state.pendingModalChoice || state.pendingHellChoice || state.pendingDeckChoice) {
+      return state;
+    }
+
+    const sortedCandidates = [...candidates].sort((a, b) =>
+      (b.card.power ?? 0) - (a.card.power ?? 0) || (b.card.cost ?? 0) - (a.card.cost ?? 0)
+    );
+    const modCount = sourceAvatar.attachedInstances.length;
+    const modNote = modCount > 0 ? ` + โอนย้ายการ์ดสวมใส่ ${modCount} ใบ` : '';
+    const optionCardIds: Record<number, string> = {};
+    const options = sortedCandidates.map((cand, idx) => {
+      const optionIndex = idx + 1;
+      optionCardIds[optionIndex] = cand.instanceId;
+      return {
+        index: optionIndex,
+        label: `อัญเชิญ "${cand.card.name}" (POWER ${cand.card.power}) จากนรก${modNote}`,
+        legal: true
+      };
+    });
+    options.push({
+      index: sortedCandidates.length + 1,
+      label: `ไม่วิวัฒนาการ (เก็บ "${sourceAvatar.card.name}" ไว้บนสนาม)`,
+      legal: true
+    });
+
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'CC03_004_BATTLE_EVOLVE',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: effect.playerId,
+        sourceCardInstanceId: sourceAvatar.instanceId,
+        sourceCardName: sourceAvatar.card.name,
+        promptLabel: `${sourceAvatar.card.name} (POWER ${currentPower} ≥ 6 — เริ่ม Battle Phase): ส่งการ์ดนี้ลงนรกเพื่ออัญเชิญ Avatar "ไมเกรน" (POWER ตั้งต้น ≤ ${currentPower}) จากนรก`,
+        options,
+        optionCardIds,
+        expectedRevision
+      }
+    };
   }
 };
 
@@ -8793,7 +9226,11 @@ export function resolveEffectPlan(
     (effect.kind === 'bt10_003_modal_search' && !effect.mode) ||
     effect.kind === 'bt10_013_unite_summon' ||
     (effect.kind === 'rm01_011_juti' && !effect.hellTargetId) ||
-    (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId)
+    (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId) ||
+    (effect.kind === 'kd04_017_micro_plaza_search' && !effect.deckTargetId) ||
+    (effect.kind === 'kd04_004_proto_migraine_evolve' && !effect.deckTargetId) ||
+    (effect.kind === 'cc03_004_hand_summon_attach_mod' && !effect.hellTargetId) ||
+    (effect.kind === 'cc03_004_battle_start_evolve' && !effect.hellTargetId)
   );
   const events: import('./gameEvents').GameEvent[] = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -8821,7 +9258,11 @@ export function resolveEffectPlan(
       (effect.kind === 'bt10_003_modal_search' && !effect.mode) ||
       effect.kind === 'bt10_013_unite_summon' ||
       (effect.kind === 'rm01_011_juti' && !effect.hellTargetId) ||
-      (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId);
+      (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId) ||
+      (effect.kind === 'kd04_017_micro_plaza_search' && !effect.deckTargetId) ||
+      (effect.kind === 'kd04_004_proto_migraine_evolve' && !effect.deckTargetId) ||
+      (effect.kind === 'cc03_004_hand_summon_attach_mod' && !effect.hellTargetId) ||
+      (effect.kind === 'cc03_004_battle_start_evolve' && !effect.hellTargetId);
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -8857,7 +9298,11 @@ export function resolveEffectPlan(
           (effect.kind === 'bt10_003_modal_search' && !effect.mode) ||
           effect.kind === 'bt10_013_unite_summon' ||
           (effect.kind === 'rm01_011_juti' && !effect.hellTargetId) ||
-          (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId)) {
+          (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId) ||
+          (effect.kind === 'kd04_017_micro_plaza_search' && !effect.deckTargetId) ||
+          (effect.kind === 'kd04_004_proto_migraine_evolve' && !effect.deckTargetId) ||
+          (effect.kind === 'cc03_004_hand_summon_attach_mod' && !effect.hellTargetId) ||
+          (effect.kind === 'cc03_004_battle_start_evolve' && !effect.hellTargetId)) {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,

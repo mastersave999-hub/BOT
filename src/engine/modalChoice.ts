@@ -10,7 +10,13 @@ import {
   deterministicModalRandom,
   isKd01015EligibleAvatar
 } from './modalContinuation';
-import type { GameState, PendingHellChoice } from './types';
+import {
+  evolveAvatarWithModTransfer,
+  findEligiblePostdromeBattleTargets,
+  isExactMigraineAvatar
+} from './evolveTransfer';
+import { executeCardAbility, parseCardAbility } from './abilityEngine';
+import type { CardInstance, GameState, PendingHellChoice } from './types';
 
 export type ModalChoiceResolution =
   | { ok: true; state: GameState }
@@ -56,6 +62,7 @@ export function resolveModalChoice(
 
   const events: GameEvent[] = [];
   const nextRevision = expectedRevision + 1;
+  let postCommitJutiTarget: { playerId: string; avatarInstanceId: string } | null = null;
 
   const transaction = runGameTransaction(
     state,
@@ -865,6 +872,114 @@ export function resolveModalChoice(
         return recomputeContinuousEffects(next);
       }
 
+      if (pending.kind === 'KD04_004_EVOLVE_MIGRAINE') {
+        const owner = next.players[pending.playerId];
+        if (!owner) return null;
+        if (selectedOptionIndex === 1) {
+          const sourceAvatar = owner.avatarZone.find(av => av.instanceId === pending.sourceCardInstanceId);
+          if (!sourceAvatar) return null;
+          const preferredId = pending.optionCardIds?.[1];
+          const targetCard =
+            (preferredId ? owner.deck.find(card => card.instanceId === preferredId && isExactMigraineAvatar(card)) : undefined) ??
+            owner.deck.find(isExactMigraineAvatar);
+          if (!targetCard) return null;
+          const evolved = evolveAvatarWithModTransfer(next, {
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            sourceAvatarId: sourceAvatar.instanceId,
+            targetSourceZone: 'deck',
+            targetInstanceId: targetCard.instanceId,
+            shuffleDeckAfter: true,
+            summonWithJuti: true,
+            suppressAutoTriggerForSummon: true,
+            seedLabel: 'kd04-004-evolve',
+            sourceAbilityName: pending.sourceCardName ?? sourceAvatar.card.name
+          });
+          if (!evolved.ok) return null;
+          postCommitJutiTarget = {
+            playerId: pending.playerId,
+            avatarInstanceId: evolved.summonedAvatar.instanceId
+          };
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'kd04_004_proto_migraine_evolve',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd04-004-evolve:${evolved.summonedAvatar.instanceId}`
+          });
+          return evolved.state;
+        }
+        next = {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_SKIPPED',
+              description: `${pending.sourceCardName ?? 'หุ่นนักรบผู้กล้า : โปรโตไมเกรน'}: เลือกไม่วิวัฒนาการ`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'kd04_004_proto_migraine_evolve',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd04-004-evolve:skip`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
+      if (pending.kind === 'CC03_004_BATTLE_EVOLVE') {
+        const owner = next.players[pending.playerId];
+        if (!owner) return null;
+        const chosenCardId = pending.optionCardIds?.[selectedOptionIndex];
+        if (chosenCardId) {
+          const sourceAvatar = owner.avatarZone.find(av => av.instanceId === pending.sourceCardInstanceId);
+          if (!sourceAvatar) return null;
+          const { candidates } = findEligiblePostdromeBattleTargets(next, pending.playerId, sourceAvatar);
+          const targetCard = candidates.find(card => card.instanceId === chosenCardId);
+          if (!targetCard) return null;
+          const evolved = evolveAvatarWithModTransfer(next, {
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            sourceAvatarId: sourceAvatar.instanceId,
+            targetSourceZone: 'hell',
+            targetInstanceId: targetCard.instanceId,
+            shuffleDeckAfter: false,
+            summonWithJuti: false,
+            seedLabel: 'cc03-004-battle-evolve',
+            sourceAbilityName: pending.sourceCardName ?? sourceAvatar.card.name
+          });
+          if (!evolved.ok) return null;
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'cc03_004_battle_start_evolve',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-004-battle-evolve:${evolved.summonedAvatar.instanceId}`
+          });
+          return evolved.state;
+        }
+        next = {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_SKIPPED',
+              description: `${pending.sourceCardName ?? 'หุ่นนักรบผู้กล้า : โพสโดรมไมเกรน'}: เลือกไม่วิวัฒนาการช่วงเริ่ม Battle Phase`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_004_battle_start_evolve',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-004-battle-evolve:skip`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
       return null;
     },
     events,
@@ -872,5 +987,21 @@ export function resolveModalChoice(
   );
 
   if (transaction.ok === false) return { ok: false, state, reason: transaction.reason };
-  return { ok: true, state: transaction.state };
+  let finalState = transaction.state;
+  if (
+    postCommitJutiTarget &&
+    !finalState.pendingDeckChoice &&
+    !finalState.pendingHellChoice &&
+    !finalState.pendingModalChoice &&
+    !finalState.reactionWindow
+  ) {
+    const liveAvatar = finalState.players[postCommitJutiTarget.playerId]?.avatarZone.find(
+      (av: CardInstance) => av.instanceId === postCommitJutiTarget!.avatarInstanceId
+    );
+    if (liveAvatar && parseCardAbility(liveAvatar.card).hasJuti) {
+      const jutiRes = executeCardAbility(finalState, postCommitJutiTarget.playerId, liveAvatar, 'SUMMON_JUTI');
+      finalState = recomputeContinuousEffects(jutiRes.state);
+    }
+  }
+  return { ok: true, state: finalState };
 }

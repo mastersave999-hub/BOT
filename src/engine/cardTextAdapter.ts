@@ -145,7 +145,11 @@ export type CardTextEffect =
   | { kind: 'rm01_011_juti' }
   | { kind: 'rm01_011_mod_scout_mill' }
   | { kind: 'cc03_049_on_equip_destroy_magic' }
-  | { kind: 'cc03_049_attack_discard2_wake' };
+  | { kind: 'cc03_049_attack_discard2_wake' }
+  | { kind: 'kd04_017_micro_plaza_search' }
+  | { kind: 'kd04_004_proto_migraine_evolve'; attackOnly?: boolean }
+  | { kind: 'cc03_004_hand_summon_attach_mod' }
+  | { kind: 'cc03_004_battle_start_evolve' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -894,6 +898,15 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   // CC03-049 ("อาวุธหุ่นนักรบผู้กล้า แคนเซอร์บลาสเตอร์"): on-equip optional destroy 1 opponent Magic Zone card; OPT when attacking discard 2 to wake host Avatar.
   const exactCc03049Equip = /^อัตโนมัติ\s+เมื่อสวมใส่การ์ดใบนี้\s*:\s*สามารถทำลายการ์ดบน\s+Magic\s+Zone\s+ฝ่ายตรงข้าม\s*1\s*ใบ$/u.test(source);
   const exactCc03049AttackWake = /^เทิร์นละครั้ง\s+สั่งใช้\s+เมื่อโจมตี\s+ทิ้งการ์ดบนมือ\s*2\s*ใบ\s*:\s*เปลี่ยนสภาพ\s+Avatar\s+ที่สวมใส่การ์ดนี้เป็นสภาพตื่น$/u.test(source);
+  // Phase 13.8b — Migraine Batch 2 bespoke cards (KD04-017/CC01-049, KD04-004/BT06-009/PRMO-074, CC03-004)
+  // KD04-017 & CC01-049 ("Micro Plaza สะพานพลาสติก"): OPT in Main Phase discard 1 -> search 1 Modification Magic from Deck to hand -> shuffle Deck.
+  const exactKd04017 = /^เทิร์นละครั้ง\s*ใน\s*Main\s*Phase\s*:\s*สามารถ\s+ทิ้งการ์ดจากบนมือ\s*1\s*ใบ\s+นำ\s+Modification\s+Magic\s*1\s*ใบ\s+จาก\s*(?:ใน\s*)?Deck\s*ฝ่ายเราขึ้นมือ\s+จากนั้น\s*สับ\s*Deck$/u.test(source);
+  // KD04-004 ("โปรโตไมเกรน"): any battle destruction; BT06-009 & PRMO-074 reprints: attacking battle destruction.
+  const exactKd04004Any = /^สั่งใช้\s+เมื่อ\s*Avatar\s*ใบนี้\s+ทำลาย\s*Avatar\s*ฝ่ายตรงข้ามสำเร็จจากการต่อสู้\s*:\s*ส่ง\s*Avatar\s*ใบนี้ลงนรก\s+และ\s*อัญเชิญ\s+จุติ\s+หุ่นนักรบผู้กล้า\s*:\s*ไมเกรน\s+จาก\s*Deck\s*เรา\s+จากนั้นสับ\s*Deck\s+ถ้า\s*Avatar\s*ใบนี้มีการ์ดสวมใส่อยู่\s+ให้นำการ์ดที่สวมใส่อยู่ทั้งหมด\s+ไปสวมใส่ให้\s*Avatar\s*ที่อัญเชิญมาด้วยความสามารถนี้แทน$/u.test(source);
+  const exactKd04004Attack = /^สั่งใช้\s+เมื่อ\s*Avatar\s*ใบนี้\s+โจมตีและทำลาย\s*Avatar\s*ฝ่ายตรงข้ามสำเร็จจากการต่อสู้\s*:\s*ส่ง\s*Avatar\s*ใบนี้ลงนรก\s+และ\s*อัญเชิญ\s+จุติ\s+หุ่นนักรบผู้กล้า\s*:\s*ไมเกรน\s+จาก\s*Deck\s*เรา\s+จากนั้นสับ\s*Deck\s+ถ้า\s*Avatar\s*ใบนี้มีการ์ดสวมใส่อยู่\s+ให้นำการ์ดที่สวมใส่อยู่ทั้งหมด\s+ไปสวมใส่ให้\s*Avatar\s*ที่อัญเชิญมาด้วยความสามารถนี้แทน$/u.test(source);
+  // CC03-004 ("โพสโดรมไมเกรน"): Clause 1 hand-reactive summon + attach Hero Weapon Mod from Hell; Clause 2 Battle Phase start evolve from Hell with Mod Transfer.
+  const exactCc03004Hand = /^สั่งใช้\s+จากบนมือ\s+เมื่อ\s*Avatar\s*["“]ไมเกรน["”]\s*บน\s*Avatar\s+Zone\s*เราที่มีชื่อต่างจากการ์ดใบนี้ถูกส่งลงนรกในเทิร์นฝ่ายตรงข้าม\s*:\s*อัญเชิญ\s*Avatar\s*ใบนี้\s+และ\s+เลือก\s*\{mod\}\s*["“]อาวุธหุ่นนักรบผู้กล้า["”]\s*จากนรกเรา\s*1\s*ใบมาติดให้\s*Avatar\s*ใบนี้$/u.test(source);
+  const exactCc03004Battle = /^อัตโนมัติ\s+ถ้า\s*Avatar\s*ใบนี้\s*POWER\s*6\s*หรือมากกว่าในช่วงเริ่ม\s*Battle\s+Phase\s+โดยการส่งการ์ดใบนี้ลงนรก\s*:\s*อัญเชิญ\s*Avatar\s*["“]ไมเกรน["”]\s*1\s*ใบ\s+ที่มี\s*POWER\s*ตั้งต้น\s*น้อยกว่าหรือเท่ากับ\s*POWER\s*ของการ์ดใบนี้\s+จากนรกเรา\s+ถ้า\s*Avatar\s*ใบนี้มีการ์ดสวมใส่อยู่\s+ให้นำการ์ดที่สวมใส่อยู่ทั้งหมด\s+มาติดให้\s*Avatar\s*ที่อัญเชิญมาด้วยความสามารถนี้แทน$/u.test(source);
   // "GHD โคลค" (KD04-015): inherent symbol-lock enforced by layers.calculateEffectiveSymbol.
   const exactKd04015 = /^Avatar\s*ที่สวมใส่การ์ดใบนี้\s*จะไม่ถูกเปลี่ยน\s*Symbol$/u.test(source);
   // "ยานเกราะผู้กล้า : ไดบาเรีย" (KD04-005): summon-cost draw hook lives in gameRules.applySummonCostHooks.
@@ -902,7 +915,8 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
     exactBt11024 || exactBt11033Scout || exactBt11057 || exactCc02011Header || exactSd06014 ||
-    exactRm01011Juti || exactRm01011ModScout || exactCc03049Equip || exactCc03049AttackWake || starterEffectHandled;
+    exactRm01011Juti || exactRm01011ModScout || exactCc03049Equip || exactCc03049AttackWake ||
+    exactKd04017 || exactKd04004Any || exactKd04004Attack || exactCc03004Hand || exactCc03004Battle || starterEffectHandled;
   const rraiwaInherent = exactBt04001 || exactBt05065NoReact || exactBt05065Wake || exactBt06014Capture ||
     exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || natInherent;
   const rraiwaEffectHandled = Boolean(exactBt04041) || exactBt06014LastWords || exactBt06016 || exactBt06066 ||
@@ -946,7 +960,7 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     : exactBt12065 ? { event: 'AVATAR_TARGETED' }
     : exactBt09032Hand ? { mode: 'ACTIVATED', event: 'AVATAR_SUMMONED', actorRelation: 'OPPONENT' }
     : exactBt09032Wipe ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
-    : exactRm01021Hand ? { mode: 'ACTIVATED', event: 'AVATAR_DESTROYED' }
+    : (exactRm01021Hand || exactCc03004Hand) ? { mode: 'ACTIVATED', event: 'AVATAR_DESTROYED' }
     : (exactBt06014LastWords || exactBt09018 || exactBt11020 || exactCc03019LastWords || exactMangoLastWords) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
     : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header || exactKd02003 || exactKd02005 || exactBt11021) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
     : exactBt08039Auto ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' }
@@ -965,12 +979,12 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     : (exactBt11003Negate || exactBt02006RichMan) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', event: 'ABILITY_USED', actorRelation: 'OPPONENT' }
     : exactBt11024 ? { mode: 'ACTIVATED', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
     : (exactBt11019HellEquip || exactKd02001Hand || exactVirusDarkSummon || exactBt09030 || exactBt06022HellSummon || exactPrmo114 || exactBt06023 || exactBt12016 || exactCc03021Hand || exactPrmo140MagicZone || exactBt03057ExpensiveKingdom) ? { mode: 'ACTIVATED' }
-    : exactBt09062 ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
+    : (exactBt09062 || exactCc03004Battle) ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
     : exactBt11056Win ? { mode: 'AUTOMATIC', event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'DRAW' }
     : exactBt10041End ? { mode: 'AUTOMATIC', event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'END' }
-    : (exactBt09061 || exactKd03017 || exactKd04020 || exactBt09050Win) ? { mode: 'AUTOMATIC' }
+    : (exactBt09061 || exactKd03017 || exactKd04020 || exactBt09050Win || exactKd04004Any || exactKd04004Attack) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header || exactCc02035 || exactBt11070Tier4 || exactCc01050Header || exactPrmo140Act || exactBt10003ModalHeader || exactBt10032HellSummon || exactCc03049AttackWake) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header || exactCc02035 || exactBt11070Tier4 || exactCc01050Header || exactPrmo140Act || exactBt10003ModalHeader || exactBt10032HellSummon || exactCc03049AttackWake || exactKd04017) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
     : (exactKd02014 || exactBt11059 || exactBt06049 || exactBt05059 || exactSuperAirPlane || exactCc03044 || exactBt07058Effect || exactBt12056 || exactBt10063React) ? {}
     : (exactKd02022 || exactKd02023 || exactBt05074 || exactSd07022) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
@@ -1165,6 +1179,11 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   if (exactRm01011ModScout) effects.push({ kind: 'rm01_011_mod_scout_mill' });
   if (exactCc03049Equip) effects.push({ kind: 'cc03_049_on_equip_destroy_magic' });
   if (exactCc03049AttackWake) effects.push({ kind: 'cc03_049_attack_discard2_wake' });
+  if (exactKd04017) effects.push({ kind: 'kd04_017_micro_plaza_search' });
+  if (exactKd04004Any) effects.push({ kind: 'kd04_004_proto_migraine_evolve' });
+  if (exactKd04004Attack) effects.push({ kind: 'kd04_004_proto_migraine_evolve', attackOnly: true });
+  if (exactCc03004Hand) effects.push({ kind: 'cc03_004_hand_summon_attach_mod' });
+  if (exactCc03004Battle) effects.push({ kind: 'cc03_004_battle_start_evolve' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -2141,6 +2160,39 @@ export function toEffectDefinitions(
         discardInstanceIds: costInstanceIds
       };
     }
+    if (effect.kind === 'kd04_017_micro_plaza_search') {
+      return {
+        kind: 'kd04_017_micro_plaza_search',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        ...(costInstanceIds[0] ? { discardInstanceId: costInstanceIds[0] } : {}),
+        ...(targetInstanceIds[targetIndex] ? { deckTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'kd04_004_proto_migraine_evolve') {
+      return {
+        kind: 'kd04_004_proto_migraine_evolve',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { deckTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc03_004_hand_summon_attach_mod') {
+      return {
+        kind: 'cc03_004_hand_summon_attach_mod',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { hellTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc03_004_battle_start_evolve') {
+      return {
+        kind: 'cc03_004_battle_start_evolve',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { hellTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
     if (effect.kind === 'guess_top_deck_police') {
       const opponentId = state?.playerOrder.find(id => id !== actorId && !(state.eliminatedPlayerIds ?? []).includes(id)) ?? actorId;
       const isBt07034 = effect.variant === 'BT07_034';
@@ -2319,6 +2371,10 @@ export function toEffectPlan(
     effect.kind === 'rm01_011_mod_scout_mill' ||
     effect.kind === 'cc03_049_on_equip_destroy_magic' ||
     effect.kind === 'cc03_049_attack_discard2_wake' ||
+    effect.kind === 'kd04_017_micro_plaza_search' ||
+    effect.kind === 'kd04_004_proto_migraine_evolve' ||
+    effect.kind === 'cc03_004_hand_summon_attach_mod' ||
+    effect.kind === 'cc03_004_battle_start_evolve' ||
     ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt01_042_ricky_counterfeiter') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
@@ -2355,7 +2411,11 @@ export function toEffectPlan(
     effect.kind === 'prmo_140_summon_from_magic_zone' ||
     effect.kind === 'prmo_153_juti' ||
     effect.kind === 'rm01_011_juti' ||
-    effect.kind === 'cc03_049_on_equip_destroy_magic'
+    effect.kind === 'cc03_049_on_equip_destroy_magic' ||
+    effect.kind === 'kd04_017_micro_plaza_search' ||
+    effect.kind === 'kd04_004_proto_migraine_evolve' ||
+    effect.kind === 'cc03_004_hand_summon_attach_mod' ||
+    effect.kind === 'cc03_004_battle_start_evolve'
   );
   if ((!supportsPendingHellChoice && !allowFlexibleTargets && targetInstanceIds.length !== requiredBindings) || new Set(targetInstanceIds).size !== targetInstanceIds.length) return null;
   if (requiredBindings > 0 && !supportsPendingHellChoice) {
@@ -2547,7 +2607,9 @@ export function activateRegisteredCardTextAbility(
   );
   const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source) ||
     clause.effects.some(effect =>
-      effect.kind === 'rm01_021_manao_hand_summon' || effect.kind === 'bt09_032_wendigo_hand_summon'
+      effect.kind === 'rm01_021_manao_hand_summon' ||
+      effect.kind === 'bt09_032_wendigo_hand_summon' ||
+      effect.kind === 'cc03_004_hand_summon_attach_mod'
     );
   const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) || /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source);
   const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
@@ -2570,14 +2632,31 @@ export function activateRegisteredCardTextAbility(
     return { ok: false, state, logs: [], reason: 'Card recovered by โรงบาล cannot use abilities this turn' };
   }
   const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
+  const isCc03004HandSummon = clause.effects.some(effect => effect.kind === 'cc03_004_hand_summon_attach_mod');
   const isReactiveHandWindowAbility = clause.effects.some(effect =>
-    effect.kind === 'bt09_032_wendigo_hand_summon' || effect.kind === 'rm01_021_manao_hand_summon'
+    effect.kind === 'bt09_032_wendigo_hand_summon' ||
+    effect.kind === 'rm01_021_manao_hand_summon' ||
+    effect.kind === 'cc03_004_hand_summon_attach_mod'
   );
   const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
   const isCc03049AttackWake = clause.effects.some(effect => effect.kind === 'cc03_049_attack_discard2_wake');
   const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้|หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตี/.test(clause.source);
   const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
-  const timingAllowed = (explicitlyAnyTurn || isReactiveHandWindowAbility)
+  const cc03004TriggerMatches = Boolean(
+    isCc03004HandSummon &&
+    activePlayerId !== actorId &&
+    state.reactionWindow &&
+    (state.reactionWindow.trigger.type === 'AVATAR_DESTROYED' || state.reactionWindow.trigger.type === 'AVATAR_DESTROYED_IN_BATTLE') &&
+    state.reactionWindow.trigger.destroyedAvatars?.some(item => {
+      if (item.controllerId !== actorId || !item.name.includes('ไมเกรน')) return false;
+      const itemNorm = item.name.replace(/:/g, ' ').replace(/\s+/g, ' ').trim();
+      const sourceNorm = (source.nameOverride ?? source.card.name).replace(/:/g, ' ').replace(/\s+/g, ' ').trim();
+      return itemNorm !== sourceNorm;
+    })
+  );
+  const timingAllowed = isCc03004HandSummon
+    ? cc03004TriggerMatches
+    : (explicitlyAnyTurn || isReactiveHandWindowAbility)
     ? Boolean(state.reactionWindow)
     : isCc03049AttackWake
       ? Boolean(

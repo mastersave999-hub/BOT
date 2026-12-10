@@ -679,7 +679,9 @@ export interface PendingModalChoice {
     | 'CC01_050_SUMMON_MAGIC_ZONE'
     | 'PRMO_153_TARGET'
     | 'BT10_003_CHOICE'
-    | 'CC03_049_DESTROY_OPPONENT_MAGIC';
+    | 'CC03_049_DESTROY_OPPONENT_MAGIC'
+    | 'KD04_004_EVOLVE_MIGRAINE'
+    | 'CC03_004_BATTLE_EVOLVE';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;

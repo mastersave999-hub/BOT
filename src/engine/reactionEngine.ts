@@ -14,7 +14,8 @@ import {
   isHospitalRestrictedThisTurn,
   moveCardBetweenZones,
   resolveExitPreventionChainEntry,
-  validateAvatarSummonRules
+  validateAvatarSummonRules,
+  validateAvatarZone
 } from './gameRules';
 import { canPayCost } from './gemPayment';
 import { calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
@@ -145,6 +146,32 @@ export function hasEligibleDestroyedManaoForTrigger(trigger: ReactionTrigger | u
     trigger.destroyedAvatars?.some(
       item => item.controllerId === playerId && item.cost <= 3 && item.name.includes('จ่ามะนาว')
     )
+  );
+}
+
+/**
+ * CC03-004 ("หุ่นนักรบผู้กล้า : โพสโดรมไมเกรน"):
+ * True when an opponent's turn AVATAR_DESTROYED / AVATAR_DESTROYED_IN_BATTLE trigger
+ * sent one of playerId's "ไมเกรน" Avatars with a different name than Postdrome Migraine to Hell.
+ */
+export function hasEligibleDestroyedMigraineForPostdrome(
+  state: GameState,
+  trigger: ReactionTrigger | undefined,
+  playerId: string,
+  postdromeName: string = 'หุ่นนักรบผู้กล้า : โพสโดรมไมเกรน'
+): boolean {
+  if (!trigger || (trigger.type !== 'AVATAR_DESTROYED_IN_BATTLE' && trigger.type !== 'AVATAR_DESTROYED')) {
+    return false;
+  }
+  const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+  if (activePlayerId === playerId) return false;
+  const selfNorm = postdromeName.replace(/:/g, ' ').replace(/\s+/g, ' ').trim();
+  return Boolean(
+    trigger.destroyedAvatars?.some(item => {
+      if (item.controllerId !== playerId || !item.name.includes('ไมเกรน')) return false;
+      const itemNorm = item.name.replace(/:/g, ' ').replace(/\s+/g, ' ').trim();
+      return itemNorm !== selfNorm;
+    })
   );
 }
 
@@ -925,6 +952,23 @@ function hasEligibleReactiveFieldOrHandAbility(
       return canPayCost(player.hand, card, effectiveCost, { colorlessGemInstanceIds });
     });
     if (hasManaoHandSummon) return true;
+  }
+
+  // 2d) CC03-004 โพสโดรมไมเกรน: hand summon on opponent's turn when another "ไมเกรน" Avatar on our Avatar Zone is sent to Hell.
+  if (hasEligibleDestroyedMigraineForPostdrome(state, trigger, playerId) && getRemainingAvatarSlots(player) > 0) {
+    const hasPostdromeHandSummon = player.hand.some(card => {
+      if (card.card.type !== 'Avatar') return false;
+      if (isHospitalRestrictedThisTurn(state, playerId, card.card.name)) return false;
+      if (!hasEligibleDestroyedMigraineForPostdrome(state, trigger, playerId, card.nameOverride ?? card.card.name)) return false;
+      if (validateAvatarZone({ avatarZone: [...player.avatarZone, card] }) !== null) return false;
+      if (validateAvatarSummonRules(state, playerId, card, { fromZone: 'hand', viaSourceCardId: card.instanceId }) !== null) return false;
+      const parsed = parseCardText(card.card);
+      return parsed.status === 'PARSED_READY' && parsed.clauses.some(clause =>
+        clause.timing.mode === 'ACTIVATED' &&
+        clause.effects.some(effect => effect.kind === 'cc03_004_hand_summon_attach_mod')
+      );
+    });
+    if (hasPostdromeHandSummon) return true;
   }
 
   // 3) Any-turn field ability negation (e.g. BT11-003 เซอร์นัท ผู้นำแห่งอัศวินตลิ่งชัน)
