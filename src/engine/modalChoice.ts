@@ -788,6 +788,83 @@ export function resolveModalChoice(
         return recomputeContinuousEffects(next);
       }
 
+      if (pending.kind === 'CC03_049_DESTROY_OPPONENT_MAGIC') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (chosenCardId) {
+          let targetOwnerId: string | undefined;
+          let targetCard: import('./types').CardInstance | undefined;
+          for (const pid of next.playerOrder) {
+            if (pid === pending.playerId) continue;
+            const found = next.players[pid]?.magicZone.find(c => c.instanceId === chosenCardId);
+            if (found) {
+              targetOwnerId = pid;
+              targetCard = found;
+              break;
+            }
+          }
+          if (!targetOwnerId || !targetCard) return null;
+          const targeting = preventTargeting(next, pending.actorId, targetCard.instanceId, 'Magic', 'หุ่นยนต์');
+          if (!targeting.prevented) {
+            const destroyed = moveCardBetweenZones(next, {
+              instanceId: targetCard.instanceId,
+              actorId: pending.actorId,
+              destination: 'hell',
+              destinationPlayerId: getOriginalOwnerId(targetCard),
+              effectMove: true,
+              cause: 'EFFECT',
+              sourceCardName: pending.sourceCardName ?? 'อาวุธหุ่นนักรบผู้กล้า "แคนเซอร์บลาสเตอร์"'
+            });
+            if (!destroyed.ok) return null;
+            next = destroyed.state;
+            next = {
+              ...next,
+              eventLog: [
+                ...next.eventLog,
+                {
+                  timestamp: Date.now(),
+                  type: 'CARD_DESTROYED',
+                  description: `${pending.sourceCardName ?? 'แคนเซอร์บลาสเตอร์'}: ทำลาย "${targetCard.card.name}" บน Magic Zone ของ ${next.players[targetOwnerId]?.name ?? 'ฝ่ายตรงข้าม'} ลงนรก`,
+                  actorId: pending.actorId
+                }
+              ]
+            };
+          } else {
+            next = {
+              ...targeting.state,
+              eventLog: [
+                ...targeting.state.eventLog,
+                {
+                  timestamp: Date.now(),
+                  type: 'EFFECT_PREVENTED',
+                  description: `${pending.sourceCardName ?? 'แคนเซอร์บลาสเตอร์'}: "${targetCard.card.name}" ไม่สามารถตกเป็นเป้าความสามารถได้`,
+                  actorId: pending.actorId
+                }
+              ]
+            };
+          }
+        } else {
+          next = {
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_SKIPPED',
+                description: `${pending.sourceCardName ?? 'แคนเซอร์บลาสเตอร์'}: เลือกไม่ทำลายการ์ดบน Magic Zone ฝ่ายตรงข้าม`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_049_on_equip_destroy_magic',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-049-destroy:${chosenCardId ?? 'skip'}`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
       return null;
     },
     events,

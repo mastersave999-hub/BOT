@@ -1,5 +1,5 @@
 import type { CardInstance, GameState } from './types';
-import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn } from './gameRules';
+import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame } from './gameRules';
 import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger } from './reactionEngine';
 import { classifyCard } from './hybridMode';
@@ -33,7 +33,7 @@ export interface LegalAvatarAction {
   label: string;
 }
 
-export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'hand' | 'hell' | 'darkDimension';
+export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'attached' | 'hand' | 'hell' | 'darkDimension';
 
 export interface ActivatedAbilityCostSpec {
   kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'rm01_021_gem_payment' | 'exile_attached' | 'banish_from_hell' | 'send_magic_zone_to_hell';
@@ -506,10 +506,15 @@ export function deriveLegalActivatedAbilities(
   const player = state.players[playerId];
   if (!player) return [];
   const isLandMagic = sourceZone === 'landMagicZone' && state.landMagicZone?.instanceId === sourceCardInput.instanceId;
+  const attachedHostAvatar = sourceZone === 'attached'
+    ? player.avatarZone.find(av => av.attachedInstances.some(att => att.instanceId === sourceCardInput.instanceId))
+    : undefined;
   const liveCard = isLandMagic
     ? state.landMagicZone
     : sourceZone === 'avatarZone'
       ? player.avatarZone.find(c => c.instanceId === sourceCardInput.instanceId)
+      : sourceZone === 'attached'
+        ? attachedHostAvatar?.attachedInstances.find(att => att.instanceId === sourceCardInput.instanceId)
       : sourceZone === 'constructZone'
         ? player.constructZone.find(c => c.instanceId === sourceCardInput.instanceId)
         : sourceZone === 'magicZone'
@@ -522,7 +527,7 @@ export function deriveLegalActivatedAbilities(
                 ? player.darkDimension.find(c => c.instanceId === sourceCardInput.instanceId)
                 : undefined;
   const sourceCard = liveCard ?? sourceCardInput;
-  if (!isLandMagic && sourceCard.controllerId !== playerId) return [];
+  if (!isLandMagic && (attachedHostAvatar?.controllerId ?? sourceCard.controllerId) !== playerId) return [];
 
   const isVerified = classifyCard(sourceCard.card).status === 'VERIFIED_WORKING';
   if (!isVerified && state.ruleMode !== 'AUTO_STRICT') {
@@ -654,15 +659,20 @@ export function deriveLegalActivatedAbilities(
     const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
     const explicitlyWendigoTrigger = clause.effects.some(effect => effect.kind === 'bt09_032_wendigo_hand_summon');
     const explicitlyManaoTrigger = clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon');
+    const explicitlyCc03049AttackWake = clause.effects.some(effect => effect.kind === 'cc03_049_attack_discard2_wake');
     const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้|หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตี/.test(clause.source);
     const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
 
-    if (explicitlyAnyTurn || explicitlyLifeAttacked || explicitlyWendigoTrigger || explicitlyManaoTrigger ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
+    if (explicitlyAnyTurn || explicitlyLifeAttacked || explicitlyWendigoTrigger || explicitlyManaoTrigger || explicitlyCc03049AttackWake ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
       results.push(buildBlocked('รอแก้ผลหรือเลือกการ์ดอื่นอยู่'));
       continue;
     }
     if (sourceZone === 'avatarZone' && sourceCard.abilitiesBlankedUntilTurnNumber !== undefined && sourceCard.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
       results.push(buildBlocked('Avatar สูญเสียความสามารถทั้งหมดจนจบเทิร์น'));
+      continue;
+    }
+    if (sourceZone === 'attached' && attachedHostAvatar && attachedHostAvatar.abilitiesBlankedUntilTurnNumber !== undefined && attachedHostAvatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+      results.push(buildBlocked('Avatar ที่สวมใส่สูญเสียความสามารถทั้งหมดจนจบเทิร์น'));
       continue;
     }
     if (!isLandMagic && isHospitalRestrictedThisTurn(state, playerId, sourceCard.card.name)) {
@@ -683,10 +693,13 @@ export function deriveLegalActivatedAbilities(
     }
 
     const lifeAttackReactive =
-      (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === playerId) ||
+      (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === playerId && (!state.reactionWindow || state.reactionWindow.priorityPlayerId === playerId)) ||
       (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
+        state.reactionWindow.priorityPlayerId === playerId &&
         state.reactionWindow.trigger.actorId !== playerId &&
-        (!state.battleContext?.targetPlayerId || state.battleContext.targetPlayerId === playerId));
+        (!state.battleContext ||
+          (state.battleContext.targetType === 'LIFE' &&
+            (!state.battleContext.targetPlayerId || state.battleContext.targetPlayerId === playerId))));
     const wendigoReactive = Boolean(
       state.reactionWindow &&
       state.reactionWindow.priorityPlayerId === playerId &&
@@ -698,6 +711,14 @@ export function deriveLegalActivatedAbilities(
       state.reactionWindow &&
       state.reactionWindow.priorityPlayerId === playerId &&
       hasEligibleDestroyedManaoForTrigger(state.reactionWindow.trigger, playerId)
+    );
+    const cc03049AttackReactive = Boolean(
+      sourceZone === 'attached' &&
+      attachedHostAvatar &&
+      state.currentPhase === 'BATTLE' &&
+      activePlayerId === playerId &&
+      state.battleContext?.attackerInstanceId === attachedHostAvatar.instanceId &&
+      (!state.reactionWindow || state.reactionWindow.priorityPlayerId === playerId)
     );
     const opponentActionInWindow = Boolean(
       state.reactionWindow &&
@@ -711,6 +732,8 @@ export function deriveLegalActivatedAbilities(
     );
     const timingAllowed = explicitlyAnyTurn
       ? opponentActionInWindow
+      : explicitlyCc03049AttackWake
+        ? cc03049AttackReactive
       : explicitlyLifeAttacked
         ? lifeAttackReactive
         : explicitlyWendigoTrigger
@@ -724,6 +747,7 @@ export function deriveLegalActivatedAbilities(
     if (!timingAllowed) {
       results.push(buildBlocked(
         explicitlyAnyTurn ? 'ใช้ได้เมื่อฝ่ายตรงข้ามใช้ความสามารถการ์ด (Reaction Window)'
+          : explicitlyCc03049AttackWake ? 'ใช้ได้เฉพาะช่วงที่ Avatar ที่สวมใส่การ์ดนี้กำลังประกาศโจมตี'
           : explicitlyLifeAttacked ? 'ใช้ได้เมื่อถูกโจมตี LIFE Card Zone ขณะอยู่ในสถานะสาหัส'
           : explicitlyWendigoTrigger ? 'ใช้ได้เมื่อฝ่ายตรงข้ามอัญเชิญ Avatar ตั้งแต่ใบที่ 3 ขึ้นไปในเทิร์นนี้'
           : explicitlyManaoTrigger ? 'ใช้ได้เมื่อ Avatar "จ่ามะนาว" Cost ≤ 3 บน Avatar Zone ฝ่ายเราถูกทำลาย'
@@ -1933,8 +1957,13 @@ export function deriveLegalActivatedAbilities(
     }
 
     if (primaryEffect.kind === 'bt11_024_penguin_hut_end_turn') {
-      if (!player.isCritical) {
+      const isCritical = player.isCritical || player.lifeDeck.filter(card => card.isFaceUp).length >= 4;
+      if (!isCritical) {
         results.push(buildBlocked('ใช้ได้เฉพาะขณะอยู่ในสถานะสาหัสเท่านั้น'));
+        continue;
+      }
+      if (hasUsedOncePerGame(state, playerId, 'BT11-024')) {
+        results.push(buildBlocked('ใช้ความสามารถของ "เพนกวิ้น ฮัท" ไปแล้ว (จำกัด 1 ครั้งต่อเกม)'));
         continue;
       }
       results.push({
@@ -1947,6 +1976,32 @@ export function deriveLegalActivatedAbilities(
         usedThisTurn,
         canActivate: true,
         costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc03_049_attack_discard2_wake') {
+      if (player.hand.length < 2) {
+        results.push(buildBlocked('ต้องมีการ์ดบนมืออย่างน้อย 2 ใบเพื่อทิ้งเป็น Cost'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label,
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'discard_from_hand',
+          minCount: 2,
+          maxCount: 2,
+          candidateIds: player.hand.map(c => c.instanceId),
+          promptTh: 'เลือกทิ้งการ์ดบนมือ 2 ใบ เพื่อเปลี่ยนสภาพ Avatar ที่สวมใส่เป็นสภาพตื่น'
+        },
         targetSpec: null
       });
       continue;

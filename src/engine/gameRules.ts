@@ -469,6 +469,41 @@ function seededShuffleCards(cards: CardInstance[], seedText: string): CardInstan
   return copy;
 }
 
+/** Deterministic seeded d6 roll (1..6) using FNV-1a + Mulberry32 for Host/Guest parity and exact replays. */
+export function rollDeterministicD6(seedText: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < seedText.length; i += 1) {
+    hash ^= seedText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  let stateVal = hash >>> 0 || 1;
+  stateVal = (stateVal + 0x6D2B79F5) | 0;
+  let t = Math.imul(stateVal ^ (stateVal >>> 15), 1 | stateVal);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  const normalized = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  return Math.floor(normalized * 6) + 1;
+}
+
+/** Checks whether a player has already used a match-scoped once-per-game card ability (e.g. BT11-024). */
+export function hasUsedOncePerGame(state: GameState, playerId: string, cardKey: string): boolean {
+  return Boolean(state.usedOncePerGameCards?.[playerId]?.includes(cardKey));
+}
+
+/** Returns an updated `usedOncePerGameCards` map recording `cardKey` for `playerId`. */
+export function recordOncePerGameUsage(
+  state: GameState,
+  playerId: string,
+  cardKey: string
+): Record<string, string[]> {
+  const existing = state.usedOncePerGameCards ?? {};
+  const list = existing[playerId] ?? [];
+  if (list.includes(cardKey)) return existing;
+  return {
+    ...existing,
+    [playerId]: [...list, cardKey]
+  };
+}
+
 function validateCardMechanics(card: CardInstance): string | null {
   if (card.continuousEffects?.some(effect => ![1, 2].includes(effect.layer) || !Number.isFinite(effect.powerMod))) return `${card.instanceId}: Invalid continuous effect`;
   if (card.preventionShields?.some(shield => !shield.id || !['DAMAGE', 'DESTRUCTION', 'TARGETING'].includes(shield.kind) ||
@@ -675,7 +710,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -849,29 +884,95 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     (sourceZone === 'magicZone' && request.destination === 'avatarZone');
   const exitCause = request.cause ?? (request.effectMove ? 'EFFECT' : undefined);
   // Rule Book 3.2 p.10: an effect-mandated player choice bypasses every exit shield.
+  let workingState: GameState = state;
   if (!request.playerMandated && !betweenAvatarAndMagicZone && (exitCause === 'EFFECT' || exitCause === 'COMBAT')) {
-    const prevention = preventDestruction(state, request.actorId, card.instanceId, exitCause, request.preventionContext ?? {});
+    const prevention = preventDestruction(workingState, request.actorId, card.instanceId, exitCause, request.preventionContext ?? {});
     if (prevention.prevented) return { ok: true, state: prevention.state, reason: 'Destruction was prevented automatically' };
+
+    // KD04-014 / BT04-053 ไบโพล่า ชิลด์: once per turn, when the equipped Avatar would leave the field
+    // by an opponent's card, roll 1 deterministic d6; on even (2/4/6) the Avatar does not leave the field.
+    const leavingFieldByOpponent =
+      sourceZone === 'avatarZone' &&
+      card.card.type === 'Avatar' &&
+      ['hand', 'deck', 'hell', 'darkDimension', 'removedFromGame'].includes(request.destination) &&
+      request.actorId !== card.controllerId;
+    if (leavingFieldByOpponent && !request.skipExitPrevention) {
+      const bipolarShields = card.attachedInstances.filter(att =>
+        !isCardAbilitiesBlanked(att, workingState.turnNumber) &&
+        /เมื่อ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้จะออกจากสนามโดยการ์ดฝ่ายตรงข้าม\s*:\s*ทอยลูกเต๋า\s*1\s*ครั้ง\s*ถ้าออกเลขคู่\s*Avatar\s*ที่สวมใส่การ์ดใบนี้จะไม่ถูกนำออกจากสนาม/.test(att.card.mainEffect ?? '')
+      );
+      for (const shield of bipolarShields) {
+        const usageKey = `${workingState.turnNumber}:${card.controllerId}:${shield.instanceId}:kd04_014_bipolar_shield`;
+        if (workingState.triggerUsage?.includes(usageKey)) continue;
+        const rollSeed = `${workingState.id}:${workingState.turnNumber}:${workingState.stateRevision ?? 0}:${workingState.gameEvents?.length ?? 0}:${shield.instanceId}:${card.instanceId}:${request.destination}`;
+        const roll = rollDeterministicD6(rollSeed);
+        const isEven = roll % 2 === 0;
+        const rollEventId = `${workingState.id}:${workingState.gameEvents?.length ?? 0}:kd04-014-dice:${shield.instanceId}:${card.instanceId}:${roll}`;
+        workingState = {
+          ...workingState,
+          triggerUsage: [...(workingState.triggerUsage ?? []), usageKey],
+          lastDiceRoll: {
+            value: roll,
+            actorId: card.controllerId,
+            sourceCardName: shield.card.name,
+            sourceInstanceId: shield.instanceId,
+            targetInstanceId: card.instanceId,
+            succeeded: isEven,
+            turnNumber: workingState.turnNumber,
+            eventId: rollEventId
+          },
+          eventLog: [
+            ...workingState.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT',
+              actorId: card.controllerId,
+              description: isEven
+                ? `🎲 ${shield.card.name} ทอยลูกเต๋าได้ ${roll} (เลขคู่) — "${card.card.name}" ไม่ถูกนำออกจากสนาม!`
+                : `🎲 ${shield.card.name} ทอยลูกเต๋าได้ ${roll} (เลขคี่) — ไม่สามารถป้องกันการออกจากสนามของ "${card.card.name}" ได้`
+            }
+          ]
+        };
+        if (isEven) {
+          const preventedState = appendGameEvents(workingState, [{
+            type: 'PREVENTION_APPLIED',
+            shieldId: `kd04-014:${shield.instanceId}`,
+            kind: 'DESTRUCTION',
+            actorId: request.actorId,
+            targetId: card.instanceId,
+            targetPlayerId: card.controllerId,
+            preventedAmount: 1,
+            eventId: rollEventId
+          }]);
+          return {
+            ok: true,
+            state: preventedState,
+            reason: `${shield.card.name} ทอยลูกเต๋าได้ ${roll} (เลขคู่) — ป้องกันการออกจากสนามสำเร็จ`
+          };
+        }
+      }
+    }
+
     if (!request.skipExitPrevention && (sourceZone === 'avatarZone' || sourceZone === 'constructZone') &&
       (card.card.type === 'Avatar' || card.card.type === 'Construct')) {
       const activatedShield = (card.preventionShields ?? []).find(shield => shield.kind === 'DESTRUCTION' &&
         shield.mode === 'ACTIVATED' && shield.usesRemaining !== 0 &&
         (shield.sourceControllerId ?? card!.controllerId) === card!.controllerId);
       if (activatedShield) {
-        const revision = (state.stateRevision ?? 0) + 1;
+        const revision = (workingState.stateRevision ?? 0) + 1;
         const pending: PendingExitPrevention = {
           targetCardId: card.instanceId, destination: request.destination, destinationPlayerId: request.destinationPlayerId,
           actorId: request.actorId, preventionPlayerId: activatedShield.sourceControllerId ?? card.controllerId,
           effectMove: request.effectMove, deckPosition: request.deckPosition, cause: exitCause,
           expectedRevision: revision, usedActivatedPrevention: false
         };
-        return { ok: true, state: { ...state, stateRevision: revision, pendingExitPrevention: pending }, reason: 'Exit-prevention choice is pending' };
+        return { ok: true, state: { ...workingState, stateRevision: revision, pendingExitPrevention: pending }, reason: 'Exit-prevention choice is pending' };
       }
     }
     if (!request.skipReplacement && request.destination === 'hell' && sourceZone === 'avatarZone' && sourcePlayerId) {
-      const redirect = findMandatoryDestructionRedirect(state, card);
+      const redirect = findMandatoryDestructionRedirect(workingState, card);
       if (redirect) {
-        return moveCardBetweenZones(state, {
+        return moveCardBetweenZones(workingState, {
           ...request,
           destination: redirect.destination,
           destinationPlayerId: redirect.destinationPlayerId,
@@ -879,13 +980,13 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
           skipReplacement: true
         });
       }
-      const candidates = findDestructionReplacementCandidates(state, card, sourcePlayerId);
+      const candidates = findDestructionReplacementCandidates(workingState, card, sourcePlayerId);
       if (candidates.length > 0) {
-        const revision = (state.stateRevision ?? 0) + 1;
+        const revision = (workingState.stateRevision ?? 0) + 1;
         return {
           ok: true,
           state: {
-            ...state,
+            ...workingState,
             stateRevision: revision,
             pendingDestructionReplacement: {
               targetCardId: card.instanceId,
@@ -905,6 +1006,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       }
     }
   }
+  state = workingState;
   const originalOwnerId = getOriginalOwnerId(card);
   const destinationPlayerId = request.destinationPlayerId ?? originalOwnerId;
   if (request.destination !== 'landMagicZone' && request.destination !== 'removedFromGame' && !state.players[destinationPlayerId]) {

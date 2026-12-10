@@ -1,4 +1,4 @@
-import { canUseMagicTypeThisTurn, isHospitalRestrictedThisTurn, recordMagicTypeUsage } from './gameRules';
+import { canUseMagicTypeThisTurn, hasUsedOncePerGame, isHospitalRestrictedThisTurn, recordMagicTypeUsage } from './gameRules';
 import type { Card, ContinuousPowerEffect, MagicSubtype } from './types';
 import { resolveEffectPlan, type EffectCondition, type EffectCost, type EffectDefinition, type EffectPlan } from './effectResolver';
 import type { GameState } from './types';
@@ -141,7 +141,11 @@ export type CardTextEffect =
   | { kind: 'bt10_013_juti' }
   | { kind: 'bt10_013_unite_summon' }
   | { kind: 'bt10_032_hell_summon' }
-  | { kind: 'bt10_047_unite_wake' };
+  | { kind: 'bt10_047_unite_wake' }
+  | { kind: 'rm01_011_juti' }
+  | { kind: 'rm01_011_mod_scout_mill' }
+  | { kind: 'cc03_049_on_equip_destroy_magic' }
+  | { kind: 'cc03_049_attack_discard2_wake' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -881,14 +885,24 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     exactPrmo140MagicZone || exactPrmo140Juti || exactPrmo140Act || exactPrmo153Juti ||
     exactBt02006RichMan || exactBt03057ExpensiveKingdom || exactBt10003ModalHeader || exactBt10003UniteBuff ||
     exactBt10013Juti || exactBt10013UniteSummon || exactBt10032HellSummon || exactBt10047UniteWake;
+  // Phase 13.8b — Migraine Batch 1 bespoke cards (KD04-014 / BT04-053, RM01-011, CC03-049)
+  // KD04-014 & BT04-053 ("ไบโพล่า ชิลด์"): once-per-turn d6 exit prevention enforced in gameRules.moveCardBetweenZones.
+  const exactKd04014 = /^เทิร์นละครั้ง\s+(?:อัตโนมัติ\s+)?เมื่อ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้จะออกจากสนามโดยการ์ดฝ่ายตรงข้าม\s*:\s*ทอยลูกเต๋า\s*1\s*ครั้ง\s*ถ้าออกเลขคู่\s*Avatar\s*ที่สวมใส่การ์ดใบนี้จะไม่ถูกนำออกจากสนาม$/u.test(source);
+  // RM01-011 ("หุ่นนักรบผู้กล้าปีศาจ : อีวิลไมเกรน"): จุติ mill 5 + recover Hero Weapon from Hell; OPT on Hero Weapon Modification scout opponent top deck.
+  const exactRm01011Juti = /^จุติ\s+ธรณีสูบ\s*5\s*ใบ\s*:\s*นำ\s*["“]อาวุธหุ่นนักรบผู้กล้า["”]\s*จากในนรกเรา\s*1\s*ใบ\s*ขึ้นมือ$/u.test(source);
+  const exactRm01011ModScout = /^เทิร์นละครั้ง\s+สั่งใช้\s+เมื่อมีการใช้\s+Modification\s+Magic\s+["“]อาวุธหุ่นนักรบผู้กล้า["”]\s*:\s*สอดแนม\s+Deck\s+ฝ่ายตรงข้าม\s*1\s*ใบ\s+ถ้าเป็น\s+Magic\s+Card\s+ส่งลงนรก\s+แต่ถ้าไม่ใช่\s+ให้นำไว้ใต้\s+Deck$/u.test(source);
+  // CC03-049 ("อาวุธหุ่นนักรบผู้กล้า แคนเซอร์บลาสเตอร์"): on-equip optional destroy 1 opponent Magic Zone card; OPT when attacking discard 2 to wake host Avatar.
+  const exactCc03049Equip = /^อัตโนมัติ\s+เมื่อสวมใส่การ์ดใบนี้\s*:\s*สามารถทำลายการ์ดบน\s+Magic\s+Zone\s+ฝ่ายตรงข้าม\s*1\s*ใบ$/u.test(source);
+  const exactCc03049AttackWake = /^เทิร์นละครั้ง\s+สั่งใช้\s+เมื่อโจมตี\s+ทิ้งการ์ดบนมือ\s*2\s*ใบ\s*:\s*เปลี่ยนสภาพ\s+Avatar\s+ที่สวมใส่การ์ดนี้เป็นสภาพตื่น$/u.test(source);
   // "GHD โคลค" (KD04-015): inherent symbol-lock enforced by layers.calculateEffectiveSymbol.
   const exactKd04015 = /^Avatar\s*ที่สวมใส่การ์ดใบนี้\s*จะไม่ถูกเปลี่ยน\s*Symbol$/u.test(source);
   // "ยานเกราะผู้กล้า : ไดบาเรีย" (KD04-005): summon-cost draw hook lives in gameRules.applySummonCostHooks.
   const exactKd04005 = /^ถ้าการ์ดใบนี้ถูกใช้เป็น Cost ในการอัญเชิญ\s*:\s*จั่วการ์ด\s*1\s*ใบ$/u.test(source);
-  const natInherent = exactKd04005 || exactKd04015 || exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
+  const natInherent = exactKd04005 || exactKd04014 || exactKd04015 || exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
-    exactBt11024 || exactBt11033Scout || exactBt11057 || exactCc02011Header || exactSd06014 || starterEffectHandled;
+    exactBt11024 || exactBt11033Scout || exactBt11057 || exactCc02011Header || exactSd06014 ||
+    exactRm01011Juti || exactRm01011ModScout || exactCc03049Equip || exactCc03049AttackWake || starterEffectHandled;
   const rraiwaInherent = exactBt04001 || exactBt05065NoReact || exactBt05065Wake || exactBt06014Capture ||
     exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || natInherent;
   const rraiwaEffectHandled = Boolean(exactBt04041) || exactBt06014LastWords || exactBt06016 || exactBt06066 ||
@@ -936,7 +950,9 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     : (exactBt06014LastWords || exactBt09018 || exactBt11020 || exactCc03019LastWords || exactMangoLastWords) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
     : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header || exactKd02003 || exactKd02005 || exactBt11021) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
     : exactBt08039Auto ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' }
-    : (exactBt02012 || exactCc03019Juti || exactCc03020Juti || exactBt12017Header || exactBt10040Juti || exactBt12046Juti || exactPrmo140Juti || exactPrmo153Juti || exactBt10013Juti) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true }
+    : (exactBt02012 || exactCc03019Juti || exactCc03020Juti || exactBt12017Header || exactBt10040Juti || exactBt12046Juti || exactPrmo140Juti || exactPrmo153Juti || exactBt10013Juti || exactRm01011Juti) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true }
+    : exactRm01011ModScout ? { frequency: 'ONCE_PER_TURN', mode: 'AUTOMATIC', event: 'MAGIC_PLAYED' }
+    : exactCc03049Equip ? { mode: 'AUTOMATIC', event: 'MAGIC_PLAYED', eventSubject: 'SOURCE' }
     : exactBt01040 ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
     : exactBt01042 ? { event: 'AVATAR_DESTROYED_IN_BATTLE', actorRelation: 'SELF' }
     : (exactSd06014 || exactBt11060) ? { event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
@@ -954,7 +970,7 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     : exactBt10041End ? { mode: 'AUTOMATIC', event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'END' }
     : (exactBt09061 || exactKd03017 || exactKd04020 || exactBt09050Win) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header || exactCc02035 || exactBt11070Tier4 || exactCc01050Header || exactPrmo140Act || exactBt10003ModalHeader || exactBt10032HellSummon) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header || exactCc02035 || exactBt11070Tier4 || exactCc01050Header || exactPrmo140Act || exactBt10003ModalHeader || exactBt10032HellSummon || exactCc03049AttackWake) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
     : (exactKd02014 || exactBt11059 || exactBt06049 || exactBt05059 || exactSuperAirPlane || exactCc03044 || exactBt07058Effect || exactBt12056 || exactBt10063React) ? {}
     : (exactKd02022 || exactKd02023 || exactBt05074 || exactSd07022) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
@@ -1145,6 +1161,10 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   if (exactBt10013UniteSummon) effects.push({ kind: 'bt10_013_unite_summon' });
   if (exactBt10032HellSummon) effects.push({ kind: 'bt10_032_hell_summon' });
   if (exactBt10047UniteWake) effects.push({ kind: 'bt10_047_unite_wake' });
+  if (exactRm01011Juti) effects.push({ kind: 'rm01_011_juti' });
+  if (exactRm01011ModScout) effects.push({ kind: 'rm01_011_mod_scout_mill' });
+  if (exactCc03049Equip) effects.push({ kind: 'cc03_049_on_equip_destroy_magic' });
+  if (exactCc03049AttackWake) effects.push({ kind: 'cc03_049_attack_discard2_wake' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -2090,6 +2110,37 @@ export function toEffectDefinitions(
         sourceInstanceId: sourceInstanceId ?? ''
       };
     }
+    if (effect.kind === 'rm01_011_juti') {
+      return {
+        kind: 'rm01_011_juti',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        ...(targetInstanceIds[targetIndex] ? { hellTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'rm01_011_mod_scout_mill') {
+      return {
+        kind: 'rm01_011_mod_scout_mill',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? ''
+      };
+    }
+    if (effect.kind === 'cc03_049_on_equip_destroy_magic') {
+      return {
+        kind: 'cc03_049_on_equip_destroy_magic',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { targetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc03_049_attack_discard2_wake') {
+      return {
+        kind: 'cc03_049_attack_discard2_wake',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        discardInstanceIds: costInstanceIds
+      };
+    }
     if (effect.kind === 'guess_top_deck_police') {
       const opponentId = state?.playerOrder.find(id => id !== actorId && !(state.eliminatedPlayerIds ?? []).includes(id)) ?? actorId;
       const isBt07034 = effect.variant === 'BT07_034';
@@ -2264,6 +2315,10 @@ export function toEffectPlan(
     effect.kind === 'bt10_013_unite_summon' ||
     effect.kind === 'bt10_032_hell_summon' ||
     effect.kind === 'bt10_047_unite_wake' ||
+    effect.kind === 'rm01_011_juti' ||
+    effect.kind === 'rm01_011_mod_scout_mill' ||
+    effect.kind === 'cc03_049_on_equip_destroy_magic' ||
+    effect.kind === 'cc03_049_attack_discard2_wake' ||
     ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt01_042_ricky_counterfeiter') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
@@ -2298,7 +2353,9 @@ export function toEffectPlan(
     effect.kind === 'bt11_070_mango_land_recover' ||
     effect.kind === 'bt12_046_juti' ||
     effect.kind === 'prmo_140_summon_from_magic_zone' ||
-    effect.kind === 'prmo_153_juti'
+    effect.kind === 'prmo_153_juti' ||
+    effect.kind === 'rm01_011_juti' ||
+    effect.kind === 'cc03_049_on_equip_destroy_magic'
   );
   if ((!supportsPendingHellChoice && !allowFlexibleTargets && targetInstanceIds.length !== requiredBindings) || new Set(targetInstanceIds).size !== targetInstanceIds.length) return null;
   if (requiredBindings > 0 && !supportsPendingHellChoice) {
@@ -2440,7 +2497,14 @@ export function activateRegisteredCardTextAbility(
 ): import('./effectResolver').EffectResolution {
   const fieldCards = state.playerOrder.flatMap(playerId => {
     const player = state.players[playerId];
-    return player ? [...player.avatarZone, ...player.constructZone, ...player.magicZone] : [];
+    return player
+      ? [
+          ...player.avatarZone,
+          ...player.avatarZone.flatMap(avatar => avatar.attachedInstances),
+          ...player.constructZone,
+          ...player.magicZone
+        ]
+      : [];
   }).concat(state.landMagicZone ? [state.landMagicZone] : []);
   const handCards = state.playerOrder.flatMap(playerId => state.players[playerId]?.hand ?? []);
   let source = fieldCards.find(card => card.instanceId === sourceInstanceId);
@@ -2462,12 +2526,15 @@ export function activateRegisteredCardTextAbility(
     fromDarkDimension = !!source;
   }
   if (!source) return { ok: false, state, logs: [], reason: 'Activated ability source card was not found' };
+  const attachedHostAvatar = state.playerOrder
+    .flatMap(playerId => state.players[playerId]?.avatarZone ?? [])
+    .find(avatar => avatar.attachedInstances.some(att => att.instanceId === source!.instanceId));
   const isLandMagic = state.landMagicZone?.instanceId === source.instanceId;
   const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
   // Rule Book 3.2 p.2: Land Magic Zone is shared by all players, so either player
   // can activate a Land Magic's ability during their own Main Phase.
-  const actorId = bindings.actorId ?? (isLandMagic ? activePlayerId : source.controllerId);
-  if (!isLandMagic && actorId !== source.controllerId) {
+  const actorId = bindings.actorId ?? (isLandMagic ? activePlayerId : (attachedHostAvatar?.controllerId ?? source.controllerId));
+  if (!isLandMagic && actorId !== (attachedHostAvatar?.controllerId ?? source.controllerId)) {
     return { ok: false, state, logs: [], reason: 'Only the card controller can activate this ability' };
   }
   const parsedAbilities = source.registeredActivatedAbilities?.length
@@ -2496,6 +2563,9 @@ export function activateRegisteredCardTextAbility(
   if (!fromHand && !fromHell && !fromDarkDimension && source.card.type === 'Avatar' && source.abilitiesBlankedUntilTurnNumber !== undefined && source.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
     return { ok: false, state, logs: [], reason: 'Avatar has lost all abilities until end of turn' };
   }
+  if (attachedHostAvatar && attachedHostAvatar.abilitiesBlankedUntilTurnNumber !== undefined && attachedHostAvatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+    return { ok: false, state, logs: [], reason: 'Equipped Avatar has lost all abilities until end of turn' };
+  }
   if (!isLandMagic && isHospitalRestrictedThisTurn(state, actorId, source.card.name)) {
     return { ok: false, state, logs: [], reason: 'Card recovered by โรงบาล cannot use abilities this turn' };
   }
@@ -2504,22 +2574,38 @@ export function activateRegisteredCardTextAbility(
     effect.kind === 'bt09_032_wendigo_hand_summon' || effect.kind === 'rm01_021_manao_hand_summon'
   );
   const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
+  const isCc03049AttackWake = clause.effects.some(effect => effect.kind === 'cc03_049_attack_discard2_wake');
   const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้|หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตี/.test(clause.source);
   const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
   const timingAllowed = (explicitlyAnyTurn || isReactiveHandWindowAbility)
     ? Boolean(state.reactionWindow)
-    : explicitlyLifeAttacked
+    : isCc03049AttackWake
+      ? Boolean(
+          attachedHostAvatar &&
+          state.currentPhase === 'BATTLE' &&
+          activePlayerId === actorId &&
+          state.battleContext?.attackerInstanceId === attachedHostAvatar.instanceId
+        )
+      : explicitlyLifeAttacked
       ? Boolean(
           (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === actorId) ||
           (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
             state.reactionWindow.trigger.actorId !== actorId &&
-            (!state.battleContext?.targetPlayerId || state.battleContext.targetPlayerId === actorId))
+            (!state.battleContext ||
+              (state.battleContext.targetType === 'LIFE' &&
+                (!state.battleContext.targetPlayerId || state.battleContext.targetPlayerId === actorId))))
         )
       : explicitlyOpponentTurn
         ? activePlayerId !== actorId
         : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === actorId
           : state.currentPhase === 'MAIN' && activePlayerId === actorId;
   if (!timingAllowed) return { ok: false, state, logs: [], reason: 'Activated ability timing is not currently permitted' };
+  if (
+    clause.effects.some(effect => effect.kind === 'bt11_024_penguin_hut_end_turn') &&
+    hasUsedOncePerGame(state, actorId, 'BT11-024')
+  ) {
+    return { ok: false, state, logs: [], reason: 'ใช้ความสามารถของ "เพนกวิ้น ฮัท" ไปแล้ว (จำกัด 1 ครั้งต่อเกม)' };
+  }
   const player = state.players[actorId];
   if (!player) return { ok: false, state, logs: [], reason: 'Ability controller does not exist' };
   const usageKey = `${state.turnNumber}:${actorId}:${source.instanceId}:card-text:${abilityIndex}`;
@@ -2640,6 +2726,8 @@ export function toTriggerAbility(
   const targetInstanceIds = options.targetInstanceIds?.length ? options.targetInstanceIds : undefined;
   const plan = toEffectPlan(clause, actorId, options.costInstanceIds, options.state, targetInstanceIds, options.sourceInstanceId);
   if (!plan) return null;
+  const hasRm01011ModScout = clause.effects.some(effect => effect.kind === 'rm01_011_mod_scout_mill');
+  const hasCc03049Equip = clause.effects.some(effect => effect.kind === 'cc03_049_on_equip_destroy_magic');
   return {
     id, eventType, effects: plan.effects,
     ...(plan.costs?.length ? { costs: plan.costs } : {}),
@@ -2652,6 +2740,8 @@ export function toTriggerAbility(
     ...(clause.timing.requiresPaidCost ? { requiresPaidCost: true } : {}),
     ...((rawEvent === 'ON_KILL_AVATAR' || rawEvent === 'AVATAR_DESTROYED_IN_BATTLE') ? { requiresDestroyedDefender: true } : {}),
     ...(rawEvent === 'CONSTRUCT_DESTROYED' ? { requiresConstructDestroyed: true } : {}),
+    ...(hasRm01011ModScout ? { requiresMagicSubtype: 'Modification' as const, requiresHeroWeaponMagic: true } : {}),
+    ...(hasCc03049Equip ? { requiresMagicSubtype: 'Modification' as const, allowedZones: ['attached' as const, 'magicZone' as const] } : {}),
     ...(clause.timing.phase ? { phase: clause.timing.phase } : {}),
     ...(clause.timing.frequency === 'ONCE_PER_TURN' ? { frequency: 'ONCE_PER_TURN' } : {})
   };

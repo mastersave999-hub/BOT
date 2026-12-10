@@ -503,6 +503,10 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'bt10_013_unite_summon': return `${source.name}: ได้รับ สามัคคี จาก พี่ซี๊ด แก๊งขยะ — อัญเชิญ Avatar "แก๊งขยะ" ชื่อแตกต่างกันจากนรกสูงสุด 2 ใบ`;
     case 'bt10_032_hell_summon': return `${source.name}: ทิ้งมือ 1 ใบ อัญเชิญ "พี่ซี๊ด แก๊งขยะ" จากนรก`;
     case 'bt10_047_unite_wake': return `${source.name}: ได้รับ สามัคคี จาก พี่ซี๊ด แก๊งขยะ — เปลี่ยนสภาพ Avatar ใบนี้เป็นสภาพตื่น`;
+    case 'rm01_011_juti': return `${source.name}: จุติ ธรณีสูบ 5 ใบ นำ "อาวุธหุ่นนักรบผู้กล้า" จากนรกขึ้นมือ 1 ใบ`;
+    case 'rm01_011_mod_scout_mill': return `${source.name}: สอดแนม Deck ฝ่ายตรงข้าม 1 ใบ (Magic ลงนรก / อื่น ๆ ไว้ใต้ Deck)`;
+    case 'cc03_049_on_equip_destroy_magic': return `${source.name}: ทำลายการ์ดบน Magic Zone ฝ่ายตรงข้าม 1 ใบ`;
+    case 'cc03_049_attack_discard2_wake': return `${source.name}: ทิ้งการ์ดบนมือ 2 ใบ เปลี่ยนสภาพ Avatar ที่สวมใส่เป็นสภาพตื่น`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -877,7 +881,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
-      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal')) &&
+      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal' || effect.kind === 'rm01_011_mod_scout_mill')) &&
       !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza' || effect.kind === 'bt10_003_modal_search')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
@@ -899,7 +903,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'bt06_023_sac_mill_summon_bank' ||
         effect.kind === 'bt10_038_attack_banish_top2' ||
         effect.kind === 'bt12_016_hitter_summon' ||
-        effect.kind === 'cc03_019_mammoth_juti'))) ||
+        effect.kind === 'cc03_019_mammoth_juti' ||
+        effect.kind === 'rm01_011_juti'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword)))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
       !clause.timing.mode && !clause.timing.event && !clause.timing.frequency && !clause.recognizedInherentRule &&

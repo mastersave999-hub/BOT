@@ -7,8 +7,10 @@ import {
   getEffectiveCost,
   getOriginalOwnerId,
   getRemainingAvatarSlots,
+  hasUsedOncePerGame,
   moveCardBetweenZones,
   normalizeCardNameText,
+  recordOncePerGameUsage,
   validateAvatarSummonRules,
   validateAvatarZone,
   validateGameState,
@@ -326,7 +328,11 @@ export type EffectDefinition =
   | { kind: 'bt10_013_juti'; playerId: string; sourceInstanceId?: string; deckTargetId?: string }
   | { kind: 'bt10_013_unite_summon'; playerId: string; sourceInstanceId: string; supporterCardName?: string }
   | { kind: 'bt10_032_hell_summon'; playerId: string; sourceInstanceId: string; discardInstanceId?: string }
-  | { kind: 'bt10_047_unite_wake'; playerId: string; sourceInstanceId: string; supporterCardName?: string };
+  | { kind: 'bt10_047_unite_wake'; playerId: string; sourceInstanceId: string; supporterCardName?: string }
+  | { kind: 'rm01_011_juti'; playerId: string; sourceInstanceId?: string; hellTargetId?: string }
+  | { kind: 'rm01_011_mod_scout_mill'; playerId: string; sourceInstanceId: string }
+  | { kind: 'cc03_049_on_equip_destroy_magic'; playerId: string; sourceInstanceId: string; targetId?: string }
+  | { kind: 'cc03_049_attack_discard2_wake'; playerId: string; sourceInstanceId: string; discardInstanceIds?: string[] };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -3195,17 +3201,20 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (!player) return null;
     const isCritical = player.isCritical || player.lifeDeck.filter(card => card.isFaceUp).length >= 4;
     if (!isCritical) return null;
+    if (hasUsedOncePerGame(state, effect.playerId, 'BT11-024')) return null;
     const source = player.hand.find(card => card.instanceId === effect.sourceInstanceId);
     if (!source) return null;
+    // Strictly requires an attack targeting this defender's LIFE Card Zone (never an Avatar/Construct attack).
     const lifeAttacked =
       (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === effect.playerId) ||
-      (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' && state.reactionWindow.trigger.actorId !== effect.playerId &&
-        (!state.battleContext?.targetPlayerId || state.battleContext.targetPlayerId === effect.playerId)) ||
-      (state.reactionWindow?.trigger.type === 'ATTACK_DECLARED' && state.reactionWindow.trigger.actorId !== effect.playerId &&
-        (!state.battleContext || state.battleContext.targetType === 'LIFE'));
+      (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
+        state.reactionWindow.trigger.actorId !== effect.playerId &&
+        (!state.battleContext ||
+          (state.battleContext.targetType === 'LIFE' &&
+            (!state.battleContext.targetPlayerId || state.battleContext.targetPlayerId === effect.playerId))));
     if (!lifeAttacked) return null;
 
-    // Exile BT11-024 from hand, cancel the attack, and immediately end the opponent's turn.
+    // Exile BT11-024 from hand, cancel the attack, record 1/game usage, and immediately end the opponent's turn.
     const nextIndex = (() => {
       const eliminated = new Set(state.eliminatedPlayerIds ?? []);
       for (let offset = 1; offset <= state.playerOrder.length; offset += 1) {
@@ -3238,6 +3247,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     return recomputeContinuousEffects({
       ...state,
       players,
+      usedOncePerGameCards: recordOncePerGameUsage(state, effect.playerId, 'BT11-024'),
       battleContext: undefined,
       reactionWindow: undefined,
       currentTurnPlayerIndex: nextIndex,
@@ -8020,6 +8030,443 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         }
       }
     };
+  },
+  rm01_011_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'rm01_011_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceName = 'หุ่นนักรบผู้กล้าปีศาจ : อีวิลไมเกรน';
+    if (player.activeActionLocks?.blockAvatarMill) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_PREVENTED',
+            description: `${sourceName}: ติดสถานะห้าม ธรณีสูบ ของ Avatar — ไม่สามารถใช้ความสามารถ จุติ ได้`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    if (player.deck.length < 5) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_FIZZLED',
+            description: `${sourceName}: การ์ดใน Deck เหลือ ${player.deck.length} ใบ (น้อยกว่า 5 ใบ) — ไม่สามารถจ่าย Cost ธรณีสูบ 5 ใบได้`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    const afterMill = executeMillWithHooks(state, {
+      actorId: plan.actorId,
+      targetPlayerId: effect.playerId,
+      count: 5,
+      sourceCardName: sourceName
+    });
+    if (!afterMill) return null;
+    const updatedPlayer = afterMill.players[effect.playerId];
+    if (!updatedPlayer) return null;
+    const isHeroWeaponCard = (card: CardInstance): boolean => {
+      const name = card.nameOverride ?? card.card.name;
+      return name.includes('อาวุธหุ่นนักรบผู้กล้า') || name.includes('อาวุธนักรบผู้กล้า');
+    };
+    const matches = updatedPlayer.hell.filter(isHeroWeaponCard);
+    if (matches.length === 0) {
+      return {
+        ...afterMill,
+        eventLog: [
+          ...afterMill.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${sourceName}: จุติ ธรณีสูบ 5 ใบแล้ว แต่ไม่มี "อาวุธหุ่นนักรบผู้กล้า" ในนรก`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    if (effect.hellTargetId) {
+      const chosen = matches.find(c => c.instanceId === effect.hellTargetId);
+      if (!chosen) return null;
+      const moved = moveCardBetweenZones(afterMill, {
+        instanceId: chosen.instanceId,
+        actorId: plan.actorId,
+        destination: 'hand',
+        destinationPlayerId: getOriginalOwnerId(chosen),
+        effectMove: true,
+        cause: 'EFFECT',
+        sourceCardName: sourceName
+      });
+      if (!moved.ok) return null;
+      return {
+        ...moved.state,
+        eventLog: [
+          ...moved.state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${sourceName}: จุติ ธรณีสูบ 5 ใบ และนำ "${chosen.card.name}" จากนรกขึ้นมือ`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    const choice = beginHellChoice(afterMill, {
+      effectKind: 'recover_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: effect.playerId,
+      cardType: 'ANY',
+      names: [
+        { value: 'อาวุธหุ่นนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' },
+        { value: 'อาวุธนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' }
+      ],
+      destination: 'hand',
+      count: 1,
+      minSelect: 1,
+      maxSelect: 1
+    });
+    if (choice.ok) {
+      return {
+        ...choice.state,
+        eventLog: [
+          ...choice.state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${sourceName}: จุติ ธรณีสูบ 5 ใบ — เลือก "อาวุธหุ่นนักรบผู้กล้า" จากนรก 1 ใบขึ้นมือ`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    // Fallback when a milled card already opened a pending choice: recover the first eligible Hero Weapon cleanly.
+    const fallbackCard = matches[0];
+    const moved = moveCardBetweenZones(afterMill, {
+      instanceId: fallbackCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'hand',
+      destinationPlayerId: getOriginalOwnerId(fallbackCard),
+      effectMove: true,
+      cause: 'EFFECT',
+      sourceCardName: sourceName
+    });
+    if (!moved.ok) return afterMill;
+    return {
+      ...moved.state,
+      eventLog: [
+        ...moved.state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${sourceName}: จุติ ธรณีสูบ 5 ใบ และนำ "${fallbackCard.card.name}" จากนรกขึ้นมือ`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+  },
+  rm01_011_mod_scout_mill: ({ state, plan, effect }) => {
+    if (effect.kind !== 'rm01_011_mod_scout_mill') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const source = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!source || isCardAbilitiesBlanked(source, state.turnNumber)) return state;
+    if (player.activeActionLocks?.blockAvatarScout) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_PREVENTED',
+            description: `${source.card.name}: ติดสถานะห้าม สอดแนม ของ Avatar — ความสามารถไม่ทำงาน`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    const oppId = state.playerOrder.find(id => id !== effect.playerId && !(state.eliminatedPlayerIds ?? []).includes(id));
+    const opp = oppId ? state.players[oppId] : undefined;
+    if (!oppId || !opp || opp.deck.length === 0) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_FIZZLED',
+            description: `${source.card.name}: Deck ฝ่ายตรงข้ามไม่มีการ์ดให้สอดแนม`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    const topCard = opp.deck[0];
+    const baseSeq = state.gameEvents?.length ?? 0;
+    let next = appendGameEvents(state, [{
+      type: 'DECK_SCOUTED',
+      deckOwnerId: oppId,
+      viewerId: effect.playerId,
+      cardInstanceIds: [topCard.instanceId],
+      eventId: `${state.id}:${baseSeq}:rm01-011-scout:${topCard.instanceId}`
+    }]);
+
+    if (topCard.card.type === 'Magic') {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: topCard.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(topCard),
+        effectMove: true,
+        cause: 'EFFECT',
+        sourceCardName: source.card.name
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+      const postOpp = next.players[oppId];
+      if (postOpp && postOpp.deck.length === 0) {
+        next = appendGameEvents(next, [{
+          type: 'PLAYER_DECKED_OUT',
+          playerId: oppId,
+          eventId: `${next.id}:${next.gameEvents?.length ?? 0}:rm01-011-deckout:${oppId}`
+        }]);
+      }
+      return {
+        ...next,
+        eventLog: [
+          ...next.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${source.card.name}: สอดแนม Deck ของ ${opp.name} พบ Magic Card "${topCard.card.name}" — ส่งลงนรก`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+
+    // Non-Magic: place on the bottom of opponent's Deck without leaking card identity to public logs.
+    const currentOpp = next.players[oppId];
+    const remainingDeck = currentOpp.deck.filter(c => c.instanceId !== topCard.instanceId);
+    const placedBottomCard: CardInstance = { ...topCard, isFaceUp: false, isRested: false };
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [oppId]: {
+          ...currentOpp,
+          deck: [...remainingDeck, placedBottomCard]
+        }
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${source.card.name}: สอดแนม Deck ของ ${opp.name} 1 ใบ — ไม่ใช่ Magic Card นำไว้ใต้ Deck`,
+          actorId: plan.actorId
+        }
+      ],
+      ...(!next.pendingHandReveal && !next.pendingModalChoice && !next.pendingHellChoice && !next.pendingDeckChoice
+        ? {
+            pendingHandReveal: {
+              id: `${next.id}:${next.turnNumber}:${next.eventLog.length}:rm01-011-scout:${topCard.instanceId}`,
+              kind: 'DECK_SCOUT' as const,
+              viewerId: effect.playerId,
+              targetPlayerId: oppId,
+              sourceCardName: source.card.name,
+              subtitle: `ไม่ใช่ Magic Card — นำไว้ใต้ Deck ของ ${opp.name} แล้ว`,
+              cards: [topCard],
+              totalHandCount: 1,
+              turnNumber: next.turnNumber,
+              expectedRevision: next.stateRevision ?? 0
+            }
+          }
+        : {})
+    };
+    return next;
+  },
+  cc03_049_on_equip_destroy_magic: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc03_049_on_equip_destroy_magic') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceName = 'อาวุธหุ่นนักรบผู้กล้า "แคนเซอร์บลาสเตอร์"';
+    const oppMagicTargets: Array<{ ownerId: string; ownerName: string; card: CardInstance }> = [];
+    for (const pid of state.playerOrder) {
+      if (pid === effect.playerId) continue;
+      const opp = state.players[pid];
+      if (!opp) continue;
+      for (const card of opp.magicZone) {
+        oppMagicTargets.push({ ownerId: pid, ownerName: opp.name, card });
+      }
+    }
+    if (oppMagicTargets.length === 0) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${sourceName}: ฝ่ายตรงข้ามไม่มีการ์ดบน Magic Zone ให้ทำลาย`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+
+    const destroyEntry = (entry: { ownerId: string; ownerName: string; card: CardInstance }): GameState | null => {
+      const targeting = preventTargeting(state, plan.actorId, entry.card.instanceId, 'Magic', 'หุ่นยนต์');
+      if (targeting.prevented) {
+        return {
+          ...targeting.state,
+          eventLog: [
+            ...targeting.state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_PREVENTED',
+              description: `${sourceName}: "${entry.card.card.name}" ไม่สามารถตกเป็นเป้าความสามารถได้`,
+              actorId: plan.actorId
+            }
+          ]
+        };
+      }
+      const destroyed = moveCardBetweenZones(state, {
+        instanceId: entry.card.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(entry.card),
+        effectMove: true,
+        cause: 'EFFECT',
+        sourceCardName: sourceName
+      });
+      if (!destroyed.ok) return null;
+      return recomputeContinuousEffects({
+        ...destroyed.state,
+        eventLog: [
+          ...destroyed.state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'CARD_DESTROYED',
+            description: `${sourceName}: ทำลาย "${entry.card.card.name}" บน Magic Zone ของ ${entry.ownerName} ลงนรก`,
+            actorId: plan.actorId
+          }
+        ]
+      });
+    };
+
+    if (effect.targetId) {
+      const matched = oppMagicTargets.find(entry => entry.card.instanceId === effect.targetId);
+      if (!matched) return null;
+      return destroyEntry(matched);
+    }
+
+    if (oppMagicTargets.length === 1) {
+      return destroyEntry(oppMagicTargets[0]);
+    }
+
+    if (state.pendingModalChoice || state.pendingHellChoice || state.pendingDeckChoice) {
+      return destroyEntry(oppMagicTargets[0]);
+    }
+
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    const optionCardIds: Record<number, string> = {};
+    const options = oppMagicTargets.map((entry, idx) => {
+      const optionIndex = idx + 1;
+      optionCardIds[optionIndex] = entry.card.instanceId;
+      return {
+        index: optionIndex,
+        label: `ทำลาย "${entry.card.card.name}" (${entry.ownerName})`,
+        legal: true
+      };
+    });
+    options.push({
+      index: oppMagicTargets.length + 1,
+      label: 'ไม่ทำลาย (ข้าม)',
+      legal: true
+    });
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'CC03_049_DESTROY_OPPONENT_MAGIC',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: effect.playerId,
+        sourceCardInstanceId: effect.sourceInstanceId,
+        sourceCardName: sourceName,
+        promptLabel: `${sourceName}: เลือกทำลายการ์ดบน Magic Zone ฝ่ายตรงข้าม 1 ใบ`,
+        options,
+        optionCardIds,
+        expectedRevision
+      }
+    };
+  },
+  cc03_049_attack_discard2_wake: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc03_049_attack_discard2_wake') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const hostAvatar = player.avatarZone.find(av =>
+      av.attachedInstances.some(att => att.instanceId === effect.sourceInstanceId)
+    );
+    if (!hostAvatar || isCardAbilitiesBlanked(hostAvatar, state.turnNumber)) return null;
+    if (state.battleContext?.attackerInstanceId !== hostAvatar.instanceId) return null;
+    const discardIds = effect.discardInstanceIds ?? [];
+    if (discardIds.length !== 2 || new Set(discardIds).size !== 2) return null;
+    const discardCards = discardIds.map(id => player.hand.find(c => c.instanceId === id));
+    if (discardCards.some(c => !c)) return null;
+
+    let next = state;
+    for (const card of discardCards as CardInstance[]) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: card.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(card),
+        effectMove: true,
+        cause: 'PLAYER_ACTION'
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+    }
+
+    const postPlayer = next.players[effect.playerId];
+    if (!postPlayer) return null;
+    const updatedHost = postPlayer.avatarZone.find(av => av.instanceId === hostAvatar.instanceId);
+    if (!updatedHost) return null;
+    const readySuppressed = updatedHost.readySuppressTurn !== undefined && updatedHost.readySuppressTurn >= next.turnNumber;
+    return {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...postPlayer,
+          avatarZone: postPlayer.avatarZone.map(av =>
+            av.instanceId === hostAvatar.instanceId && !readySuppressed
+              ? { ...av, isRested: false }
+              : av
+          )
+        }
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: readySuppressed
+            ? `แคนเซอร์บลาสเตอร์: ทิ้งการ์ดบนมือ 2 ใบ แต่ "${hostAvatar.card.name}" ติดสถานะไม่สามารถเปลี่ยนเป็นสภาพตื่นได้`
+            : `แคนเซอร์บลาสเตอร์: ทิ้งการ์ดบนมือ 2 ใบ — เปลี่ยนสภาพ "${hostAvatar.card.name}" เป็นสภาพตื่น`,
+          actorId: plan.actorId
+        }
+      ]
+    };
   }
 };
 
@@ -8344,7 +8791,9 @@ export function resolveEffectPlan(
     effect.kind === 'prmo_140_juti' ||
     (effect.kind === 'prmo_153_juti' && !effect.targetAvatarId) ||
     (effect.kind === 'bt10_003_modal_search' && !effect.mode) ||
-    effect.kind === 'bt10_013_unite_summon'
+    effect.kind === 'bt10_013_unite_summon' ||
+    (effect.kind === 'rm01_011_juti' && !effect.hellTargetId) ||
+    (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId)
   );
   const events: import('./gameEvents').GameEvent[] = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -8370,7 +8819,9 @@ export function resolveEffectPlan(
       effect.kind === 'prmo_140_juti' ||
       (effect.kind === 'prmo_153_juti' && !effect.targetAvatarId) ||
       (effect.kind === 'bt10_003_modal_search' && !effect.mode) ||
-      effect.kind === 'bt10_013_unite_summon';
+      effect.kind === 'bt10_013_unite_summon' ||
+      (effect.kind === 'rm01_011_juti' && !effect.hellTargetId) ||
+      (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId);
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -8404,7 +8855,9 @@ export function resolveEffectPlan(
           effect.kind === 'prmo_140_juti' ||
           (effect.kind === 'prmo_153_juti' && !effect.targetAvatarId) ||
           (effect.kind === 'bt10_003_modal_search' && !effect.mode) ||
-          effect.kind === 'bt10_013_unite_summon') {
+          effect.kind === 'bt10_013_unite_summon' ||
+          (effect.kind === 'rm01_011_juti' && !effect.hellTargetId) ||
+          (effect.kind === 'cc03_049_on_equip_destroy_magic' && !effect.targetId)) {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,

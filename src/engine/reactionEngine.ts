@@ -10,6 +10,7 @@ import {
   getEffectiveCost,
   getOriginalOwnerId,
   getRemainingAvatarSlots,
+  hasUsedOncePerGame,
   isHospitalRestrictedThisTurn,
   moveCardBetweenZones,
   resolveExitPreventionChainEntry,
@@ -836,9 +837,45 @@ function hasEligibleReactiveFieldOrHandAbility(
     if (hasAwakeBodyguard) return true;
   }
 
-  // 2) Hand-activated LIFE_ATTACK responses (e.g. BT11-024 เพนกวิ้น ฮัท while Critical)
-  // Scoped to the defending player whose LIFE is actually being attacked in Ad-Mua.
-  if (trigger.type === 'LIFE_ATTACK' && isPotentialDefender && player.isCritical) {
+  // 1c) Attached attack-time activated abilities (e.g. CC03-049 แคนเซอร์บลาสเตอร์: discard 2 to wake attacking host)
+  if (
+    (trigger.type === 'ATTACK_DECLARED' || trigger.type === 'AVATAR_TARGETED' || trigger.type === 'LIFE_ATTACK') &&
+    trigger.actorId === playerId &&
+    state.currentPhase === 'BATTLE' &&
+    state.battleContext?.attackerInstanceId &&
+    player.hand.length >= 2
+  ) {
+    const attacker = player.avatarZone.find(av => av.instanceId === state.battleContext?.attackerInstanceId);
+    if (
+      attacker &&
+      (attacker.abilitiesBlankedUntilTurnNumber === undefined || attacker.abilitiesBlankedUntilTurnNumber < state.turnNumber)
+    ) {
+      const hasReadyCancerBlaster = attacker.attachedInstances.some(att => {
+        const parsed = parseCardText(att.card);
+        if (parsed.status !== 'PARSED_READY') return false;
+        const activatedClauses = att.registeredActivatedAbilities?.length
+          ? att.registeredActivatedAbilities
+          : parsed.clauses.filter(c => c.timing.mode === 'ACTIVATED');
+        return activatedClauses.some((clause, abilityIndex) => {
+          if (!clause.effects.some(effect => effect.kind === 'cc03_049_attack_discard2_wake')) return false;
+          const usageKey = `${state.turnNumber}:${playerId}:${att.instanceId}:card-text:${abilityIndex}`;
+          return !state.triggerUsage?.includes(usageKey);
+        });
+      });
+      if (hasReadyCancerBlaster) return true;
+    }
+  }
+
+  // 2) Hand-activated LIFE_ATTACK responses (e.g. BT11-024 เพนกวิ้น ฮัท while Critical, once per game per player)
+  // Scoped strictly to the defending player whose LIFE Card Zone is actually being attacked.
+  const isCriticalPlayer = player.isCritical || player.lifeDeck.filter(card => card.isFaceUp).length >= 4;
+  if (
+    trigger.type === 'LIFE_ATTACK' &&
+    isPotentialDefender &&
+    isCriticalPlayer &&
+    (!state.battleContext || state.battleContext.targetType === 'LIFE') &&
+    !hasUsedOncePerGame(state, playerId, 'BT11-024')
+  ) {
     const hasLifeHandAbility = player.hand.some(card => {
       if (card.card.type !== 'Avatar') return false;
       const parsed = parseCardText(card.card);

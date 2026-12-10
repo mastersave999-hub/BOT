@@ -58,6 +58,8 @@ import { executeAstClause } from './astEngineAdapter';
 import { peekRuntimeCompileStatus } from './runtimeFallback';
 import { eliminateDeckedOutPlayers, eliminatePlayer, executeDrawPhase, finishEndPhaseTurn, nextPhaseAfterMain, transitionGamePhase } from '../turnEngine';
 import { applyMulligan } from '../mulligan';
+import { appendGameEvents, type GameEvent } from '../gameEvents';
+import { dispatchTriggersForEvent } from '../triggerEngine';
 
 /**
  * Phase A+B of the Hybrid AI Opponent plan: a pure, deterministic AI driver.
@@ -838,6 +840,35 @@ function runAiReactionStep(state: GameState, aiPlayerId: string): AiStepOutcome 
         }
       }
     }
+    // Check attached attack-time activated abilities (e.g. CC03-049 แคนเซอร์บลาสเตอร์) when AI is attacking with spare hand cards.
+    const attackingId = state.battleContext?.attackerInstanceId;
+    const attackingHost = attackingId ? ai.avatarZone.find(av => av.instanceId === attackingId) : undefined;
+    if (attackingHost && attackingHost.isRested && ai.hand.length >= 3) {
+      for (const att of attackingHost.attachedInstances) {
+        const abilities = deriveLegalActivatedAbilities(state, aiPlayerId, att, 'attached').filter(ab => ab.canActivate);
+        for (const ab of abilities) {
+          if (ab.costSpec?.kind === 'discard_from_hand' && ab.costSpec.minCount === 2 && ai.hand.length >= 3) {
+            const context: CardValueContext = { state, aiPlayerId };
+            const discardIds = [...ai.hand]
+              .sort((a, b) => endPhaseDiscardKeepScore(a, context) - endPhaseDiscardKeepScore(b, context))
+              .slice(0, 2)
+              .map(c => c.instanceId);
+            const activated = activateRegisteredCardTextAbility(state, att.instanceId, ab.abilityIndex, {
+              actorId: aiPlayerId,
+              costInstanceIds: discardIds
+            });
+            if (activated.ok) {
+              const logs = [`${ai.name} สั่งใช้ "${att.card.name}" ทิ้งการ์ด 2 ใบเพื่อเปลี่ยน "${attackingHost.card.name}" เป็นสภาพตื่น`];
+              return {
+                kind: 'APPLIED',
+                state: appendEventLog(recomputeContinuousAuras(activated.state), logs, 'ABILITY', aiPlayerId),
+                logs
+              };
+            }
+          }
+        }
+      }
+    }
   }
   const passed = passReactionPriority(state, aiPlayerId);
   if (!passed.ok) {
@@ -1366,7 +1397,7 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
       if (subtype === 'Modification') {
         const currentActor = nextState.players[aiPlayerId];
         const target = currentActor?.avatarZone.find(avatar => avatar.instanceId === action.targetAvatarId);
-        if (!currentActor || !target || !checkModificationEquip(action.sourceCard.card, target.card).legal) {
+        if (!currentActor || !target || !checkModificationEquip(action.sourceCard.card, target.card, target).legal) {
           nextState = sendResolvedMagicToHell(nextState, aiPlayerId, action.sourceCard);
           logs.push(`${action.sourceCard.card.name}: ไม่มี Avatar เป้าหมายที่สวมใส่ได้ — การ์ดลงนรก`);
           break;
@@ -1389,6 +1420,16 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
         nextState = recomputeContinuousAuras(nextState);
         const equipLog = `${ai.name} สวมใส่ "${action.sourceCard.card.name}" ให้กับ "${target.card.name}"`;
         nextState = appendEventLog(nextState, [equipLog], 'EQUIP', aiPlayerId);
+        const modPlayedEvent: GameEvent = {
+          type: 'MAGIC_PLAYED',
+          instanceId: attachedMod.instanceId,
+          playerId: aiPlayerId,
+          subtype: 'Modification',
+          cardName: attachedMod.card.name,
+          eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:ai-mod-equip:${attachedMod.instanceId}`
+        };
+        nextState = appendGameEvents(nextState, [modPlayedEvent]);
+        nextState = dispatchTriggersForEvent(nextState, modPlayedEvent);
         logs.push(equipLog);
         break;
       }
@@ -1859,7 +1900,18 @@ export function applyHandAction(
       };
       nextState = recomputeContinuousAuras(nextState);
       const logs = [`${aiName} สวมใส่ "${handCard.card.name}" ให้กับ "${target.card.name}"`];
-      return { state: appendEventLog(nextState, logs, 'EQUIP', aiPlayerId), logs };
+      nextState = appendEventLog(nextState, logs, 'EQUIP', aiPlayerId);
+      const modPlayedEvent: GameEvent = {
+        type: 'MAGIC_PLAYED',
+        instanceId: handCard.instanceId,
+        playerId: aiPlayerId,
+        subtype: 'Modification',
+        cardName: handCard.card.name,
+        eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:ai-mod-equip:${handCard.instanceId}`
+      };
+      nextState = appendGameEvents(nextState, [modPlayedEvent]);
+      nextState = dispatchTriggersForEvent(nextState, modPlayedEvent);
+      return { state: nextState, logs };
     }
 
     // Normal Magic (React timing is handled by the reaction policy instead).

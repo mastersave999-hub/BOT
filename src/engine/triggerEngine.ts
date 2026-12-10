@@ -48,6 +48,8 @@ export interface TriggerAbility {
   requiresPaidCost?: boolean;
   requiresDestroyedDefender?: boolean;
   requiresConstructDestroyed?: boolean;
+  requiresMagicSubtype?: import('./types').MagicSubtype;
+  requiresHeroWeaponMagic?: boolean;
   phase?: import('./types').Phase;
   /** Optional explicit zone whitelist (e.g. when printed text permits triggering from Magic Zone or Hell). */
   allowedZones?: TriggerSourceZone[];
@@ -262,12 +264,15 @@ function matchesTriggerPredicates(
     | 'requiresPaidCost'
     | 'requiresDestroyedDefender'
     | 'requiresConstructDestroyed'
+    | 'requiresMagicSubtype'
+    | 'requiresHeroWeaponMagic'
     | 'phase'
     | 'allowedZones'
   >,
   event: GameEvent,
   actorId: string | undefined,
-  subjectId: string | undefined
+  subjectId: string | undefined,
+  state?: GameState
 ): boolean {
   if (predicates.eventType !== event.type) return false;
   if (predicates.sourceInstanceId && predicates.sourceInstanceId !== source.instanceId) return false;
@@ -296,6 +301,27 @@ function matchesTriggerPredicates(
   if (predicates.requiresPaidCost && !(event.type === 'AVATAR_SUMMONED' && event.paidCost === true)) return false;
   if (predicates.requiresDestroyedDefender && !(event.type === 'BATTLE_ENDED' && event.destroyedDefender === true)) return false;
   if (predicates.requiresConstructDestroyed && !(event.type === 'CONSTRUCT_LEFT' && event.destroyed === true)) return false;
+  if (predicates.requiresMagicSubtype && !(event.type === 'MAGIC_PLAYED' && event.subtype === predicates.requiresMagicSubtype)) return false;
+  if (predicates.requiresHeroWeaponMagic) {
+    if (event.type !== 'MAGIC_PLAYED') return false;
+    let magicName = event.cardName;
+    if (!magicName && state) {
+      for (const pid of state.playerOrder) {
+        const p = state.players[pid];
+        if (!p) continue;
+        const found =
+          p.magicZone.find(c => c.instanceId === event.instanceId) ??
+          p.avatarZone.flatMap(a => a.attachedInstances).find(c => c.instanceId === event.instanceId) ??
+          p.hell.find(c => c.instanceId === event.instanceId);
+        if (found) {
+          magicName = found.nameOverride ?? found.card.name;
+          break;
+        }
+      }
+    }
+    const isHeroWeapon = Boolean(magicName && (magicName.includes('อาวุธหุ่นนักรบผู้กล้า') || magicName.includes('อาวุธนักรบผู้กล้า')));
+    if (!isHeroWeapon) return false;
+  }
   if (predicates.phase && !((event.type === 'PHASE_STARTED' || event.type === 'PHASE_ENDED') && event.phase === predicates.phase)) return false;
   return true;
 }
@@ -331,7 +357,7 @@ export function collectTriggers(state: GameState, event: GameEvent, options?: Tr
     if (event.type === 'AVATAR_DESTROYED' && event.instanceId === source.instanceId && event.wasAbilitiesBlanked) return [];
     if (wasDestroyedInThisBattle(source, event)) return [];
     return triggerAbilitiesForEvent(state, source, event, options)
-      .filter(ability => matchesTriggerPredicates(source, zone, ability, event, actorId, subjectId))
+      .filter(ability => matchesTriggerPredicates(source, zone, ability, event, actorId, subjectId, state))
       .map(ability => ({ ability, source, controllerId: source.controllerId, event }));
   });
 }

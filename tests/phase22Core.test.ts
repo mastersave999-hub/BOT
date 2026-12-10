@@ -306,7 +306,8 @@ describe('Phase 2.2 core rules and infrastructure', () => {
     expect(result.ok).toBe(true);
     expect(result.state.players.p1.hand.map(card => card.instanceId)).toEqual(['h2', 'h3', 'h4', 'h5', 'h6', 'h7', 'h8']);
     expect(result.state.players.p1.hell.map(card => card.instanceId)).toEqual(['h0', 'h1']);
-    expect(result.state.players.p1.hell[1]).toMatchObject({ ownerId: 'p1', controllerId: 'p2' });
+    // Rulebook v3.2: moving any card to owner's Hell resets controllerId to originalOwnerId.
+    expect(result.state.players.p1.hell[1]).toMatchObject({ ownerId: 'p1', originalOwnerId: 'p1', controllerId: 'p1' });
     expect(result.state.pendingEndPhaseDiscardPlayerId).toBeUndefined();
     expect(discardToHandLimit(result.state, 'p1', ['h2', 'h3'], result.state.stateRevision, 'discard-once').reason).toMatch(/Duplicate/);
     const nextTurn = finishEndPhaseTurn(result.state);

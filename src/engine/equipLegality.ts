@@ -110,7 +110,9 @@ export function checkModificationEquip(
   const valid =
     controllerOk &&
     (!restriction.names?.length || restriction.names.some(name => candidateNames.some(candidate => name.quoted
-      ? (matchesQuotedWordSequence(candidate, name.value) || (name.value === 'ทหาร' && candidate.includes('ทหาร')))
+      ? (matchesQuotedWordSequence(candidate, name.value) ||
+        (name.value === 'ทหาร' && candidate.includes('ทหาร')) ||
+        (name.value === 'ผู้กล้า' && candidate.includes('ผู้กล้า')))
       : candidate.trim() === name.value))) &&
     (!restriction.symbol || effectiveSymbol.includes(restriction.symbol) ||
       // Printed "เครื่องจักร" (KD04-014/015) is the machine Symbol stored as "หุ่นยนต์".

@@ -678,7 +678,8 @@ export interface PendingModalChoice {
     | 'CC01_050_DISCARD_HAND'
     | 'CC01_050_SUMMON_MAGIC_ZONE'
     | 'PRMO_153_TARGET'
-    | 'BT10_003_CHOICE';
+    | 'BT10_003_CHOICE'
+    | 'CC03_049_DESTROY_OPPONENT_MAGIC';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -893,6 +894,19 @@ export interface GameState {
   gameEvents?: Array<{ sequence: number; event: import('./gameEvents').GameEvent }>;
   /** Turn-scoped keys for structured once-per-turn triggered abilities. */
   triggerUsage?: string[];
+  /** Match-scoped once-per-game ability usage per player (e.g. BT11-024 เพนกวิ้น ฮัท 1/game cap). */
+  usedOncePerGameCards?: Record<string, string[]>;
+  /** Most recent authoritative deterministic d6 roll (e.g. KD04-014 ไบโพล่า ชิลด์) for UI/multiplayer sync. */
+  lastDiceRoll?: {
+    value: number;
+    actorId: string;
+    sourceCardName: string;
+    sourceInstanceId: string;
+    targetInstanceId?: string;
+    succeeded: boolean;
+    turnNumber: number;
+    eventId: string;
+  };
   /** Per-turn execution caps prevent EACH_EVENT triggers from creating unbounded loops. */
   triggerLoopCounts?: Record<string, number>;
   /** Event ids already fully dispatched to triggers, preventing duplicate/reentrant loops. */

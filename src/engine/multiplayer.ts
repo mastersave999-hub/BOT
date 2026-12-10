@@ -594,7 +594,11 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
     const removedIds = removedCards.map(card => card.instanceId);
     const cardsInHell = Object.values(incoming.players).flatMap(player => player.hell);
     if (incomingOutgoingPlayer?.hand.length !== 7 || removedIds.length !== outgoingPlayer.hand.length - 7 || removedCards.some(card =>
-      !cardsInHell.some(moved => moved.instanceId === card.instanceId && moved.ownerId === card.ownerId && moved.controllerId === card.controllerId)
+      !cardsInHell.some(moved =>
+        moved.instanceId === card.instanceId &&
+        moved.ownerId === card.ownerId &&
+        moved.controllerId === (card.originalOwnerId ?? card.ownerId)
+      )
     )) return false;
   }
   const firstPlayerFirstTurn = previous.turnNumber === 1 && activePlayerId === previous.playerOrder[0];

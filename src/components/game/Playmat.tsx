@@ -94,6 +94,7 @@ import { activateRegisteredCardTextAbility } from '../../engine/cardTextAdapter'
 import { calculateNetPower } from '../../engine/layers';
 import { checkModificationEquip } from '../../engine/equipLegality';
 import { appendGameEvents, subscribeGameEvents, type GameEvent } from '../../engine/gameEvents';
+import { END_PHASE_DISCARD_TIMEOUT_MESSAGE_TH, startEndPhaseDiscardTimeoutGuard } from '../../engine/endPhaseDiscardGuard';
 import { applySummonCostHooks, beginEndPhaseDiscard, declineExitPrevention, discardToHandLimit, moveCardBetweenZones, recordMagicTypeUsage, useExitPrevention, validateAvatarZone, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, getSummonSlotCount, insertAvatarAtSlot } from '../../engine/gameRules';
 import {
   getEffectiveGemValue,
@@ -1194,6 +1195,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
     const player = state.players[meId];
     if (!player) return null;
     if (player.avatarZone.some(c => c.instanceId === cardInstanceId)) return 'avatarZone';
+    if (player.avatarZone.some(av => av.attachedInstances.some(att => att.instanceId === cardInstanceId))) return 'attached';
     if (player.constructZone.some(c => c.instanceId === cardInstanceId)) return 'constructZone';
     if (player.magicZone.some(c => c.instanceId === cardInstanceId)) return 'magicZone';
     if (player.hand.some(c => c.instanceId === cardInstanceId)) return 'hand';
@@ -1281,6 +1283,14 @@ export const Playmat: React.FC<PlaymatProps> = ({
       setSubmittedDiscardRevision(null);
     }
   }, [gameState.pendingEndPhaseDiscardPlayerId, gameState.pendingEndPhaseDiscardRevision, gameState.reactionWindow, isMyTurn, meId, submittedDiscardRevision]);
+
+  useEffect(() => {
+    if (!link || isHost || !isSubmittingEndPhaseDiscard) return;
+    return startEndPhaseDiscardTimeoutGuard(() => {
+      setSubmittedDiscardRevision(null);
+      showNotification(END_PHASE_DISCARD_TIMEOUT_MESSAGE_TH);
+    });
+  }, [isHost, isSubmittingEndPhaseDiscard, link]);
 
   const activeChoiceRevision =
     gameState.pendingModalChoice?.authorizedViewerId === meId
@@ -1442,6 +1452,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
             ? [
                 ...senderPlayer.hand,
                 ...senderPlayer.avatarZone,
+                ...senderPlayer.avatarZone.flatMap(av => av.attachedInstances),
                 ...senderPlayer.magicZone,
                 ...senderPlayer.constructZone,
                 ...senderPlayer.hell,
@@ -3072,7 +3083,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
     }
     if (outcome.handledPrompt) return;
     setGameState(openAvatarSummonedWindowForNewAvatars(gameState, outcome.state));
-    showNotification(`สั่งใช้ความสามารถ "${cardLabel}" สำเร็จ`);
+    if (sourceCard.card.printId === 'BT11-024') {
+      showNotification('ขอเทิร์นนึง! ยกเลิกการโจมตีและจบเทิร์นฝ่ายตรงข้ามทันที');
+    } else {
+      showNotification(`สั่งใช้ความสามารถ "${cardLabel}" สำเร็จ`);
+    }
   };
 
   const startActivateEngineAbility = (sourceCard: CardInstance, ability: LegalActivatedAbility) => {
@@ -3664,6 +3679,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
         };
         nextState = recomputeContinuousAuras(nextState);
         nextState = appendLogs(nextState, [`🛡️ สวมใส่ "${action.sourceCard.card.name}" ให้กับ "${targetAvatar.card.name}"`], 'EQUIP', action.actorId);
+        const modPlayedEvent: GameEvent = {
+          type: 'MAGIC_PLAYED',
+          instanceId: attachedMod.instanceId,
+          playerId: action.actorId,
+          subtype: 'Modification',
+          cardName: attachedMod.card.name,
+          eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:mod-equip:${attachedMod.instanceId}`
+        };
+        nextState = appendGameEvents(nextState, [modPlayedEvent]);
+        nextState = dispatchTriggersForEvent(nextState, modPlayedEvent);
         setGameState(nextState);
         const modClassification = classifyCard(action.sourceCard.card);
         if (activeRuleMode === 'HYBRID' && action.actorId === meId && modClassification.status !== 'VERIFIED_WORKING' && shouldAttemptAiResolution(action.sourceCard.card)) {
@@ -4666,6 +4691,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
     if (pendingEndPhaseDiscards !== null) return;
     if (gameState.reactionWindow) {
       if (gameState.reactionWindow.priorityPlayerId === meId) {
+        if (!gameState.reactionWindow.pendingReaction) {
+          const readyHandAbility = deriveLegalActivatedAbilities(gameState, meId, handCard, 'hand').find(ab => ab.canActivate);
+          if (readyHandAbility) {
+            startActivateEngineAbility(handCard, readyHandAbility);
+            return;
+          }
+        }
         handleReactionCard(handCard);
       } else {
         setInspectedCard(handCard);
@@ -5359,6 +5391,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
           [`🛡️ สวมใส่ "${liveHandCard.card.name}" ให้กับ "${avatar.card.name}"`],
           'EQUIP'
         );
+        const modPlayedEvent: GameEvent = {
+          type: 'MAGIC_PLAYED',
+          instanceId: stagedMagic.instanceId,
+          playerId: meId,
+          subtype: 'Modification',
+          cardName: stagedMagic.card.name,
+          eventId: `${nextState.id}:${nextState.gameEvents?.length ?? 0}:mod-equip:${stagedMagic.instanceId}`
+        };
+        nextState = appendGameEvents(nextState, [modPlayedEvent]);
+        nextState = dispatchTriggersForEvent(nextState, modPlayedEvent);
         setGameState(nextState);
         setPendingAbility(null);
         const modClassification = classifyCard(liveHandCard.card);
@@ -6688,11 +6730,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
         const isMyPriority = rw.priorityPlayerId === meId && !rw.pendingReaction;
         const eligibleReactCards = isMyPriority ? getEligibleReactionCards(gameState, meId) : [];
         const reactiveFieldAbilities = isMyPriority
-          ? me.avatarZone.flatMap(avatar =>
-              deriveLegalActivatedAbilities(gameState, meId, avatar, 'avatarZone')
+          ? me.avatarZone.flatMap(avatar => [
+              ...deriveLegalActivatedAbilities(gameState, meId, avatar, 'avatarZone')
                 .filter(ab => ab.canActivate)
-                .map(ab => ({ card: avatar, ability: ab }))
-            )
+                .map(ab => ({ card: avatar, ability: ab })),
+              ...avatar.attachedInstances.flatMap(att =>
+                deriveLegalActivatedAbilities(gameState, meId, att, 'attached')
+                  .filter(ab => ab.canActivate)
+                  .map(ab => ({ card: att, ability: ab }))
+              )
+            ])
           : [];
         const reactiveHandAbilities = isMyPriority
           ? me.hand.flatMap(handCard =>
@@ -7707,16 +7754,24 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 const eligibleReactionIds = gameState.reactionWindow?.priorityPlayerId === meId && !gameState.reactionWindow.pendingReaction
                   ? new Set(getEligibleReactionCards(gameState, meId).map(c => c.instanceId))
                   : null;
+                const eligibleHandAbilityIds = gameState.reactionWindow?.priorityPlayerId === meId && !gameState.reactionWindow.pendingReaction
+                  ? new Set(
+                      me.hand
+                        .filter(c => deriveLegalActivatedAbilities(gameState, meId, c, 'hand').some(ab => ab.canActivate))
+                        .map(c => c.instanceId)
+                    )
+                  : null;
                 return me.hand.map((handCard, handIndex) => {
                 const center = (me.hand.length - 1) / 2;
                 const offset = handIndex - center;
                 const isSelected = selectedHandCardId === handCard.instanceId;
                 const isMulliganPicked = isMulliganPending && mulliganSelection.includes(handCard.instanceId);
                 const isReactionPlayable = !!eligibleReactionIds?.has(handCard.instanceId);
+                const isHandAbilityPlayable = !!eligibleHandAbilityIds?.has(handCard.instanceId);
                 return (
                   <div
                     key={handCard.instanceId}
-                    className={`bot-hand-card relative shrink-0 ${isSelected ? 'is-selected sketch-hand-glow' : ''} ${isMulliganPicked || isReactionPlayable ? 'sketch-hand-glow' : ''}`}
+                    className={`bot-hand-card relative shrink-0 ${isSelected ? 'is-selected sketch-hand-glow' : ''} ${isMulliganPicked || isReactionPlayable || isHandAbilityPlayable ? 'sketch-hand-glow' : ''}`}
                     style={{
                       ['--fan-rot' as string]: `${(offset * 2.0).toFixed(2)}deg`,
                       ['--fan-y' as string]: `${(Math.abs(offset) * 2).toFixed(1)}px`,
@@ -7727,9 +7782,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     {isMulliganPicked && (
                       <span className="absolute right-0.5 top-0.5 z-10 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950">เปลี่ยน</span>
                     )}
-                    {isReactionPlayable && (
+                    {isHandAbilityPlayable ? (
+                      <span className="pointer-events-none absolute right-0.5 top-0.5 z-10 rounded bg-cyan-400 px-1 text-[8px] font-black text-slate-950 shadow">สั่งใช้</span>
+                    ) : isReactionPlayable ? (
                       <span className="pointer-events-none absolute right-0.5 top-0.5 z-10 rounded bg-amber-400 px-1 text-[8px] font-black text-slate-950 shadow">ตอบโต้</span>
-                    )}
+                    ) : null}
                     <CardView
                       cardInstance={handCard}
                       size="hand"
