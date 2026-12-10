@@ -1123,10 +1123,61 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   const logs: string[] = [];
   let destroyedAttacker = false;
   let destroyedDefender = false;
+  const destroyedDefenders: CardInstance[] = [];
   const attackerWasBlanked = isCardAbilitiesBlanked(currentAttacker, next.turnNumber);
   const defenderWasBlanked = resolvedTarget ? isCardAbilitiesBlanked(resolvedTarget, next.turnNumber) : false;
+  const battleAllOpponentAvatarsActive = Boolean(
+    !attackerWasBlanked &&
+    (currentAttacker.grantedBattleAllOpponentAvatarsUntilTurnNumber ?? -1) >= next.turnNumber &&
+    (next.players[targetPlayerId]?.avatarZone.length ?? 0) > 0
+  );
+  const isAvatarCombat = battleAllOpponentAvatarsActive || (redirected.target.type === 'AVATAR' && Boolean(resolvedTarget));
 
-  if (redirected.target.type === 'CONSTRUCT' && resolvedTarget) {
+  if (battleAllOpponentAvatarsActive) {
+    const allOpponentAvatars = [...(next.players[targetPlayerId]?.avatarZone ?? [])];
+    logs.push(`${currentAttacker.card.name}: ต่อสู้กับ Avatar บน Avatar Zone ฝ่ายตรงข้ามทุกใบพร้อมกัน (${allOpponentAvatars.length} ใบ)`);
+    let attackerDefeatedBy: CardInstance | undefined;
+    const defeatedDefenders: CardInstance[] = [];
+    for (const oppAvatar of allOpponentAvatars) {
+      const combat = resolveAvatarCombat(currentAttacker, oppAvatar, attackPower, next.turnNumber);
+      logs.push(...combat.events);
+      if (combat.attackerDestroyed && !attackerDefeatedBy) {
+        attackerDefeatedBy = oppAvatar;
+      }
+      if (combat.defenderDestroyed) {
+        defeatedDefenders.push(oppAvatar);
+      }
+    }
+    const defeated: Array<{ avatar: CardInstance; isAttacker: boolean; destroyerCard: CardInstance }> = [
+      ...(attackerDefeatedBy ? [{ avatar: currentAttacker, isAttacker: true, destroyerCard: attackerDefeatedBy }] : []),
+      ...defeatedDefenders.map(av => ({ avatar: av, isAttacker: false, destroyerCard: currentAttacker }))
+    ];
+    for (const entry of defeated) {
+      const destroyerActorId = entry.isAttacker ? targetPlayerId : attackerPlayerId;
+      const moved = moveCardBetweenZones(next, {
+        instanceId: entry.avatar.instanceId,
+        actorId: destroyerActorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(entry.avatar),
+        effectMove: true,
+        cause: 'COMBAT',
+        sourceCardName: entry.destroyerCard.nameOverride ?? entry.destroyerCard.card.name,
+        preventionContext: { attackerPower: attackPower }
+      });
+      if (!moved.ok) return { ok: false, state, events: [], reason: moved.reason };
+      next = moved.state;
+      const wasDestroyed = moved.state.players[getOriginalOwnerId(entry.avatar)]?.hell.some(
+        card => card.instanceId === entry.avatar.instanceId
+      ) ?? false;
+      if (!wasDestroyed) continue;
+      if (entry.isAttacker) {
+        destroyedAttacker = true;
+      } else {
+        destroyedDefender = true;
+        destroyedDefenders.push(entry.avatar);
+      }
+    }
+  } else if (redirected.target.type === 'CONSTRUCT' && resolvedTarget) {
     const constructPower = calculateNetPower(resolvedTarget);
     if (attackPower > constructPower) {
       const moved = moveCardBetweenZones(next, {
@@ -1182,7 +1233,10 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
       const wasDestroyed = moved.state.players[getOriginalOwnerId(avatar)]?.hell.some(card => card.instanceId === avatar.instanceId) ?? false;
       if (!wasDestroyed) continue;
       if (avatar.instanceId === currentAttacker.instanceId) destroyedAttacker = true;
-      if (avatar.instanceId === resolvedTarget.instanceId) destroyedDefender = true;
+      if (avatar.instanceId === resolvedTarget.instanceId) {
+        destroyedDefender = true;
+        destroyedDefenders.push(resolvedTarget);
+      }
     }
   } else {
     const defender = structuredClone(next.players[targetPlayerId]);
@@ -1219,7 +1273,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   // "กระบองแสง คทาวุธ" (BT05-065): wake attacker when it destroyed an opponent Avatar
   // and the opponent still controls at least 1 Avatar (respecting ready suppression).
   // Rule Book p.23: attacking a Construct does not count as combat.
-  if (redirected.target.type === 'AVATAR' && destroyedDefender && !destroyedAttacker) {
+  if (isAvatarCombat && destroyedDefender && !destroyedAttacker) {
     const survivingAttacker = findAvatar(next, currentAttacker.instanceId)?.avatar;
     const oppStillHasAvatar = (next.players[targetPlayerId]?.avatarZone.length ?? 0) > 0;
     const suppressed = survivingAttacker?.readySuppressTurn !== undefined && survivingAttacker.readySuppressTurn >= next.turnNumber;
@@ -1330,7 +1384,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
 
   // "ทะลุบ้านทะลุโกศ" (BT09-061): if the watched Avatar destroyed an opponent Avatar in
   // combat, reveal the opponent's top face-down LIFE card.
-  if (redirected.target.type === 'AVATAR') {
+  if (isAvatarCombat) {
     for (const watcher of context.battleWinLifeFlipWatchers ?? []) {
       const wonCombat =
         (watcher.watchedAvatarId === currentAttacker.instanceId && destroyedDefender) ||
@@ -1375,7 +1429,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
 
   // "แบงค์ผู้พิชิต" (BT06-022): >= 7 distinct-named "แบงค์" Avatars in controller's Hell:
   // when this Avatar destroys an opponent's Avatar in battle, flip 1 opponent LIFE card face-up.
-  if (redirected.target.type === 'AVATAR' && destroyedDefender && !attackerWasBlanked) {
+  if (isAvatarCombat && destroyedDefender && !attackerWasBlanked) {
     const isBt06022 = currentAttacker.card.printId === 'BT06-022' ||
       /7\s*ชื่อ\s*อัตโนมัติ\s*เมื่อ\s*Avatar\s*ใบนี้\s*ทำลาย\s*Avatar\s*ของฝ่ายตรงข้ามจากการต่อสู้สำเร็จ\s*:\s*หงาย\s*LIFE Card\s*ฝ่ายตรงข้าม\s*1\s*ใบ/.test(currentAttacker.card.mainEffect ?? '');
     const distinctBankCount = countDistinctNamedAvatarsInHell(state, attackerPlayerId, 'แบงค์');
@@ -1415,6 +1469,80 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     }
   }
 
+  // KD04-001 ("ราชันย์หุ่นนักรบผู้กล้า : คริติคอล ไมเกรน") Option 2:
+  // Granted until EOT: "อัตโนมัติ เมื่อ Avatar ใบนี้ทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้ : ทำความเสียหายต่อ LIFE Card ฝ่ายตรงข้าม 1 ครั้ง"
+  const applyGrantedBattleKillLifeDamage = (
+    currentState: GameState,
+    killer: CardInstance,
+    killerControllerId: string,
+    victimPlayerId: string,
+    suffix: string
+  ): GameState => {
+    let updated = currentState;
+    const victim = updated.players[victimPlayerId];
+    if (!victim) return updated;
+    const topIndex = victim.lifeDeck.findIndex(card => !card.isFaceUp);
+    if (topIndex === -1) {
+      // All LIFE cards were already face-up → 1 LIFE damage is lethal!
+      updated = appendGameEvents(updated, [
+        { type: 'DAMAGE_DEALT', amount: 1, sourceId: killer.instanceId, targetPlayerId: victimPlayerId, actorId: killerControllerId, eventId: `${eventIdBase}:kd04-001-dmg-dealt:${suffix}` },
+        { type: 'DAMAGE_TAKEN', amount: 1, sourceId: killer.instanceId, targetPlayerId: victimPlayerId, actorId: killerControllerId, eventId: `${eventIdBase}:kd04-001-dmg-taken:${suffix}` }
+      ]);
+      if (!updated.winnerId && updated.mode === 'DUEL') {
+        updated = { ...updated, winnerId: killerControllerId };
+      }
+      logs.push(`${killer.card.name}: ทำลาย Avatar จากการต่อสู้ → ทำความเสียหายต่อ LIFE Card ของ ${victim.name} (LIFE หงายครบแล้ว — ปิดเกม!)`);
+      return updated;
+    }
+    const topLife = victim.lifeDeck[topIndex];
+    const updatedLifeDeck = victim.lifeDeck.map((card, idx) => (idx === topIndex ? { ...card, isFaceUp: true } : card));
+    const allFaceUp = updatedLifeDeck.every(card => card.isFaceUp);
+    const triggersNextMain = !/ถูกหงายจากการโจมตี/.test(topLife.card.mainEffect ?? '');
+    updated = {
+      ...updated,
+      players: {
+        ...updated.players,
+        [victimPlayerId]: {
+          ...victim,
+          lifeDeck: updatedLifeDeck,
+          isCritical: victim.isCritical || allFaceUp,
+          ...(triggersNextMain
+            ? { pendingLifeEffects: [...(victim.pendingLifeEffects ?? []), topLife.instanceId] }
+            : {})
+        }
+      }
+    };
+    updated = appendGameEvents(updated, [
+      { type: 'LIFE_REVEALED', instanceId: topLife.instanceId, playerId: victimPlayerId, actorId: killerControllerId, eventId: `${eventIdBase}:kd04-001-life:${suffix}:${topLife.instanceId}` },
+      { type: 'DAMAGE_DEALT', amount: 1, sourceId: killer.instanceId, targetPlayerId: victimPlayerId, actorId: killerControllerId, eventId: `${eventIdBase}:kd04-001-dmg-dealt:${suffix}` },
+      { type: 'DAMAGE_TAKEN', amount: 1, sourceId: killer.instanceId, targetPlayerId: victimPlayerId, actorId: killerControllerId, eventId: `${eventIdBase}:kd04-001-dmg-taken:${suffix}` }
+    ]);
+    logs.push(`${killer.card.name}: ทำลาย Avatar จากการต่อสู้ → ทำความเสียหายต่อ LIFE Card ของ ${victim.name} 1 ครั้ง`);
+    return updated;
+  };
+
+  if (
+    isAvatarCombat &&
+    !attackerWasBlanked &&
+    (currentAttacker.grantedBattleKillLifeDamageUntilTurnNumber ?? -1) >= next.turnNumber &&
+    destroyedDefenders.length > 0
+  ) {
+    for (let i = 0; i < destroyedDefenders.length; i += 1) {
+      if (next.winnerId) break;
+      next = applyGrantedBattleKillLifeDamage(next, currentAttacker, attackerPlayerId, targetPlayerId, `atk-${i}`);
+    }
+  }
+  if (
+    redirected.target.type === 'AVATAR' &&
+    resolvedTarget &&
+    destroyedAttacker &&
+    !defenderWasBlanked &&
+    (resolvedTarget.grantedBattleKillLifeDamageUntilTurnNumber ?? -1) >= next.turnNumber &&
+    !next.winnerId
+  ) {
+    next = applyGrantedBattleKillLifeDamage(next, resolvedTarget, targetPlayerId, attackerPlayerId, 'def');
+  }
+
   next = transferLayerFourModifiers(expireModifiersAt(recomputeContinuousEffects(next), 'END_OF_BATTLE'));
   const { battleContext: _battleContext, ...closedState } = next;
   let finalState = appendGameEvents(closedState, [{
@@ -1432,7 +1560,7 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     destroyedAttacker,
     eventId: `${eventIdBase}:ended`
   }]);
-  if (redirected.target.type === 'AVATAR' && (destroyedAttacker || destroyedDefender)) {
+  if (isAvatarCombat && (destroyedAttacker || destroyedDefender)) {
     const destroyedControllerIds: string[] = [];
     const destroyedAvatars: NonNullable<import('./types').ReactionTrigger['destroyedAvatars']> = [];
     if (destroyedAttacker) {
@@ -1445,20 +1573,22 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
         isOnlyOne: currentAttacker.card.isOnlyOne
       });
     }
-    if (destroyedDefender && resolvedTarget) {
+    if (destroyedDefenders.length > 0) {
       if (!destroyedControllerIds.includes(targetPlayerId)) {
         destroyedControllerIds.push(targetPlayerId);
       }
-      destroyedAvatars.push({
-        instanceId: resolvedTarget.instanceId,
-        name: resolvedTarget.nameOverride ?? resolvedTarget.card.name,
-        controllerId: targetPlayerId,
-        cost: calculateEffectiveCost(resolvedTarget),
-        isOnlyOne: resolvedTarget.card.isOnlyOne
-      });
+      for (const defeatedAvatar of destroyedDefenders) {
+        destroyedAvatars.push({
+          instanceId: defeatedAvatar.instanceId,
+          name: defeatedAvatar.nameOverride ?? defeatedAvatar.card.name,
+          controllerId: targetPlayerId,
+          cost: calculateEffectiveCost(defeatedAvatar),
+          isOnlyOne: defeatedAvatar.card.isOnlyOne
+        });
+      }
     }
-    const primaryDestroyed = destroyedDefender && resolvedTarget
-      ? { instanceId: resolvedTarget.instanceId, name: resolvedTarget.card.name }
+    const primaryDestroyed = destroyedDefenders[0]
+      ? { instanceId: destroyedDefenders[0].instanceId, name: destroyedDefenders[0].card.name }
       : { instanceId: currentAttacker.instanceId, name: currentAttacker.card.name };
     finalState = openReactionWindow(finalState, {
       type: 'AVATAR_DESTROYED_IN_BATTLE',
@@ -1475,12 +1605,12 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
   // KD04-004 ("โปรโตไมเกรน") & Reprints BT06-009 / PRMO-074:
   // Optional evolution into "หุ่นนักรบผู้กล้า : ไมเกรน" from Deck with full Modification transfer
   // when this Avatar destroys an opponent Avatar in battle and survives.
-  if (redirected.target.type === 'AVATAR' && resolvedTarget) {
+  if (isAvatarCombat && (resolvedTarget || destroyedDefenders.length > 0)) {
     const protoWinners: Array<{ card: CardInstance; controllerId: string; wasAttacking: boolean; wasBlanked: boolean }> = [];
     if (destroyedDefender && !destroyedAttacker) {
       protoWinners.push({ card: currentAttacker, controllerId: attackerPlayerId, wasAttacking: true, wasBlanked: attackerWasBlanked });
     }
-    if (destroyedAttacker && !destroyedDefender) {
+    if (destroyedAttacker && !destroyedDefender && resolvedTarget) {
       protoWinners.push({ card: resolvedTarget, controllerId: targetPlayerId, wasAttacking: false, wasBlanked: defenderWasBlanked });
     }
     for (const winner of protoWinners) {

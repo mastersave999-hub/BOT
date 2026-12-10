@@ -76,13 +76,13 @@ const NEWLY_CERTIFIED_PHASE_13_8 = [
   // Migraine Batch 1 (3 bespoke cards promoted from MANUAL to Tier 1)
   'KD04-014', 'RM01-011', 'CC03-049',
   // Migraine Batch 2 (3 bespoke core-engine cards promoted from MANUAL to Tier 1)
-  'KD04-017', 'KD04-004', 'CC03-004'
-];
-
-/** Remaining bespoke mechanics intentionally left MANUAL (fail-closed) until Batch 3. */
-const EXPECTED_MANUAL_FAIL_CLOSED = [
+  'KD04-017', 'KD04-004', 'CC03-004',
+  // Migraine Batch 3 (final 3 boss/modal cards promoted from MANUAL to Tier 1 -> 100% Tier 1!)
   'CC01-045', 'KD04-001', 'KD04-012'
 ];
+
+/** 0 MANUAL cards remaining across the entire 55-card Migraine Deck! */
+const EXPECTED_MANUAL_FAIL_CLOSED: string[] = [];
 
 describe('Phase 13.8 — Real Deck Certification (Migraine / Ebola / Bipolar / Cancer deck)', () => {
   it('validates the full 55-card deck, every printId exists, newly certified cards are VERIFIED_WORKING with 0 AI calls, and registry parity stays 81/81', () => {
@@ -105,6 +105,12 @@ describe('Phase 13.8 — Real Deck Certification (Migraine / Ebola / Bipolar / C
     for (const id of EXPECTED_MANUAL_FAIL_CLOSED) {
       expect(resolveCardUiExecutionStatus(getRealCard(id), emptyCache).tier, `${id} must stay MANUAL`).toBe('MANUAL');
     }
+    // Assert 0 MANUAL cards across ALL 26 unique main + 5 unique life cards (100% automated).
+    const allDeckUniqueIds = [...Object.keys(MAIN_COUNTS), ...LIFE_IDS];
+    const manualCardsRemaining = allDeckUniqueIds.filter(
+      id => resolveCardUiExecutionStatus(getRealCard(id), emptyCache).tier === 'MANUAL'
+    );
+    expect(manualCardsRemaining, 'Migraine deck must have 0 MANUAL cards remaining').toEqual([]);
     // Reprints of Batch 1 & Batch 2 cards share exact rules and are certified as Tier 1.
     for (const reprintId of ['BT03-051', 'BT04-053', 'CC01-049', 'BT06-009', 'PRMO-074']) {
       const card = getRealCard(reprintId);

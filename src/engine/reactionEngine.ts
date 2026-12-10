@@ -218,7 +218,8 @@ function getReactionTargetRequirement(card: Card): {
     if (effects.some(effect => effect.kind === 'kd04_020_battle_mod_recover' ||
       effect.kind === 'prevent_avatar_destruction' ||
       effect.kind === 'sd06_014_go_monty' ||
-      effect.kind === 'bt11_060_hijack_react') ||
+      effect.kind === 'bt11_060_hijack_react' ||
+      effect.kind === 'cc01_045_shop_rule') ||
       effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'ALL_FIELD')) {
       return { requiresAvatarTarget: false, targetScope: 'NONE' };
     }
@@ -268,6 +269,10 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
     }
     const { attacker, defender } = getBattleAvatars(state);
     return attacker?.controllerId === playerId || defender?.controllerId === playerId;
+  }
+  // CC01-045 ("กฎร้าน"): playable in any Reaction Window when both players control an Avatar (board condition checked in hasRequiredBoardCondition).
+  if (/^เมื่อทั้ง\s*2\s*ฝ่าย\s*ควบคุม\s*Avatar\s*บน\s*Avatar\s+Zone/.test(normalized)) {
+    return true;
   }
 
   const specificType: ReactionTriggerType | null =
@@ -345,6 +350,15 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
   const effect = card.mainEffect ?? '';
   const player = state.players[playerId];
   if (!player) return false;
+
+  // CC01-045 ("กฎร้าน"): requires BOTH players to control ≥1 Avatar on Avatar Zone.
+  if (/เมื่อทั้ง\s*2\s*ฝ่าย\s*ควบคุม\s*Avatar\s*บน\s*Avatar\s+Zone/.test(effect)) {
+    if (player.avatarZone.length === 0) return false;
+    const hasOppWithAvatar = state.playerOrder.some(
+      id => id !== playerId && !(state.eliminatedPlayerIds ?? []).includes(id) && (state.players[id]?.avatarZone.length ?? 0) > 0
+    );
+    if (!hasOppWithAvatar) return false;
+  }
 
   if (/POWER\s*ตั้งแต่\s*8\s*ขึ้นไป.*กำลังต่อสู้อยู่/.test(effect)) {
     const battle = state.battleContext;

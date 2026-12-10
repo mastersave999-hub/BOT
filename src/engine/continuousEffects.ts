@@ -973,6 +973,12 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         : card.controlChangeImmune === false
           ? { controlChangeImmune: false }
           : { controlChangeImmune: undefined }),
+      ...(onAvatarZone && card.grantedBattleKillLifeDamageUntilTurnNumber !== undefined && card.grantedBattleKillLifeDamageUntilTurnNumber >= legallyEquippedState.turnNumber
+        ? { grantedBattleKillLifeDamageUntilTurnNumber: card.grantedBattleKillLifeDamageUntilTurnNumber }
+        : { grantedBattleKillLifeDamageUntilTurnNumber: undefined }),
+      ...(onAvatarZone && card.grantedBattleAllOpponentAvatarsUntilTurnNumber !== undefined && card.grantedBattleAllOpponentAvatarsUntilTurnNumber >= legallyEquippedState.turnNumber
+        ? { grantedBattleAllOpponentAvatarsUntilTurnNumber: card.grantedBattleAllOpponentAvatarsUntilTurnNumber }
+        : { grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined }),
       ...(parsed?.status === 'PARSED_READY' && !blanked ? {
         registeredActivatedAbilities: activatedAbilities,
         registeredContinuousAbilities: parsed.clauses.filter(clause => clause.timing.mode === 'CONTINUOUS'),

@@ -249,6 +249,10 @@ export interface CardInstance {
   immuneToCardSymbols?: string[];
   /** Granted by BT12-046 to the summoned "ต้นมะม่วง": Last Words moves to own Magic Zone when destroyed by opponent or "มะม่วง". */
   grantedMangoLastWords?: boolean;
+  /** Granted by KD04-001 (Option 2): until End of Turn, destroying an opponent Avatar in battle deals 1 LIFE damage. */
+  grantedBattleKillLifeDamageUntilTurnNumber?: number;
+  /** Granted by KD04-012 (THE END): until End of Turn, attacking battles all opponent Avatars simultaneously. */
+  grantedBattleAllOpponentAvatarsUntilTurnNumber?: number;
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
@@ -681,7 +685,11 @@ export interface PendingModalChoice {
     | 'BT10_003_CHOICE'
     | 'CC03_049_DESTROY_OPPONENT_MAGIC'
     | 'KD04_004_EVOLVE_MIGRAINE'
-    | 'CC03_004_BATTLE_EVOLVE';
+    | 'CC03_004_BATTLE_EVOLVE'
+    | 'CC01_045_SHOP_RULE_MODE'
+    | 'CC01_045_SHOP_RULE_TARGET'
+    | 'KD04_001_CRITICAL_MIGRAINE_MODAL'
+    | 'KD04_012_TARGET_MIGRAINE';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -694,6 +702,8 @@ export interface PendingModalChoice {
   cleanupMagicToHell?: boolean;
   hellTargetId?: string;
   deckTargetId?: string;
+  /** CC01-045 chosen branch when selecting a field target in step 2. */
+  shopRuleAction?: 'SEND_OPPONENT_TO_HELL' | 'RETURN_FIELD_TO_DECK_SHUFFLE';
   /** Optional map of option index -> card instanceId (e.g. CC03-044 hand summon selection; redacted for non-authorized viewers). */
   optionCardIds?: Record<number, string>;
 }

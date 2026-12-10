@@ -1,6 +1,7 @@
 import { recomputeContinuousEffects } from './continuousEffects';
+import { isKd04012TheEnd } from './evolveTransfer';
 import type { GameEvent } from './gameEvents';
-import { moveCardBetweenZones } from './gameRules';
+import { getOriginalOwnerId, moveCardBetweenZones } from './gameRules';
 import { runGameTransaction, type TransactionResult } from './gameTransaction';
 import { calculateEffectiveSymbol, cardMatchesName } from './layers';
 import { cleanupResolvingMagicToHell } from './modalContinuation';
@@ -34,6 +35,8 @@ export interface ScoutOptions extends RandomizationOptions {
   selectableInstanceIds?: string[];
   selectedInstanceIds?: string[];
   scoutSourceName?: string;
+  /** True when scouted by an Avatar whose name includes "ไมเกรน" (triggers KD04-012 return-to-hand). */
+  scoutSourceIsMigraineAvatar?: boolean;
   expectedRevision?: number;
   commandId?: string;
 }
@@ -140,7 +143,12 @@ export function shuffleDeck(state: GameState, playerId: string, options: Randomi
   return failure(state, transaction);
 }
 
-export function millCards(state: GameState, playerId: string, count: number): DeckOperationResult {
+export function millCards(
+  state: GameState,
+  playerId: string,
+  count: number,
+  options?: { sourceIsMigraineAvatar?: boolean }
+): DeckOperationResult {
   if (!Number.isSafeInteger(count) || count < 0) return { ok: false, state, reason: 'Mill count must be a non-negative integer' };
   if (count === 0) return { ok: true, state };
   const events: GameEvent[] = [];
@@ -153,14 +161,30 @@ export function millCards(state: GameState, playerId: string, count: number): De
     for (let i = 0; i < available; i++) {
       const currentTop = next.players[playerId].deck[0];
       if (!currentTop) return null;
+      const returnTheEndToHand = Boolean(options?.sourceIsMigraineAvatar && isKd04012TheEnd(currentTop));
       const moved = moveCardBetweenZones(next, {
         instanceId: currentTop.instanceId,
         actorId: playerId,
-        destination: 'hell',
+        destination: returnTheEndToHand ? 'hand' : 'hell',
+        destinationPlayerId: getOriginalOwnerId(currentTop),
         effectMove: true
       });
       if (!moved.ok) return null;
       next = moved.state;
+      if (returnTheEndToHand) {
+        next = {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `${currentTop.card.name}: ถูก ธรณีสูบ ด้วย Avatar "ไมเกรน" — นำการ์ดใบนี้ขึ้นมือ`,
+              actorId: getOriginalOwnerId(currentTop)
+            }
+          ]
+        };
+      }
       milledIds.push(currentTop.instanceId);
     }
     if (milledIds.length > 0) {
@@ -556,7 +580,14 @@ export function scoutCards(
   if (options.expectedRevision !== undefined && options.expectedRevision !== state.stateRevision) return { ok: false, state, reason: 'Stale Scout revision' };
   const viewerId = options.viewerId ?? deckOwnerId;
   if (!state.players[viewerId]) return { ok: false, state, reason: 'Authorized viewer does not exist' };
-  const candidates = owner.deck.slice(0, count).map(card => card.instanceId);
+  const rawScoutedCards = owner.deck.slice(0, count);
+  const autoReturnToHandCards = options.scoutSourceIsMigraineAvatar
+    ? rawScoutedCards.filter(isKd04012TheEnd)
+    : [];
+  const autoReturnIdSet = new Set(autoReturnToHandCards.map(c => c.instanceId));
+  const candidates = rawScoutedCards
+    .filter(card => !autoReturnIdSet.has(card.instanceId))
+    .map(card => card.instanceId);
   const selectableInstanceIds = options.selectableInstanceIds
     ? candidates.filter(id => options.selectableInstanceIds!.includes(id))
     : undefined;
@@ -576,6 +607,44 @@ export function scoutCards(
   if (options.bottomOrderAllowed && options.unselectedDeckPosition !== 'bottom' && !(destination === 'deck' && options.selectedDeckPosition === 'bottom')) {
     return { ok: false, state, reason: 'Chosen bottom order requires an explicit bottom-Deck destination' };
   }
+  const allScoutedIds = rawScoutedCards.map(card => card.instanceId);
+  const events: GameEvent[] = [{ type: 'DECK_SCOUTED', deckOwnerId, viewerId, cardInstanceIds: allScoutedIds, eventId: eventId(state, `scout:${deckOwnerId}:${viewerId}`) }];
+
+  // If every scouted card auto-returned to hand (e.g. KD04-012 was the only card scouted),
+  // commit the move cleanly without opening an empty pendingDeckChoice.
+  if (autoReturnToHandCards.length > 0 && candidates.length === 0) {
+    const nextRev = (state.stateRevision ?? 0) + 1;
+    const transaction = runGameTransaction(state, draft => {
+      let next: GameState = draft;
+      for (const returned of autoReturnToHandCards) {
+        const destOwnerId = getOriginalOwnerId(returned);
+        const moved = moveCardBetweenZones(next, {
+          instanceId: returned.instanceId,
+          actorId: viewerId,
+          destination: 'hand',
+          destinationPlayerId: destOwnerId,
+          effectMove: true
+        });
+        if (!moved.ok) return null;
+        next = {
+          ...moved.state,
+          eventLog: [
+            ...moved.state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `${returned.card.name}: ถูก สอดแนม ด้วย Avatar "ไมเกรน" — นำการ์ดใบนี้ขึ้นมือ`,
+              actorId: destOwnerId
+            }
+          ]
+        };
+      }
+      return recomputeContinuousEffects({ ...next, stateRevision: nextRev });
+    }, events);
+    if (!transaction.ok) return failure(state, transaction);
+    return { ok: true, state: transaction.state, choiceRequired: false };
+  }
+
   const pending = makePendingChoice(state, {
     kind: 'SCOUT', deckOwnerId, actorId: viewerId, authorizedViewerId: viewerId,
     candidateInstanceIds: candidates,
@@ -588,12 +657,37 @@ export function scoutCards(
     topOrderAllowed: options.topOrderAllowed,
     ...(options.bottomOrderAllowed ? { bottomOrderAllowed: true } : {})
   });
-  const events: GameEvent[] = [{ type: 'DECK_SCOUTED', deckOwnerId, viewerId, cardInstanceIds: candidates, eventId: eventId(state, `scout:${deckOwnerId}:${viewerId}`) }];
-  const transaction = runGameTransaction(state, draft => ({
-    ...draft,
-    stateRevision: pending.expectedRevision,
-    pendingDeckChoice: pending
-  }), events);
+  const transaction = runGameTransaction(state, draft => {
+    let next: GameState = draft;
+    for (const returned of autoReturnToHandCards) {
+      const destOwnerId = getOriginalOwnerId(returned);
+      const moved = moveCardBetweenZones(next, {
+        instanceId: returned.instanceId,
+        actorId: viewerId,
+        destination: 'hand',
+        destinationPlayerId: destOwnerId,
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      next = {
+        ...moved.state,
+        eventLog: [
+          ...moved.state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${returned.card.name}: ถูก สอดแนม ด้วย Avatar "ไมเกรน" — นำการ์ดใบนี้ขึ้นมือ`,
+            actorId: destOwnerId
+          }
+        ]
+      };
+    }
+    return {
+      ...next,
+      stateRevision: pending.expectedRevision,
+      pendingDeckChoice: pending
+    };
+  }, events);
   if (!transaction.ok) return failure(state, transaction);
   if (options.selectedInstanceIds) {
     const resolved = resolveDeckChoice(transaction.state, viewerId, options.selectedInstanceIds, pending.expectedRevision, options);

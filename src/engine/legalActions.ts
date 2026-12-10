@@ -1,5 +1,5 @@
 import type { CardInstance, GameState } from './types';
-import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame } from './gameRules';
+import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame, normalizeCardNameText } from './gameRules';
 import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger, hasEligibleDestroyedMigraineForPostdrome } from './reactionEngine';
 import { classifyCard } from './hybridMode';
@@ -42,6 +42,7 @@ export interface ActivatedAbilityCostSpec {
   candidateIds: string[];
   promptTh: string;
   requiredExactGemSum?: number;
+  distinctNames?: boolean;
 }
 
 export interface ActivatedAbilityTargetSpec {
@@ -616,7 +617,9 @@ export function deriveLegalActivatedAbilities(
     const clause = activatedClauses[abilityIndex];
     const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source) ||
       clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon' || effect.kind === 'cc03_004_hand_summon_attach_mod');
-    const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) || /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source);
+    const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) ||
+      /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source) ||
+      clause.effects.some(effect => effect.kind === 'kd04_012_hell_exile_attach_mods');
     const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
     const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?\s*Magic Zone/.test(clause.source);
     if (sourceZone === 'hand' && !isHandActivation) continue;
@@ -2065,6 +2068,60 @@ export function deriveLegalActivatedAbilities(
         sourceInstanceId: sourceCard.instanceId,
         sourceZone,
         label: 'สั่งใช้จากมือ (อัญเชิญ + ติดอาวุธจากนรก)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'kd04_001_critical_migraine_modal') {
+      const migraineHellAvatars = player.hell.filter(
+        c => c.card.type === 'Avatar' && cardMatchesName(c, 'ไมเกรน', false)
+      );
+      const distinctNameCount = new Set(
+        migraineHellAvatars.map(c => normalizeCardNameText(c.nameOverride ?? c.card.name))
+      ).size;
+      if (distinctNameCount < 3) {
+        results.push(buildBlocked(`ต้องมี Avatar "ไมเกรน" ที่ชื่อแตกต่างกันอย่างน้อย 3 ใบในนรกเพื่อเนรเทศ (ตอนนี้มี ${distinctNameCount} ชื่อ)`));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง สั่งใช้ (เนรเทศ 3 ชื่อ → เลือกปฏิบัติ)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'banish_from_hell',
+          minCount: 3,
+          maxCount: 3,
+          distinctNames: true,
+          candidateIds: migraineHellAvatars.map(c => c.instanceId),
+          promptTh: 'เลือกเนรเทศ Avatar "ไมเกรน" ที่ชื่อแตกต่างกัน 3 ใบจากนรก'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'kd04_012_hell_exile_attach_mods') {
+      const migraineAvatars = player.avatarZone.filter(av => cardMatchesName(av, 'ไมเกรน', false));
+      if (migraineAvatars.length === 0) {
+        results.push(buildBlocked('ต้องมี Avatar "ไมเกรน" อย่างน้อย 1 ใบ บน Avatar Zone ฝ่ายเรา'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'สั่งใช้จากนรก (เนรเทศเพื่อติด {mod} ชื่อแตกต่างกัน)',
         sourceText: clause.source,
         isOncePerTurn,
         usedThisTurn,

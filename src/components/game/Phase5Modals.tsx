@@ -17,7 +17,7 @@ import type {
 } from '../../engine/types';
 import { describeManualOverrideAction } from '../../engine/hybridMode';
 import { parseCardText } from '../../engine/cardTextAdapter';
-import { getColorlessGemInstanceIds, getEffectiveCost, getRemainingAvatarSlots, getSummonSlotCount } from '../../engine/gameRules';
+import { getColorlessGemInstanceIds, getEffectiveCost, getRemainingAvatarSlots, getSummonSlotCount, normalizeCardNameText } from '../../engine/gameRules';
 import {
   getGemPaymentCardUnavailableReason,
   resolveEffectiveGemColors,
@@ -1590,6 +1590,13 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
     ? selectedCosts.reduce((sum, id) => sum + (findCardInstanceAnywhere(state, id)?.card.card.gem ?? 0), 0)
     : 0;
 
+  const selectedDistinctCostNames = new Set(
+    selectedCosts
+      .map(id => findCardInstanceAnywhere(state, id)?.card)
+      .filter((c): c is CardInstance => !!c)
+      .map(c => normalizeCardNameText(c.nameOverride ?? c.card.name))
+  );
+
   const costValid = (() => {
     if (isSurvivalBook) {
       return Boolean(selectedBlueAvatar && survivalGemValidation?.valid);
@@ -1609,6 +1616,9 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
     }
     const countValid = selectedCosts.length >= ability.costSpec.minCount && selectedCosts.length <= ability.costSpec.maxCount;
     if (!countValid) return false;
+    if (ability.costSpec.distinctNames && selectedDistinctCostNames.size !== selectedCosts.length) {
+      return false;
+    }
     if (ability.costSpec.requiredExactGemSum !== undefined) {
       return selectedCostGemSum === ability.costSpec.requiredExactGemSum;
     }
@@ -1706,21 +1716,36 @@ export const ActivateAbilityModal: React.FC<ActivateAbilityModalProps> = ({
                 const info = findCardInstanceAnywhere(state, id);
                 if (!info) return null;
                 const isSelected = selectedCosts.includes(id);
+                const normName = normalizeCardNameText(info.card.nameOverride ?? info.card.card.name);
+                const duplicateNameBlocked = Boolean(
+                  ability.costSpec?.distinctNames &&
+                  !isSelected &&
+                  selectedDistinctCostNames.has(normName)
+                );
                 return (
                   <button
                     key={id}
                     type="button"
                     aria-pressed={isSelected}
-                    onClick={() => toggleSelection(id, selectedCosts, setSelectedCosts, ability.costSpec!.maxCount)}
+                    disabled={duplicateNameBlocked}
+                    onClick={() => {
+                      if (duplicateNameBlocked) return;
+                      toggleSelection(id, selectedCosts, setSelectedCosts, ability.costSpec!.maxCount);
+                    }}
                     className={`flex items-center gap-2.5 text-left px-2.5 py-2 rounded-xl border text-[11px] transition ${
                       isSelected
                         ? 'border-amber-400 bg-amber-950/50 text-amber-100 ring-1 ring-amber-400/50'
-                        : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'
+                        : duplicateNameBlocked
+                          ? 'border-slate-800 bg-slate-950/40 text-slate-500 opacity-50 cursor-not-allowed'
+                          : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/60'
                     }`}
                   >
                     <CardFaceThumb card={info.card.card} size="sm" />
                     <span className="min-w-0 flex-1">
-                      <span className="font-bold block truncate">{info.card.nameOverride ?? info.card.card.name}</span>
+                      <span className="font-bold block truncate">
+                        {info.card.nameOverride ?? info.card.card.name}
+                        {duplicateNameBlocked ? ' (ชื่อซ้ำ)' : ''}
+                      </span>
                       <span className="text-[10px] text-slate-400">
                         {info.zoneLabel} · {info.card.card.type} · Cost {info.card.card.cost} · POWER {info.card.card.power}
                         {(ability.costSpec?.requiredExactGemSum !== undefined || isRm01021GemPayment) ? ` · GEM ${info.card.card.gem} (${info.card.card.gemColor ?? 'ไร้สี'})` : ''}

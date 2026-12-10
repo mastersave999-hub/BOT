@@ -1,6 +1,7 @@
 import type { GameEvent } from './gameEvents';
 import { appendGameEvents } from './gameEvents';
 import { recomputeContinuousEffects } from './continuousEffects';
+import { checkModificationEquip } from './equipLegality';
 import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, normalizeCardNameText, validateAvatarSummonRules } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { applyKd01015DeckStep, cleanupResolvingMagicToHell, deterministicModalRandom } from './modalContinuation';
@@ -66,7 +67,15 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
       !/Avatar ใบนี้ไม่สามารถถูกอัญเชิญจากนรกได้/.test(card.card.mainEffect ?? '') &&
       !/#\s*Avatar\s*ใบนี้ไม่สามารถ\s*อัญเชิญ\s*ได้\s*นอกจาก\s*ความสามารถ\s*ของ\s*Avatar\s*ใบนี้/.test(card.card.mainEffect ?? '') &&
       validateAvatarSummonRules(state, request.playerId, card, { fromZone: 'hell' }) === null
-    ))
+    )) &&
+    (request.destination !== 'attach_to_avatar' || (() => {
+      const host = player.avatarZone.find(av => av.instanceId === request.attachHostInstanceId);
+      if (!host) return false;
+      if (card.card.type === 'Magic' && card.card.subtype === 'Modification') {
+        return checkModificationEquip(card.card, host.card, host, request.playerId).legal;
+      }
+      return true;
+    })())
   ).map(card => card.instanceId);
   const minSelect = request.minSelect ?? request.count;
   const maxSelect = request.maxSelect ?? request.count;
@@ -140,7 +149,7 @@ export function resolveHellChoice(
     for (const id of selectedInstanceIds) {
       const card = hellPool.find(item => item.instanceId === id);
       if (!card) return { ok: false, state, reason: 'Invalid Hell choice selection' };
-      const normalized = (card.nameOverride ?? card.card.name).trim();
+      const normalized = normalizeCardNameText(card.nameOverride ?? card.card.name);
       if (seenNames.has(normalized)) {
         return { ok: false, state, reason: 'Selected cards must have unique names' };
       }
@@ -188,6 +197,10 @@ export function resolveHellChoice(
         const ownerPlayer = next.players[pending.playerId];
         const host = ownerPlayer?.avatarZone.find(avatar => avatar.instanceId === pending.attachHostInstanceId);
         if (!ownerPlayer || !host) return null;
+        if (card.card.type === 'Magic' && card.card.subtype === 'Modification' &&
+          !checkModificationEquip(card.card, host.card, host, pending.playerId).legal) {
+          return null;
+        }
         const attachedCard: CardInstance = {
           ...card,
           isFaceUp: true,
@@ -195,7 +208,7 @@ export function resolveHellChoice(
           attachedInstances: [],
           layerModifiers: []
         };
-        next = {
+        next = recomputeContinuousEffects({
           ...next,
           players: {
             ...next.players,
@@ -209,7 +222,7 @@ export function resolveHellChoice(
               )
             }
           }
-        };
+        });
         continue;
       }
       const toDeck = pending.destination === 'deck_top' || pending.destination === 'deck_bottom' || pending.destination === 'deck_shuffle';

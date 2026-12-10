@@ -605,9 +605,20 @@ export function finishEndPhaseTurn(state: GameState): GameState {
         return [pid, {
           ...player,
           hospitalRestrictedCardNamesThisTurn: remainingHospital && Object.keys(remainingHospital).length > 0 ? remainingHospital : undefined,
-          avatarZone: player.avatarZone.map(avatar => avatar.keywordGrants?.some(grant => grant.expiresAtTurnNumber !== undefined && grant.expiresAtTurnNumber <= state.turnNumber)
-            ? { ...avatar, keywordGrants: avatar.keywordGrants.filter(grant => grant.expiresAtTurnNumber === undefined || grant.expiresAtTurnNumber > state.turnNumber) }
-            : avatar)
+          avatarZone: player.avatarZone.map(avatar => {
+            const expireKeywords = avatar.keywordGrants?.some(grant => grant.expiresAtTurnNumber !== undefined && grant.expiresAtTurnNumber <= state.turnNumber);
+            const expireBattleLife = avatar.grantedBattleKillLifeDamageUntilTurnNumber !== undefined && avatar.grantedBattleKillLifeDamageUntilTurnNumber <= state.turnNumber;
+            const expireBattleAll = avatar.grantedBattleAllOpponentAvatarsUntilTurnNumber !== undefined && avatar.grantedBattleAllOpponentAvatarsUntilTurnNumber <= state.turnNumber;
+            if (!expireKeywords && !expireBattleLife && !expireBattleAll) return avatar;
+            return {
+              ...avatar,
+              ...(expireKeywords
+                ? { keywordGrants: avatar.keywordGrants?.filter(grant => grant.expiresAtTurnNumber === undefined || grant.expiresAtTurnNumber > state.turnNumber) }
+                : {}),
+              ...(expireBattleLife ? { grantedBattleKillLifeDamageUntilTurnNumber: undefined } : {}),
+              ...(expireBattleAll ? { grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined } : {})
+            };
+          })
         }];
       }))
     };

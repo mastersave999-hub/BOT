@@ -7,6 +7,7 @@ import {
   getEffectiveCost,
   getColorlessGemInstanceIds,
   moveCardBetweenZones,
+  normalizeCardNameText,
   recordMagicTypeUsage,
   validateMagicPlay
 } from '../gameRules';
@@ -457,7 +458,7 @@ function resolveHellChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
   for (const card of candidates) {
     if (selected.length >= selectCount) break;
     if (pending.uniqueNamesOnly) {
-      const normalizedName = (card.nameOverride ?? card.card.name).trim();
+      const normalizedName = normalizeCardNameText(card.nameOverride ?? card.card.name);
       if (seenNames.has(normalizedName)) continue;
       seenNames.add(normalizedName);
     }
@@ -577,6 +578,49 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
       }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
       if (scored[0]) chosen = scored[0].opt;
     }
+  } else if (pending.kind === 'CC01_045_SHOP_RULE_MODE' && legalOptions.length > 1) {
+    // Prefer Option 1 (send opponent Avatar directly to Hell); fallback to Option 2.
+    const opt1 = legalOptions.find(opt => opt.index === 1);
+    if (opt1) chosen = opt1;
+  } else if (pending.kind === 'CC01_045_SHOP_RULE_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const oppAv = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      if (oppAv) {
+        return { opt, score: 1000 + calculateNetPower(oppAv) * 10 + (oppAv.card.cost ?? 0) };
+      }
+      const ownAv = cardId ? state.players[aiPlayerId]?.avatarZone.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: ownAv ? -(calculateNetPower(ownAv) * 10 + (ownAv.card.cost ?? 0)) : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'KD04_001_CRITICAL_MIGRAINE_MODAL' && legalOptions.length > 1) {
+    const owner = state.players[pending.playerId];
+    const source = owner?.avatarZone.find(av => av.instanceId === pending.sourceCardInstanceId);
+    const hasModsInHell = (owner?.hell ?? []).some(
+      c => c.card.type === 'Magic' && c.card.subtype === 'Modification' && (c.card.name.includes('อาวุธหุ่นนักรบผู้กล้า') || c.card.name.includes('อาวุธนักรบผู้กล้า'))
+    );
+    const opt1 = legalOptions.find(opt => opt.index === 1);
+    const opt2 = legalOptions.find(opt => opt.index === 2);
+    if (opt1 && hasModsInHell && (source?.attachedInstances.length ?? 0) < 2) {
+      chosen = opt1;
+    } else if (opt2) {
+      chosen = opt2;
+    }
+  } else if (pending.kind === 'KD04_012_TARGET_MIGRAINE' && legalOptions.length > 1) {
+    const owner = state.players[pending.playerId];
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const av = cardId ? owner?.avatarZone.find(c => c.instanceId === cardId) : undefined;
+      if (!av) return { opt, score: -Infinity };
+      const readyBonus = pending.hellTargetId === 'EXILE_ATTACH_MODS' ? 0 : (av.isRested ? 0 : 100);
+      return { opt, score: readyBonus + calculateNetPower(av) * 10 + (av.card.cost ?? 0) };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
   }
   const result = resolveModalChoice(
     state,
@@ -2061,6 +2105,12 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
         const hasModInDeck = ai.deck.some(c => c.card.type === 'Magic' && c.card.subtype === 'Modification');
         if (!hasModInDeck) continue;
       }
+      if (zone === 'hell' && /เนรเทศ\s+การ์ดใบนี้ในนรก/.test(ability.sourceText)) {
+        const hasHeroModInHell = ai.hell.some(
+          c => c.card.type === 'Magic' && c.card.subtype === 'Modification' && (c.card.name.includes('อาวุธหุ่นนักรบผู้กล้า') || c.card.name.includes('อาวุธนักรบผู้กล้า'))
+        );
+        if (!hasHeroModInHell) continue;
+      }
       let costInstanceIds: string[] = [];
       let targetInstanceIds: string[] = [];
       if (ability.targetSpec?.kind === 'hand_blue_avatar') {
@@ -2098,6 +2148,25 @@ function tryAiFieldActivatedAbility(state: GameState, aiPlayerId: string): AiSte
               .filter((c): c is CardInstance => !!c)
               .sort((a, b) => Number(a.card.name === 'ต้นมะม่วง') - Number(b.card.name === 'ต้นมะม่วง') || a.card.power - b.card.power);
             costInstanceIds = sortedMz.slice(0, ability.costSpec.minCount).map(c => c.instanceId);
+          } else if (ability.costSpec.kind === 'banish_from_hell') {
+            const hellPool = ability.costSpec.candidateIds
+              .map(id => ai.hell.find(c => c.instanceId === id))
+              .filter((c): c is CardInstance => !!c)
+              .sort((a, b) => (a.card.power ?? 0) - (b.card.power ?? 0));
+            if (ability.costSpec.distinctNames) {
+              const seen = new Set<string>();
+              const distinctIds: string[] = [];
+              for (const item of hellPool) {
+                const norm = normalizeCardNameText(item.nameOverride ?? item.card.name);
+                if (seen.has(norm)) continue;
+                seen.add(norm);
+                distinctIds.push(item.instanceId);
+                if (distinctIds.length >= ability.costSpec.minCount) break;
+              }
+              costInstanceIds = distinctIds;
+            } else {
+              costInstanceIds = hellPool.slice(0, ability.costSpec.minCount).map(c => c.instanceId);
+            }
           }
           if (costInstanceIds.length < ability.costSpec.minCount) continue;
         }

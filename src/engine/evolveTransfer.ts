@@ -29,6 +29,14 @@ export function isExactMigraineAvatar(card: CardInstance): boolean {
 }
 
 /**
+ * Matches KD04-012 ("สุดยอดท่าไม้ตายผู้กล้า THE END") for Scout/Mill-to-hand hook.
+ */
+export function isKd04012TheEnd(card: Pick<CardInstance, 'card'>): boolean {
+  return card.card.printId === 'KD04-012' ||
+    /ถ้าการ์ดใบนี้ถูก\s*ธรณีสูบ\s*หรือ\s*สอดแนม\s*ด้วย\s*Avatar\s*["“]ไมเกรน["”]\s*:\s*นำการ์ดใบนี้ขึ้นมือ/.test(card.card.mainEffect ?? '');
+}
+
+/**
  * Deterministic Fisher-Yates shuffle using a dedicated seeded PRNG separate from global Math.random.
  */
 export function shuffleCardsDeterministic<T>(cards: readonly T[], seedText: string): T[] {

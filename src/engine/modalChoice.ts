@@ -1,8 +1,9 @@
 import type { GameEvent } from './gameEvents';
-import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, validateAvatarSummonRules } from './gameRules';
+import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, normalizeCardNameText, validateAvatarSummonRules } from './gameRules';
 import { recomputeContinuousEffects } from './continuousEffects';
 import { runGameTransaction } from './gameTransaction';
-import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
+import { checkModificationEquip } from './equipLegality';
 import { preventTargeting } from './prevention';
 import {
   applyKd01015DeckStep,
@@ -13,7 +14,9 @@ import {
 import {
   evolveAvatarWithModTransfer,
   findEligiblePostdromeBattleTargets,
-  isExactMigraineAvatar
+  isExactMigraineAvatar,
+  isHeroWeaponModification,
+  shuffleCardsDeterministic
 } from './evolveTransfer';
 import { executeCardAbility, parseCardAbility } from './abilityEngine';
 import type { CardInstance, GameState, PendingHellChoice } from './types';
@@ -976,6 +979,461 @@ export function resolveModalChoice(
           actorId: pending.actorId,
           effectKind: 'cc03_004_battle_start_evolve',
           eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-004-battle-evolve:skip`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
+      if (pending.kind === 'CC01_045_SHOP_RULE_MODE') {
+        const winnerId = pending.actorId;
+        const oppId = next.playerOrder.find(id => id !== winnerId && !(next.eliminatedPlayerIds ?? []).includes(id));
+        const opp = oppId ? next.players[oppId] : undefined;
+        if (!oppId || !opp) return null;
+
+        const applySendOppAvatarToHell = (target: CardInstance): GameState | null => {
+          const moved = moveCardBetweenZones(next, {
+            instanceId: target.instanceId,
+            actorId: winnerId,
+            destination: 'hell',
+            destinationPlayerId: getOriginalOwnerId(target),
+            effectMove: true,
+            cause: 'EFFECT',
+            sourceCardName: 'กฎร้าน',
+            preventionContext: { sourceCardType: 'Magic' }
+          });
+          if (!moved.ok) return null;
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: winnerId,
+            effectKind: 'cc01_045_shop_rule',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-045:hell:${target.instanceId}`
+          });
+          return recomputeContinuousEffects({
+            ...moved.state,
+            eventLog: [
+              ...moved.state.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `กฎร้าน (ข้อ 1): ส่ง "${target.card.name}" บน Avatar Zone ฝ่ายตรงข้ามลงนรก`,
+                actorId: winnerId
+              }
+            ]
+          });
+        };
+
+        const applyReturnFieldAvatarToDeckShuffle = (target: CardInstance): GameState | null => {
+          const ownerId = getOriginalOwnerId(target);
+          const moved = moveCardBetweenZones(next, {
+            instanceId: target.instanceId,
+            actorId: winnerId,
+            destination: 'deck',
+            destinationPlayerId: ownerId,
+            effectMove: true,
+            cause: 'EFFECT',
+            sourceCardName: 'กฎร้าน',
+            preventionContext: { sourceCardType: 'Magic' }
+          });
+          if (!moved.ok) return null;
+          let updated = moved.state;
+          const ownerAfter = updated.players[ownerId];
+          if (ownerAfter && ownerAfter.deck.some(c => c.instanceId === target.instanceId)) {
+            const shuffledDeck = shuffleCardsDeterministic(
+              ownerAfter.deck,
+              `${updated.id}:${updated.turnNumber}:${updated.stateRevision ?? 0}:cc01-045-shuffle:${target.instanceId}`
+            );
+            updated = {
+              ...updated,
+              players: {
+                ...updated.players,
+                [ownerId]: {
+                  ...ownerAfter,
+                  deck: shuffledDeck
+                }
+              }
+            };
+            events.push({
+              type: 'DECK_SHUFFLED',
+              playerId: ownerId,
+              cardCount: shuffledDeck.length,
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-045:shuffle:${ownerId}`
+            });
+          }
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: winnerId,
+            effectKind: 'cc01_045_shop_rule',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-045:deck:${target.instanceId}`
+          });
+          return recomputeContinuousEffects({
+            ...updated,
+            eventLog: [
+              ...updated.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `กฎร้าน (ข้อ 2): นำ "${target.card.name}" กลับเข้า Deck เจ้าของ แล้วสับ Deck`,
+                actorId: winnerId
+              }
+            ]
+          });
+        };
+
+        if (chosenOption.index === 1) {
+          const targets = opp.avatarZone.filter(av => !preventTargeting(next, winnerId, av.instanceId, 'Magic').prevented);
+          if (targets.length === 0) return null;
+          if (targets.length === 1) return applySendOppAvatarToHell(targets[0]);
+          const optionCardIds: Record<number, string> = {};
+          const options = targets.map((av, idx) => {
+            const index = idx + 1;
+            optionCardIds[index] = av.instanceId;
+            return {
+              index,
+              label: `ส่ง "${av.nameOverride ?? av.card.name}" (POWER ${calculateNetPower(av)}) ลงนรก`,
+              legal: true
+            };
+          });
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'CC01_045_SHOP_RULE_TARGET',
+              playerId: winnerId,
+              actorId: winnerId,
+              authorizedViewerId: winnerId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: 'กฎร้าน',
+              shopRuleAction: 'SEND_OPPONENT_TO_HELL',
+              promptLabel: 'กฎร้าน (ข้อ 1): เลือก Avatar 1 ใบ บน Avatar Zone ฝ่ายตรงข้าม ส่งลงนรก',
+              options,
+              optionCardIds,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+
+        if (chosenOption.index === 2) {
+          const targets = next.playerOrder.flatMap(pid => {
+            const p = next.players[pid];
+            return (p?.avatarZone ?? [])
+              .filter(av => !preventTargeting(next, winnerId, av.instanceId, 'Magic').prevented)
+              .map(av => ({ av, ownerLabel: pid === winnerId ? 'ฝ่ายเรา' : 'ฝ่ายตรงข้าม' }));
+          });
+          if (targets.length === 0) return null;
+          if (targets.length === 1) return applyReturnFieldAvatarToDeckShuffle(targets[0].av);
+          const optionCardIds: Record<number, string> = {};
+          const options = targets.map((entry, idx) => {
+            const index = idx + 1;
+            optionCardIds[index] = entry.av.instanceId;
+            return {
+              index,
+              label: `นำ "${entry.av.nameOverride ?? entry.av.card.name}" (${entry.ownerLabel}, POWER ${calculateNetPower(entry.av)}) กลับเข้า Deck แล้วสับ`,
+              legal: true
+            };
+          });
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'CC01_045_SHOP_RULE_TARGET',
+              playerId: winnerId,
+              actorId: winnerId,
+              authorizedViewerId: winnerId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: 'กฎร้าน',
+              shopRuleAction: 'RETURN_FIELD_TO_DECK_SHUFFLE',
+              promptLabel: 'กฎร้าน (ข้อ 2): เลือก Avatar 1 ใบ บนสนาม กลับเข้า Deck เจ้าของ แล้วสับ',
+              options,
+              optionCardIds,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+
+        return null;
+      }
+
+      if (pending.kind === 'CC01_045_SHOP_RULE_TARGET') {
+        const winnerId = pending.actorId;
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenId) return null;
+        const oppId = next.playerOrder.find(id => id !== winnerId && !(next.eliminatedPlayerIds ?? []).includes(id));
+
+        if (pending.shopRuleAction === 'SEND_OPPONENT_TO_HELL') {
+          const opp = oppId ? next.players[oppId] : undefined;
+          const target = opp?.avatarZone.find(av => av.instanceId === chosenId);
+          if (!target || preventTargeting(next, winnerId, target.instanceId, 'Magic').prevented) return null;
+          const moved = moveCardBetweenZones(next, {
+            instanceId: target.instanceId,
+            actorId: winnerId,
+            destination: 'hell',
+            destinationPlayerId: getOriginalOwnerId(target),
+            effectMove: true,
+            cause: 'EFFECT',
+            sourceCardName: 'กฎร้าน',
+            preventionContext: { sourceCardType: 'Magic' }
+          });
+          if (!moved.ok) return null;
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: winnerId,
+            effectKind: 'cc01_045_shop_rule',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-045:hell:${target.instanceId}`
+          });
+          return recomputeContinuousEffects({
+            ...moved.state,
+            eventLog: [
+              ...moved.state.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `กฎร้าน (ข้อ 1): ส่ง "${target.card.name}" บน Avatar Zone ฝ่ายตรงข้ามลงนรก`,
+                actorId: winnerId
+              }
+            ]
+          });
+        }
+
+        if (pending.shopRuleAction === 'RETURN_FIELD_TO_DECK_SHUFFLE') {
+          const target = next.playerOrder
+            .flatMap(pid => next.players[pid]?.avatarZone ?? [])
+            .find(av => av.instanceId === chosenId);
+          if (!target || preventTargeting(next, winnerId, target.instanceId, 'Magic').prevented) return null;
+          const ownerId = getOriginalOwnerId(target);
+          const moved = moveCardBetweenZones(next, {
+            instanceId: target.instanceId,
+            actorId: winnerId,
+            destination: 'deck',
+            destinationPlayerId: ownerId,
+            effectMove: true,
+            cause: 'EFFECT',
+            sourceCardName: 'กฎร้าน',
+            preventionContext: { sourceCardType: 'Magic' }
+          });
+          if (!moved.ok) return null;
+          let updated = moved.state;
+          const ownerAfter = updated.players[ownerId];
+          if (ownerAfter && ownerAfter.deck.some(c => c.instanceId === target.instanceId)) {
+            const shuffledDeck = shuffleCardsDeterministic(
+              ownerAfter.deck,
+              `${updated.id}:${updated.turnNumber}:${updated.stateRevision ?? 0}:cc01-045-shuffle:${target.instanceId}`
+            );
+            updated = {
+              ...updated,
+              players: {
+                ...updated.players,
+                [ownerId]: {
+                  ...ownerAfter,
+                  deck: shuffledDeck
+                }
+              }
+            };
+            events.push({
+              type: 'DECK_SHUFFLED',
+              playerId: ownerId,
+              cardCount: shuffledDeck.length,
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-045:shuffle:${ownerId}`
+            });
+          }
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: winnerId,
+            effectKind: 'cc01_045_shop_rule',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-045:deck:${target.instanceId}`
+          });
+          return recomputeContinuousEffects({
+            ...updated,
+            eventLog: [
+              ...updated.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `กฎร้าน (ข้อ 2): นำ "${target.card.name}" กลับเข้า Deck เจ้าของ แล้วสับ Deck`,
+                actorId: winnerId
+              }
+            ]
+          });
+        }
+
+        return null;
+      }
+
+      if (pending.kind === 'KD04_001_CRITICAL_MIGRAINE_MODAL') {
+        const player = next.players[pending.playerId];
+        const source = player?.avatarZone.find(av => av.instanceId === pending.sourceCardInstanceId);
+        if (!player || !source) return null;
+
+        if (chosenOption.index === 1) {
+          const legalMods = player.hell.filter(
+            c => isHeroWeaponModification(c) && checkModificationEquip(c.card, source.card, source, pending.playerId).legal
+          );
+          if (legalMods.length === 0) {
+            events.push({
+              type: 'EFFECT_RESOLVED',
+              actorId: pending.actorId,
+              effectKind: 'kd04_001_critical_migraine_modal',
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd04-001:opt1-none`
+            });
+            return {
+              ...next,
+              eventLog: [
+                ...next.eventLog,
+                {
+                  timestamp: Date.now(),
+                  type: 'EFFECT_RESOLVED',
+                  description: `${source.card.name} (ข้อ 1): ไม่มี {mod} "อาวุธหุ่นนักรบผู้กล้า" ที่สวมใส่ได้ในนรก`,
+                  actorId: pending.actorId
+                }
+              ]
+            };
+          }
+          const hellChoice: PendingHellChoice = {
+            effectKind: 'equip_from_hell_to_self',
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            authorizedViewerId: pending.authorizedViewerId,
+            candidateInstanceIds: legalMods.map(c => c.instanceId),
+            minSelect: 0,
+            maxSelect: Math.min(2, legalMods.length),
+            cardType: 'Magic',
+            magicSubtype: 'Modification',
+            names: [
+              { value: 'อาวุธหุ่นนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' },
+              { value: 'อาวุธนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' }
+            ],
+            destination: 'attach_to_avatar',
+            attachHostInstanceId: source.instanceId,
+            expectedRevision: nextRevision
+          };
+          return {
+            ...next,
+            pendingHellChoice: hellChoice
+          };
+        }
+
+        if (chosenOption.index === 2) {
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [pending.playerId]: {
+                ...player,
+                avatarZone: player.avatarZone.map(av =>
+                  av.instanceId === source.instanceId
+                    ? { ...av, grantedBattleKillLifeDamageUntilTurnNumber: next.turnNumber }
+                    : av
+                )
+              }
+            },
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `${source.card.name} (ข้อ 2): ได้รับความสามารถทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้ → ทำความเสียหายต่อ LIFE Card ฝ่ายตรงข้าม 1 ครั้ง จนจบเทิร์น`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'kd04_001_critical_migraine_modal',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd04-001:opt2`
+          });
+          return recomputeContinuousEffects(next);
+        }
+
+        return null;
+      }
+
+      if (pending.kind === 'KD04_012_TARGET_MIGRAINE') {
+        const player = next.players[pending.playerId];
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        const target = player?.avatarZone.find(
+          av => av.instanceId === chosenId && cardMatchesName(av, 'ไมเกรน', false)
+        );
+        if (!player || !target) return null;
+
+        if (pending.hellTargetId === 'EXILE_ATTACH_MODS') {
+          const legalMods = player.hell.filter(
+            c => isHeroWeaponModification(c) && checkModificationEquip(c.card, target.card, target, pending.playerId).legal
+          );
+          if (legalMods.length === 0) {
+            events.push({
+              type: 'EFFECT_RESOLVED',
+              actorId: pending.actorId,
+              effectKind: 'kd04_012_hell_exile_attach_mods',
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd04-012-hell:none`
+            });
+            return {
+              ...next,
+              eventLog: [
+                ...next.eventLog,
+                {
+                  timestamp: Date.now(),
+                  type: 'EFFECT_RESOLVED',
+                  description: `${pending.sourceCardName ?? 'สุดยอดท่าไม้ตายผู้กล้า THE END'}: ไม่มี {mod} "อาวุธหุ่นนักรบผู้กล้า" ที่สวมใส่ได้ให้ "${target.card.name}"`,
+                  actorId: pending.actorId
+                }
+              ]
+            };
+          }
+          const distinctCount = new Set(legalMods.map(c => normalizeCardNameText(c.nameOverride ?? c.card.name))).size;
+          const hellChoice: PendingHellChoice = {
+            effectKind: 'equip_from_hell_to_self',
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            authorizedViewerId: pending.authorizedViewerId,
+            candidateInstanceIds: legalMods.map(c => c.instanceId),
+            minSelect: 0,
+            maxSelect: distinctCount,
+            uniqueNamesOnly: true,
+            cardType: 'Magic',
+            magicSubtype: 'Modification',
+            names: [
+              { value: 'อาวุธหุ่นนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' },
+              { value: 'อาวุธนักรบผู้กล้า', matching: 'DELIMITED_WORD_SEQUENCE' }
+            ],
+            destination: 'attach_to_avatar',
+            attachHostInstanceId: target.instanceId,
+            expectedRevision: nextRevision
+          };
+          return {
+            ...next,
+            pendingHellChoice: hellChoice
+          };
+        }
+
+        // Clause 1 Normal Magic cast: grant simultaneous battle vs all opponent Avatars until EOT.
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [pending.playerId]: {
+              ...player,
+              avatarZone: player.avatarZone.map(av =>
+                av.instanceId === target.instanceId
+                  ? { ...av, grantedBattleAllOpponentAvatarsUntilTurnNumber: next.turnNumber }
+                  : av
+              )
+            }
+          },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `สุดยอดท่าไม้ตายผู้กล้า THE END: "${target.card.name}" ได้รับความสามารถต่อสู้กับ Avatar ฝ่ายตรงข้ามทุกใบพร้อมกันเมื่อโจมตีจนจบเทิร์น`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+          next = cleanupResolvingMagicToHell(next, pending.actorId, pending.sourceCardInstanceId);
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'kd04_012_grant_battle_all',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd04-012-grant:${target.instanceId}`
         });
         return recomputeContinuousEffects(next);
       }
