@@ -662,12 +662,16 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
     const opt1 = legalOptions.find(opt => opt.index === 1);
     const opt2 = legalOptions.find(opt => opt.index === 2);
     const opt3 = legalOptions.find(opt => opt.index === 3);
+    const avatarCount = owner?.avatarZone.length ?? 0;
+    const deckCount = owner?.deck.length ?? 0;
     if (opt3) {
       chosen = opt3;
-    } else if (opt2 && (owner?.avatarZone.length ?? 0) >= 2) {
+    } else if (opt2 && (avatarCount >= 2 || (deckCount < 2 && avatarCount >= 1))) {
       chosen = opt2;
     } else if (opt1) {
       chosen = opt1;
+    } else if (opt2) {
+      chosen = opt2;
     }
   } else if (pending.kind === 'BT07_027_STEAL_TARGET' && legalOptions.length > 1) {
     const scored = legalOptions.map(opt => {

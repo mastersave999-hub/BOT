@@ -350,8 +350,10 @@ describe('Hoan Krasae Control Batch Upgrade + Gemini 3.5 Flash Lite', () => {
       expect(secondCopyState.pendingModalChoice).toBeUndefined();
     });
 
-    it('awards Option 1 (2 cards from bottom of Deck), Option 2 (+2 POWER), and Option 3 (steal until owner next Draw Phase end)', () => {
+    it('awards Option 1 (bottom 2 of Deck to Hand + <2 edge cases + zero-leak), Option 2 (permanent +2 POWER to all current Avatars only), and Option 3 (steal until owner next Draw Phase end)', () => {
       const bgn = makeInstance('BT07-027', 'p1-bgn', 'p1');
+      const ally1 = makeInstance('SD01-002', 'p1-ally-1', 'p1');
+      const lateAlly = makeInstance('SD01-002', 'p1-ally-late', 'p1');
       const p2Av = makeInstance('SD01-002', 'p2-av', 'p2');
       const makeGemCard = (id: string, owner: string, gem: number) =>
         makeInstance('SD01-002', id, owner, { card: { ...getRealCard('SD01-002'), gem } });
@@ -359,7 +361,7 @@ describe('Hoan Krasae Control Batch Upgrade + Gemini 3.5 Flash Lite', () => {
       // P1 has total GEM 0, P2 has total GEM 10 -> P1 wins reward
       const base = makeState(
         {
-          avatarZone: [bgn],
+          avatarZone: [bgn, ally1],
           hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`p1-h${i}`, 'p1', 0)),
           deck: [
             makeGemCard('p1-top', 'p1', 1),
@@ -386,17 +388,166 @@ describe('Hoan Krasae Control Batch Upgrade + Gemini 3.5 Flash Lite', () => {
       expect(triggeredState.pendingModalChoice?.playerId).toBe('p1');
       const triggered = { state: triggeredState };
 
-      // Branch A: Option 1 takes 2 cards from BOTTOM of Deck
+      // Branch A1: Option 1 moves exact bottom 2 cards of winner's Deck directly into Hand (no target modal)
       const opt1 = resolveModalChoice(triggered.state, 'p1', 1, triggered.state.pendingModalChoice!.expectedRevision, 'bgn-opt1');
       expect(opt1.ok).toBe(true);
+      expect(opt1.state.pendingModalChoice).toBeUndefined();
+      expect(opt1.state.players.p1.hand).toHaveLength(7);
       expect(opt1.state.players.p1.hand.some(c => c.instanceId === 'p1-bot-1')).toBe(true);
       expect(opt1.state.players.p1.hand.some(c => c.instanceId === 'p1-bot-2')).toBe(true);
       expect(opt1.state.players.p1.deck.map(c => c.instanceId)).toEqual(['p1-top']);
+      expect(validateGameState(opt1.state)).toBeNull();
 
-      // Branch B: Option 2 gives +2 POWER to all current P1 Avatars
+      // Multiplayer Zero-Leak: opponent must NOT see identities of bottom-deck cards moved to P1's Hand
+      const opt1SanitizedForP2 = redactLifeCardsForViewer(opt1.state, 'p2');
+      expect(opt1SanitizedForP2.players.p1.hand.every(c => c.card.printId === 'hidden-private-card' && !c.isFaceUp)).toBe(true);
+      const deckToHandMoveEvents = (opt1SanitizedForP2.gameEvents ?? [])
+        .map(entry => entry.event)
+        .filter(ev => ev.type === 'CARD_MOVED' && ev.from === 'p1:deck' && ev.to === 'p1:hand');
+      expect(deckToHandMoveEvents).toHaveLength(2);
+      expect(deckToHandMoveEvents.every(ev => ev.type === 'CARD_MOVED' && ev.instanceId === undefined)).toBe(true);
+
+      // Branch A2: Option 1 edge case with only 1 card left in Deck -> moves that 1 card safely without crashing
+      const oneCardBase = makeState(
+        {
+          avatarZone: [bgn],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`p1-1c-h${i}`, 'p1', 0)),
+          deck: [makeGemCard('p1-only-deck-card', 'p1', 1)]
+        },
+        {
+          avatarZone: [p2Av],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`p2-1c-h${i}`, 'p2', 2)),
+          deck: []
+        }
+      );
+      const trig1Card = dispatchAndDrainTriggers(oneCardBase, {
+        type: 'AVATAR_SUMMONED',
+        instanceId: bgn.instanceId,
+        playerId: 'p1',
+        paidCost: true,
+        exactGemPaid: true,
+        eventId: 'ev-bgn-1card'
+      });
+      expect(trig1Card.pendingModalChoice?.kind).toBe('BT07_027_REWARD_CHOICE');
+      const opt1Single = resolveModalChoice(trig1Card, 'p1', 1, trig1Card.pendingModalChoice!.expectedRevision, 'bgn-opt1-single');
+      expect(opt1Single.ok).toBe(true);
+      expect(opt1Single.state.players.p1.deck).toHaveLength(0);
+      expect(opt1Single.state.players.p1.hand).toHaveLength(6);
+      expect(opt1Single.state.players.p1.hand.some(c => c.instanceId === 'p1-only-deck-card')).toBe(true);
+      expect(validateGameState(opt1Single.state)).toBeNull();
+
+      // Branch A3: Option 1 edge case with 0 cards left in Deck -> Option 1 is disabled (no crash, other options still legal)
+      const zeroCardBase = makeState(
+        {
+          avatarZone: [bgn],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`p1-0c-h${i}`, 'p1', 0)),
+          deck: []
+        },
+        {
+          avatarZone: [],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`p2-0c-h${i}`, 'p2', 2)),
+          deck: []
+        }
+      );
+      const trig0Card = dispatchAndDrainTriggers(zeroCardBase, {
+        type: 'AVATAR_SUMMONED',
+        instanceId: bgn.instanceId,
+        playerId: 'p1',
+        paidCost: true,
+        exactGemPaid: true,
+        eventId: 'ev-bgn-0card'
+      });
+      expect(trig0Card.pendingModalChoice?.kind).toBe('BT07_027_REWARD_CHOICE');
+      expect(trig0Card.pendingModalChoice?.options.find(o => o.index === 1)?.legal).toBe(false);
+      expect(trig0Card.pendingModalChoice?.options.find(o => o.index === 2)?.legal).toBe(true);
+
+      // Branch B: Option 2 immediately buffs ALL Avatars currently on Avatar Zone by +2 POWER (no target modal),
+      // persists across turn transitions, and does NOT buff an Avatar summoned afterward!
       const opt2 = resolveModalChoice(triggered.state, 'p1', 2, triggered.state.pendingModalChoice!.expectedRevision, 'bgn-opt2');
       expect(opt2.ok).toBe(true);
-      expect(calculateNetPower(opt2.state.players.p1.avatarZone[0])).toBe(bgn.card.power + 2);
+      expect(opt2.state.pendingModalChoice).toBeUndefined();
+      const bgnAfterOpt2 = opt2.state.players.p1.avatarZone.find(av => av.instanceId === 'p1-bgn')!;
+      const ally1AfterOpt2 = opt2.state.players.p1.avatarZone.find(av => av.instanceId === 'p1-ally-1')!;
+      expect(calculateNetPower(bgnAfterOpt2)).toBe(bgn.card.power + 2);
+      expect(calculateNetPower(ally1AfterOpt2)).toBe(ally1.card.power + 2);
+
+      // Persists across P1 End Phase -> P2 turn -> P2 End Phase -> P1 next turn
+      const afterP1EndForOpt2 = finishEndPhaseTurn({ ...opt2.state, currentPhase: 'END' });
+      const afterP2EndForOpt2 = finishEndPhaseTurn({ ...afterP1EndForOpt2, currentPhase: 'END' });
+      const bgnNextTurn = afterP2EndForOpt2.players.p1.avatarZone.find(av => av.instanceId === 'p1-bgn')!;
+      const ally1NextTurn = afterP2EndForOpt2.players.p1.avatarZone.find(av => av.instanceId === 'p1-ally-1')!;
+      expect(calculateNetPower(bgnNextTurn)).toBe(bgn.card.power + 2);
+      expect(calculateNetPower(ally1NextTurn)).toBe(ally1.card.power + 2);
+
+      // Avatar summoned AFTER Option 2 resolution must NOT receive the +2 POWER buff
+      const withLateSummon = recomputeContinuousEffects({
+        ...afterP2EndForOpt2,
+        players: {
+          ...afterP2EndForOpt2.players,
+          p1: {
+            ...afterP2EndForOpt2.players.p1,
+            avatarZone: [...afterP2EndForOpt2.players.p1.avatarZone, lateAlly]
+          }
+        }
+      });
+      const lateAllyOnField = withLateSummon.players.p1.avatarZone.find(av => av.instanceId === 'p1-ally-late')!;
+      expect(calculateNetPower(lateAllyOnField)).toBe(lateAlly.card.power);
+      expect(validateGameState(withLateSummon)).toBeNull();
+
+      // AI bot evaluation for BT07_027_REWARD_CHOICE resolves cleanly without expecting a target modal for Options 1 & 2
+      const aiOpt2Base = makeState(
+        {
+          avatarZone: [bgn, ally1],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`ai-h${i}`, 'p1', 0)),
+          deck: [makeGemCard('ai-d1', 'p1', 1), makeGemCard('ai-d2', 'p1', 1)]
+        },
+        {
+          avatarZone: [],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`opp-h${i}`, 'p2', 2)),
+          deck: []
+        }
+      );
+      const aiOpt2Trig = dispatchAndDrainTriggers(aiOpt2Base, {
+        type: 'AVATAR_SUMMONED',
+        instanceId: bgn.instanceId,
+        playerId: 'p1',
+        paidCost: true,
+        exactGemPaid: true,
+        eventId: 'ev-bgn-ai-opt2'
+      });
+      const aiOpt2Result = runAiTurnStep(aiOpt2Trig, 'p1');
+      expect(aiOpt2Result.kind).toBe('APPLIED');
+      expect(aiOpt2Result.state.pendingModalChoice).toBeUndefined();
+      expect(calculateNetPower(aiOpt2Result.state.players.p1.avatarZone.find(av => av.instanceId === 'p1-bgn')!)).toBe(bgn.card.power + 2);
+      expect(calculateNetPower(aiOpt2Result.state.players.p1.avatarZone.find(av => av.instanceId === 'p1-ally-1')!)).toBe(ally1.card.power + 2);
+
+      // AI bot with 1 Avatar + 2 cards in Deck and no stealable opponent -> picks Option 1 (bottom 2 of Deck to Hand)
+      const aiOpt1Base = makeState(
+        {
+          avatarZone: [bgn],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`ai1-h${i}`, 'p1', 0)),
+          deck: [makeGemCard('ai1-top', 'p1', 1), makeGemCard('ai1-bot-2', 'p1', 1), makeGemCard('ai1-bot-1', 'p1', 1)]
+        },
+        {
+          avatarZone: [],
+          hand: [0, 1, 2, 3, 4].map(i => makeGemCard(`opp1-h${i}`, 'p2', 2)),
+          deck: []
+        }
+      );
+      const aiOpt1Trig = dispatchAndDrainTriggers(aiOpt1Base, {
+        type: 'AVATAR_SUMMONED',
+        instanceId: bgn.instanceId,
+        playerId: 'p1',
+        paidCost: true,
+        exactGemPaid: true,
+        eventId: 'ev-bgn-ai-opt1'
+      });
+      const aiOpt1Result = runAiTurnStep(aiOpt1Trig, 'p1');
+      expect(aiOpt1Result.kind).toBe('APPLIED');
+      expect(aiOpt1Result.state.pendingModalChoice).toBeUndefined();
+      expect(aiOpt1Result.state.players.p1.hand.some(c => c.instanceId === 'ai1-bot-1')).toBe(true);
+      expect(aiOpt1Result.state.players.p1.hand.some(c => c.instanceId === 'ai1-bot-2')).toBe(true);
+      expect(aiOpt1Result.state.players.p1.deck.map(c => c.instanceId)).toEqual(['ai1-top']);
 
       // Branch C: Option 3 steals P2's Avatar, persists through P1's End Phase, returns at end of P2's next Draw Phase
       const opt3 = resolveModalChoice(triggered.state, 'p1', 3, triggered.state.pendingModalChoice!.expectedRevision, 'bgn-opt3');
