@@ -258,4 +258,147 @@ describe('Mobile Landscape Playmat — hook, theme tokens, rendering & Portrait/
     expect(html).toContain('HELL');
     expect(html).toContain('DECK');
   });
+
+  it('collapses stacked Modification attachments into ONE pointer-events-none badge on board Avatars', () => {
+    const modCards = [
+      makeInstance('BT11-068', 'p1-mod-1', 'p1'),
+      makeInstance('BT11-068', 'p1-mod-2', 'p1', { card: { ...findCard('BT11-068'), name: 'อาวุธหุ่น Alpha' } }),
+      makeInstance('BT11-068', 'p1-mod-3', 'p1', { card: { ...findCard('BT11-068'), name: 'อาวุธหุ่น Beta' } }),
+      makeInstance('BT11-068', 'p1-mod-4', 'p1', { card: { ...findCard('BT11-068'), name: 'อาวุธหุ่น Gamma' } }),
+    ];
+    const singleMod = makeInstance('BT11-068', 'p1-mod-single', 'p1');
+
+    const me = makePlayer('p1', 'SweetieFox', 0, false);
+    me.avatarZone = [
+      makeInstance('BT10-008', 'p1-multi-mod-av', 'p1', { attachedInstances: modCards }),
+      makeInstance('BT12-042', 'p1-single-mod-av', 'p1', { attachedInstances: [singleMod] }),
+    ];
+    const opp = makePlayer('p2', 'หมู หมูสี', 1, false);
+    const state: GameState = {
+      id: 'landscape-multi-mod-test',
+      mode: 'DUEL',
+      ruleMode: 'AUTO_STRICT',
+      playerOrder: ['p1', 'p2'],
+      currentTurnPlayerIndex: 0,
+      currentPhase: 'MAIN',
+      turnNumber: 3,
+      roundNumber: 2,
+      players: { p1: me, p2: opp },
+      landMagicZone: null,
+      eventLog: [],
+    };
+
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      <MobileLandscapePlaymat
+        gameState={state}
+        meId="p1"
+        opponentId="p2"
+        opponentIds={['p2']}
+        focusedOpponentId="p2"
+        activePlayerId="p1"
+        isMyTurn
+        isOnline={false}
+        isHost
+        isEliminated={false}
+        isAttackLockedInFirstRound={false}
+        winnerName={null}
+        opponentLeft={false}
+        connectionStatus={{ state: 'CONNECTED' }}
+        disconnectedPlayerNames={[]}
+        boardImpact={null}
+        summonPopIds={{}}
+        powerDeltas={{}}
+        getAvatarLungeClass={() => ''}
+        selectedHandCardId={null}
+        onSelectHandCardId={noop}
+        selectedAttackerId={null}
+        pendingAttackId={null}
+        attackCommittedId={null}
+        isAttackDeclared={false}
+        activeDeclaredAttackerId={null}
+        pendingHelperInstanceId={null}
+        pendingAbility={null}
+        pendingSummonSlot={null}
+        summonSlotCount={4}
+        pendingSummonLegalSlots={[]}
+        isMulliganPending={false}
+        mulliganSelection={[]}
+        pendingEndPhaseDiscards={null}
+        isSubmittingEndPhaseDiscard={false}
+        pendingBt12065Choice={null}
+        pendingBt10063Choice={null}
+        manualResolution={null}
+        activeRuleMode="AUTO_STRICT"
+        combatKeywordHelpers={[]}
+        isHoldPriority={false}
+        soundMuted={false}
+        showEventLog={false}
+        emoteMenuOpen={false}
+        customEmoteText=""
+        ownDeckZoneRef={{ current: null }}
+        handFanRef={{ current: null }}
+        canAttackOpponentLife={() => false}
+        canTargetOpponentConstruct={() => false}
+        onSetFocusedOpponentId={noop}
+        onInspectCard={noop}
+        onAvatarClick={noop}
+        onConstructClick={noop}
+        onTargetEnemyConstruct={noop}
+        onAttackLifeZone={noop}
+        onPlaceSummonInSlot={noop}
+        onCancelPendingSummonSlot={noop}
+        onCancelPendingAbility={noop}
+        onConfirmDeclareAttack={noop}
+        onCancelAttackerSelection={noop}
+        onPayCombatHelper={noop}
+        onInitiatePlayCard={noop}
+        onDispatchConfirmedHandAction={noop}
+        onStartActivateEngineAbility={noop}
+        onDrawAction={noop}
+        onNextPhase={noop}
+        onToggleMulliganCard={noop}
+        onConfirmMulligan={noop}
+        onClearEndPhaseDiscards={noop}
+        onConfirmEndPhaseDiscards={noop}
+        onReactionCard={noop}
+        onReactionPass={noop}
+        onUseReactionCombatKeyword={noop}
+        onResolveExitChoice={noop}
+        onResolveDestructionReplacementChoice={noop}
+        onResolveBt12065Choice={noop}
+        onCancelBt12065Choice={noop}
+        onSelectBt10063Cost={noop}
+        onResolveBt10063Choice={noop}
+        onCancelBt10063Choice={noop}
+        onRespondManualOverride={noop}
+        onOpenManualControls={noop}
+        onOpenManualResolverShortcut={noop}
+        onToggleHoldPriority={noop}
+        onToggleSoundMute={noop}
+        onToggleEventLog={noop}
+        onCloseEventLog={noop}
+        onOpenRulebook={noop}
+        onOpenKeywords={noop}
+        onOpenPause={noop}
+        onOpenLeaveOnline={noop}
+        onLeaveMatch={noop}
+        onOpenHellModal={noop}
+        onOpenVoidModal={noop}
+        onOpenMagicModal={noop}
+        onOpenConstructModal={noop}
+        onToggleEmoteMenu={noop}
+        onCustomEmoteTextChange={noop}
+        onSendFriendEmote={noop}
+        onNotify={noop}
+      />
+    );
+
+    const badgeMatches = html.match(/data-testid="avatar-equipped-badge"/g) ?? [];
+    expect(badgeMatches).toHaveLength(2);
+    expect(html).toContain('MOD×4');
+    expect(html).toContain('หนึ่งเดียวเพื่อทุกอย่าง');
+    expect(html).not.toContain('อาวุธหุ่น Alpha</span>');
+    expect(html).toContain('pointer-events-none');
+  });
 });

@@ -118,4 +118,58 @@ describe('Playmat direct LIFE attack UI', () => {
     expect(html).toContain('โจมตี LIFE คู่แข่ง! (เหลือ 2)');
     expect(html).toContain('ตี LIFE!');
   });
+
+  it('collapses 4 equipped Modification cards into ONE pointer-events-none badge and keeps 1-equip truncated', () => {
+    const mod1 = makeCard('p1-mod-1', 'Magic', 0);
+    mod1.card.subtype = 'Modification';
+    mod1.card.name = 'อาวุธหุ่น Alpha';
+    const mod2 = makeCard('p1-mod-2', 'Magic', 0);
+    mod2.card.subtype = 'Modification';
+    mod2.card.name = 'อาวุธหุ่น Beta';
+    const mod3 = makeCard('p1-mod-3', 'Magic', 0);
+    mod3.card.subtype = 'Modification';
+    mod3.card.name = 'อาวุธหุ่น Gamma';
+    const mod4 = makeCard('p1-mod-4', 'Magic', 0);
+    mod4.card.subtype = 'Modification';
+    mod4.card.name = 'อาวุธหุ่น Delta';
+
+    const singleMod = makeCard('p1-mod-single', 'Magic', 0);
+    singleMod.card.subtype = 'Modification';
+    singleMod.card.name = 'หนึ่งเดียวเพื่อทุกอย่าง';
+
+    const multiEquipAvatar = makeCard('p1-av-multi', 'Avatar', 4);
+    multiEquipAvatar.slotIndex = 1;
+    multiEquipAvatar.attachedInstances = [mod1, mod2, mod3, mod4];
+
+    const singleEquipAvatar = makeCard('p1-av-single', 'Avatar', 5);
+    singleEquipAvatar.slotIndex = 2;
+    singleEquipAvatar.attachedInstances = [singleMod];
+
+    const state: GameState = {
+      id: 'playmat-multi-mod-ui-test',
+      mode: 'DUEL',
+      playerOrder: ['p1', 'p2'],
+      currentTurnPlayerIndex: 0,
+      currentPhase: 'MAIN',
+      turnNumber: 3,
+      roundNumber: 2,
+      players: {
+        p1: makePlayer('p1', 0, { avatarZone: [multiEquipAvatar, singleEquipAvatar] }),
+        p2: makePlayer('p2', 1, { avatarZone: [] }),
+      },
+      landMagicZone: null,
+      eventLog: [],
+    };
+
+    const html = renderToStaticMarkup(
+      <Playmat initialState={state} currentUserId="p1" onExitToMenu={() => {}} />
+    );
+
+    const badgeMatches = html.match(/data-testid="avatar-equipped-badge"/g) ?? [];
+    expect(badgeMatches).toHaveLength(2);
+    expect(html).toContain('สวมใส่ ×4');
+    expect(html).toContain('หนึ่งเดียวเพื่อทุกอย่าง');
+    expect(html).not.toContain('ดูการ์ดที่สวมใส่:');
+    expect(html).not.toContain('อาวุธหุ่น Alpha</span>');
+  });
 });

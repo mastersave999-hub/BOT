@@ -369,25 +369,28 @@ const LandscapeBoardCard: React.FC<{
             </span>
           )}
 
-          {/* Mod / Attachment indicator badge */}
-          {attachments.length > 0 && size === 'board' && (
-            <button
-              type="button"
-              onPointerDown={e => e.stopPropagation()}
-              onClick={e => {
-                e.stopPropagation();
-                if (attachments.length === 1 && onInspectAttachment) {
-                  onInspectAttachment(attachments[0]);
-                } else {
-                  onInspect?.();
-                }
-              }}
-              aria-label={`มีการ์ดสวมใส่ ${attachments.length} ใบ`}
-              title={attachments.map(m => m.card.name).join(', ')}
-              className="absolute bottom-0.5 left-0.5 z-20 rounded border border-indigo-300/80 bg-indigo-950/95 px-1 py-px text-[7px] font-black leading-none text-indigo-100 shadow hover:bg-indigo-800"
+          {/* Mod / Attachment indicator badge (non-blocking, collapsed pill) */}
+          {attachments.length === 1 && size === 'board' && (
+            <span
+              data-testid="avatar-equipped-badge"
+              aria-label={`มีการ์ดสวมใส่ 1 ใบ: ${attachments[0].nameOverride ?? attachments[0].card.name}`}
+              title={`สวมใส่: ${attachments[0].nameOverride ?? attachments[0].card.name}`}
+              className="pointer-events-none absolute bottom-0.5 left-0.5 z-20 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-0.5 rounded border border-indigo-300/80 bg-indigo-950/95 px-1 py-px text-[7px] font-bold leading-none text-indigo-100 shadow"
             >
-              MOD×{attachments.length}
-            </button>
+              <Wrench className="h-2 w-2 shrink-0 text-indigo-300" aria-hidden="true" />
+              <span className="truncate">{attachments[0].nameOverride ?? attachments[0].card.name}</span>
+            </span>
+          )}
+          {attachments.length >= 2 && size === 'board' && (
+            <span
+              data-testid="avatar-equipped-badge"
+              aria-label={`มีการ์ดสวมใส่ ${attachments.length} ใบ`}
+              title={attachments.map(m => m.nameOverride ?? m.card.name).join(', ')}
+              className="pointer-events-none absolute bottom-0.5 left-0.5 z-20 inline-flex items-center gap-0.5 rounded border border-indigo-300/80 bg-indigo-950/95 px-1 py-px text-[7px] font-black leading-none text-indigo-100 shadow"
+            >
+              <Wrench className="h-2 w-2 shrink-0 text-indigo-300" aria-hidden="true" />
+              <span>MOD×{attachments.length}</span>
+            </span>
           )}
 
           {!isOpponent && size === 'hand' && (
@@ -1511,6 +1514,16 @@ export const MobileLandscapePlaymat: React.FC<MobileLandscapePlaymatProps> = ({
                     const lungeClass = getAvatarLungeClass(occupant.instanceId, 'up');
                     const popClass = summonPopIds[occupant.instanceId] ? 'bot-card-summon-pop' : '';
                     const isAttacker = selectedAttackerId === occupant.instanceId;
+                    const isDeclaredAttacker =
+                      pendingAttackId === occupant.instanceId ||
+                      (attackCommittedId === occupant.instanceId &&
+                        gameState.battleContext?.attackerInstanceId === occupant.instanceId);
+                    const canShowAttackBadge =
+                      isDeclaredAttacker ||
+                      (isAttacker &&
+                        deriveLegalAvatarActions(gameState, meId, occupant).some(
+                          action => action.kind === 'DECLARE_ATTACK'
+                        ));
                     const canUnity =
                       Boolean(selectedAttackerId) &&
                       selectedAttackerId !== occupant.instanceId &&
@@ -1531,7 +1544,7 @@ export const MobileLandscapePlaymat: React.FC<MobileLandscapePlaymatProps> = ({
                             cardInstance={occupant}
                             slotNumber={slot}
                             isRested={occupant.isRested}
-                            isSelected={isAttacker}
+                            isSelected={canShowAttackBadge}
                             isReadyGlow={Boolean(pendingSummonSlot && legal) || readyAbilities.length > 0}
                             turnNumber={gameState.turnNumber}
                             onClick={
@@ -1560,7 +1573,7 @@ export const MobileLandscapePlaymat: React.FC<MobileLandscapePlaymatProps> = ({
                               สั่งใช้
                             </button>
                           )}
-                          {isAttacker && (
+                          {canShowAttackBadge && (
                             <span className="pointer-events-none absolute -top-1.5 left-1/2 z-30 -translate-x-1/2 rounded bg-amber-400 px-1 py-px text-[7px] font-black text-slate-950 shadow">
                               โจมตี!
                             </span>

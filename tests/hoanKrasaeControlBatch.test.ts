@@ -11,7 +11,8 @@ import { resolveEffectPlan } from '../src/engine/effectResolver';
 import { moveCardBetweenZones, validateAvatarZone, validateGameState } from '../src/engine/gameRules';
 import { classifyCard } from '../src/engine/hybridMode';
 import { calculateNetPower } from '../src/engine/layers';
-import { deriveLegalActivatedAbilities } from '../src/engine/legalActions';
+import { checkModificationEquip } from '../src/engine/equipLegality';
+import { deriveLegalActivatedAbilities, deriveLegalAvatarActions } from '../src/engine/legalActions';
 import { resolveModalChoice } from '../src/engine/modalChoice';
 import { redactLifeCardsForViewer } from '../src/engine/multiplayer';
 import { getEligibleReactionCards, openReactionWindow, passReactionPriority, queueReactionCard } from '../src/engine/reactionEngine';
@@ -707,6 +708,71 @@ describe('Hoan Krasae Control Batch Upgrade + Gemini 3.5 Flash Lite', () => {
       expect(hellOfa).toBeDefined();
       expect(hellOfa.oneForAllTransfers).toBeUndefined();
       expect(validateGameState(movedLast.state)).toBeNull();
+    });
+
+    it('derives DECLARE_ATTACK only when BT11-068 is equipped (via Juti, manual equip, or variant printId) and resolves LIFE/Avatar combat', () => {
+      const gedu = makeInstance('BT12-042', 'p1-gedu-legal', 'p1');
+      const oneForAll = makeInstance('BT11-068', 'p1-ofa-legal', 'p1');
+      const oneForAllUr = makeInstance('BT11-068', 'p1-ofa-ur', 'p1', {
+        card: { ...getRealCard('BT11-068'), printId: 'BT11-068-UR' }
+      });
+      const filler = [0, 1, 2, 3, 4, 5].map(i => makeInstance('SD01-002', `d-leg-${i}`, 'p1'));
+      const p2Life = [1, 2, 3, 4, 5].map(i => makeInstance('SD01-023', `p2-leg-life-${i}`, 'p2', { isFaceUp: false }));
+
+      // 1) Without BT11-068: deriveLegalAvatarActions MUST return [] (never allow/bait attack)
+      const unequippedBattle = makeState(
+        { avatarZone: [gedu], deck: [oneForAll, ...filler] },
+        { lifeDeck: p2Life },
+        { currentPhase: 'BATTLE' }
+      );
+      const unequippedOnField = unequippedBattle.players.p1.avatarZone[0];
+      expect(unequippedOnField.cannotAttackContinuous).toBe(true);
+      expect(deriveLegalAvatarActions(unequippedBattle, 'p1', unequippedOnField)).toEqual([]);
+      expect(declareAttack(unequippedBattle, gedu.instanceId, { type: 'LIFE', playerId: 'p2' })).toBeNull();
+
+      // 2) Equipped via Juti: deriveLegalAvatarActions includes DECLARE_ATTACK and direct LIFE attack resolves
+      const jutiState = executeCardAbility(
+        { ...unequippedBattle, currentPhase: 'MAIN' },
+        'p1',
+        gedu,
+        'SUMMON_JUTI'
+      ).state;
+      const battleAfterJuti = { ...jutiState, currentPhase: 'BATTLE' as const };
+      const geduAfterJuti = battleAfterJuti.players.p1.avatarZone[0];
+      expect(geduAfterJuti.cannotAttackContinuous).toBeFalsy();
+      expect(deriveLegalAvatarActions(battleAfterJuti, 'p1', geduAfterJuti).map(a => a.kind)).toContain('DECLARE_ATTACK');
+      const lifeDeclared = declareAttack(battleAfterJuti, geduAfterJuti.instanceId, { type: 'LIFE', playerId: 'p2' });
+      expect(lifeDeclared).not.toBeNull();
+      const lifeResolved = resolveDeclaredBattle(lifeDeclared!);
+      expect(lifeResolved.ok).toBe(true);
+      expect(lifeResolved.state.players.p2.lifeDeck.filter(c => c.isFaceUp)).toHaveLength(1);
+
+      // 3) Equipped manually via Modification play (including BT11-068-UR variant): clears continuous lock & allows attack
+      expect(checkModificationEquip(oneForAllUr.card, unequippedOnField.card, unequippedOnField, 'p1').legal).toBe(true);
+      const manuallyEquippedState = recomputeContinuousEffects({
+        ...unequippedBattle,
+        players: {
+          ...unequippedBattle.players,
+          p1: {
+            ...unequippedBattle.players.p1,
+            avatarZone: [
+              {
+                ...unequippedOnField,
+                attachedInstances: [{ ...oneForAllUr, controllerId: 'p1', isFaceUp: true }]
+              }
+            ]
+          }
+        }
+      });
+      const geduAfterManual = manuallyEquippedState.players.p1.avatarZone[0];
+      expect(geduAfterManual.cannotAttackContinuous).toBeFalsy();
+      expect(calculateNetPower(geduAfterManual)).toBe(gedu.card.power + 1);
+      expect(deriveLegalAvatarActions(manuallyEquippedState, 'p1', geduAfterManual).map(a => a.kind)).toContain('DECLARE_ATTACK');
+      const manualDeclared = declareAttack(manuallyEquippedState, geduAfterManual.instanceId, { type: 'LIFE', playerId: 'p2' });
+      expect(manualDeclared).not.toBeNull();
+      const manualResolved = resolveDeclaredBattle(manualDeclared!);
+      expect(manualResolved.ok).toBe(true);
+      expect(manualResolved.state.players.p2.lifeDeck.filter(c => c.isFaceUp)).toHaveLength(1);
     });
   });
 

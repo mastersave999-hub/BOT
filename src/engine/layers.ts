@@ -1,8 +1,32 @@
 import { CardInstance } from './types';
 
+function normalizeName(text: string | undefined | null): string {
+  return (text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** True when a card instance is "หนึ่งเดียวเพื่อทุกอย่าง" (BT11-068 or variant/reprint). */
+export function isOneForAllCard(card: CardInstance): boolean {
+  if (card.card.printId === 'BT11-068' || card.card.printId.startsWith('BT11-068-')) return true;
+  if (normalizeName(card.nameOverride ?? card.card.name).includes('หนึ่งเดียวเพื่อทุกอย่าง')) return true;
+  return (card.additionalNames ?? []).some(name => normalizeName(name).includes('หนึ่งเดียวเพื่อทุกอย่าง'));
+}
+
+/** True when an Avatar currently has "หนึ่งเดียวเพื่อทุกอย่าง" (BT11-068) attached. */
+export function hasOneForAllEquipped(avatar: CardInstance): boolean {
+  return (avatar.attachedInstances ?? []).some(isOneForAllCard);
+}
+
+/** True when an Avatar is "เกดุ ฮีโร่วัยเยาว์" (BT12-042) or carries its conditional attack lock text. */
+export function isBt12042AttackRestrictedCard(avatar: CardInstance): boolean {
+  return avatar.card.printId === 'BT12-042' ||
+    avatar.card.printId.startsWith('BT12-042-') ||
+    /ไม่มี\s*หนึ่งเดียวเพื่อทุกอย่าง\s*สวมใส่อยู่/.test(avatar.card.mainEffect ?? '');
+}
+
 /** BT12-042 ("เกดุ ฮีโร่วัยเยาว์") # Rule Text: cannot gain POWER from other cards except "หนึ่งเดียวเพื่อทุกอย่าง". */
 export function isBt12042PowerIncreaseLocked(avatar: CardInstance): boolean {
   return avatar.card.printId === 'BT12-042' ||
+    avatar.card.printId.startsWith('BT12-042-') ||
     /#\s*Avatar\s*ใบนี้ไม่สามารถได้รับการเพิ่ม\s*POWER\s*จากการ์ดใบอื่น\s*ยกเว้น\s*หนึ่งเดียวเพื่อทุกอย่าง/.test(avatar.card.mainEffect ?? '');
 }
 
@@ -11,9 +35,8 @@ export function isAllowedBt12042PowerIncreaseSource(avatar: CardInstance, source
   if (sourceCardId.startsWith('bt11-068-one-for-all:') || sourceCardId.includes('หนึ่งเดียวเพื่อทุกอย่าง')) {
     return true;
   }
-  return avatar.attachedInstances.some(att =>
-    (att.card.printId === 'BT11-068' || (att.nameOverride ?? att.card.name).includes('หนึ่งเดียวเพื่อทุกอย่าง')) &&
-    sourceCardId.includes(att.instanceId)
+  return (avatar.attachedInstances ?? []).some(att =>
+    isOneForAllCard(att) && sourceCardId.includes(att.instanceId)
   );
 }
 

@@ -632,34 +632,27 @@ const AvatarStatusChips: React.FC<{
           ))}
         </div>
       )}
-      {attachments.length > 0 && (
-        <div className="flex max-w-full flex-wrap justify-center gap-0.5">
-          {attachments.map(mod => (
-            <button
-              key={mod.instanceId}
-              type="button"
-              title={`Modification: ${mod.card.name} (แตะเพื่อดูการ์ดเต็ม)`}
-              aria-label={`ดูการ์ดที่สวมใส่: ${mod.card.name}`}
-              onPointerDown={event => event.stopPropagation()}
-              onClick={event => {
-                event.stopPropagation();
-                onInspectAttachment?.(mod);
-              }}
-              className="pointer-events-auto flex max-w-full cursor-pointer items-center gap-1 rounded-sm border border-indigo-500/40 bg-indigo-950/90 py-px pl-px pr-1 hover:border-indigo-300 hover:bg-indigo-900 focus:outline-none focus:ring-1 focus:ring-indigo-400 transition"
-            >
-              <img
-                src={mod.card.imageUrl}
-                alt=""
-                crossOrigin="anonymous"
-                referrerPolicy="no-referrer"
-                loading="lazy"
-                className="h-4 w-3 shrink-0 rounded-sm object-cover"
-                onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
-              />
-              <span className="truncate text-[7px] font-semibold text-indigo-200">{mod.card.name}</span>
-            </button>
-          ))}
-        </div>
+      {attachments.length === 1 && (
+        <span
+          data-testid="avatar-equipped-badge"
+          title={`สวมใส่: ${attachments[0].nameOverride ?? attachments[0].card.name}`}
+          aria-label={`มีการ์ดสวมใส่ 1 ใบ: ${attachments[0].nameOverride ?? attachments[0].card.name}`}
+          className="pointer-events-none inline-flex max-w-[6rem] items-center gap-0.5 rounded border border-indigo-400/60 bg-indigo-950/95 px-1 py-px text-[7px] font-bold leading-tight text-indigo-100 shadow"
+        >
+          <Wrench className="h-2 w-2 shrink-0 text-indigo-300" aria-hidden="true" />
+          <span className="truncate">{attachments[0].nameOverride ?? attachments[0].card.name}</span>
+        </span>
+      )}
+      {attachments.length >= 2 && (
+        <span
+          data-testid="avatar-equipped-badge"
+          title={attachments.map(m => m.nameOverride ?? m.card.name).join(', ')}
+          aria-label={`มีการ์ดสวมใส่ ${attachments.length} ใบ`}
+          className="pointer-events-none inline-flex items-center gap-0.5 rounded border border-indigo-400/60 bg-indigo-950/95 px-1 py-px text-[7px] font-black leading-tight text-indigo-100 shadow"
+        >
+          <Wrench className="h-2 w-2 shrink-0 text-indigo-300" aria-hidden="true" />
+          <span>สวมใส่ ×{attachments.length}</span>
+        </span>
       )}
     </div>
   );
@@ -7441,6 +7434,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
                           !pendingSummonSlot && !pendingAbility
                             ? deriveLegalActivatedAbilities(gameState, meId, occupant, 'avatarZone').filter(a => a.canActivate)
                             : [];
+                        const isDeclaredAttacker =
+                          pendingAttackId === occupant.instanceId ||
+                          (attackCommittedId === occupant.instanceId &&
+                            gameState.battleContext?.attackerInstanceId === occupant.instanceId);
+                        const canShowAttackBadge =
+                          isDeclaredAttacker ||
+                          (selectedAttackerId === occupant.instanceId &&
+                            deriveLegalAvatarActions(gameState, meId, occupant).some(
+                              action => action.kind === 'DECLARE_ATTACK'
+                            ));
                         const lungeClass = getAvatarLungeClass(occupant.instanceId, 'up');
                         const summonPopClass = summonPopIds[occupant.instanceId] ? 'bot-card-summon-pop' : '';
                         return (
@@ -7455,7 +7458,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                                 cardInstance={occupant}
                                 size={isCompactViewport ? 'xs' : 'sm'}
                                 isRested={occupant.isRested}
-                                className={`${selectedAttackerId === occupant.instanceId ? 'bot-attack-glow' : ''} ${pendingSummonSlot && legal ? 'sketch-hand-glow' : ''}`}
+                                className={`${canShowAttackBadge ? 'bot-attack-glow' : ''} ${pendingSummonSlot && legal ? 'sketch-hand-glow' : ''}`}
                                 onClick={pendingSummonSlot && legal ? placeHere : () => handleAvatarClick(occupant, true)}
                                 onInspect={() => setInspectedCard(occupant)}
                               />
@@ -7485,13 +7488,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
                                   {readyAvatarAbilities.length > 1 ? `สั่งใช้ (${readyAvatarAbilities.length})` : 'สั่งใช้'}
                                 </button>
                               )}
-                              {selectedAttackerId === occupant.instanceId && (
-                                <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-black text-[8px] px-1.5 py-0.5 rounded shadow">
+                              {canShowAttackBadge && (
+                                <div className="pointer-events-none absolute -top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-black text-[8px] px-1.5 py-0.5 rounded shadow">
                                   โจมตี!
                                 </div>
                               )}
                               {selectedAttackerId && selectedAttackerId !== occupant.instanceId && !occupant.isRested && avatarHasKeyword(occupant, 'สามัคคี', gameState.turnNumber) && !isUnityBlockedByConstruct(gameState, meId) && (
-                                <div className="absolute -top-2 left-1/2 -translate-x-1/2 bg-red-600 text-white font-bold text-[8px] px-1.5 py-0.5 rounded shadow animate-bounce">
+                                <div className="pointer-events-none absolute -top-2 left-1/2 -translate-x-1/2 bg-red-600 text-white font-bold text-[8px] px-1.5 py-0.5 rounded shadow animate-bounce">
                                   คลิกใช้สามัคคี
                                 </div>
                               )}

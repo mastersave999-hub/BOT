@@ -152,7 +152,7 @@ export const CardView: React.FC<CardProps> = ({
           {/* Stat badges — corners only, artwork stays unobstructed. */}
           {showCost && (
             <span
-              className={`absolute left-0.5 top-0.5 flex ${badgeSize} items-center justify-center rounded-full border border-amber-300/70 bg-slate-950/90 font-black leading-none text-amber-300 shadow`}
+              className={`pointer-events-none absolute left-0.5 top-0.5 flex ${badgeSize} items-center justify-center rounded-full border border-amber-300/70 bg-slate-950/90 font-black leading-none text-amber-300 shadow`}
               aria-label={`Cost ${card.cost}`}
             >
               {card.cost}
@@ -160,7 +160,7 @@ export const CardView: React.FC<CardProps> = ({
           )}
           {showGem && (
             <span
-              className={`absolute bottom-0.5 left-0.5 flex ${badgeSize} items-center justify-center rounded-full border border-emerald-300/70 bg-slate-950/90 font-black leading-none text-emerald-300 shadow`}
+              className={`pointer-events-none absolute bottom-0.5 left-0.5 flex ${badgeSize} items-center justify-center rounded-full border border-emerald-300/70 bg-slate-950/90 font-black leading-none text-emerald-300 shadow`}
               aria-label={`GEM ${card.gem}`}
             >
               {card.gem}
@@ -168,7 +168,7 @@ export const CardView: React.FC<CardProps> = ({
           )}
           {showPower && (
             <span
-              className={`absolute bottom-0.5 right-0.5 flex ${badgeSize} items-center justify-center rounded-md border border-red-400/70 bg-slate-950/90 font-black leading-none text-red-300 shadow`}
+              className={`pointer-events-none absolute bottom-0.5 right-0.5 flex ${badgeSize} items-center justify-center rounded-md border border-red-400/70 bg-slate-950/90 font-black leading-none text-red-300 shadow`}
               aria-label={`POWER ${effectivePower}`}
             >
               {effectivePower}

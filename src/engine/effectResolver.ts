@@ -24,7 +24,7 @@ import { appendGameEvents } from './gameEvents';
 import { countDistinctNamedAvatarsInHell, isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { resolveDeckChoice, scoutCards, searchDeck } from './deckOperations';
 import { beginHellChoice, resolveHellChoice } from './hellChoice';
-import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName } from './layers';
+import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, isOneForAllCard } from './layers';
 import { checkModificationEquip } from './equipLegality';
 import {
   advanceBt07027Resolution,
@@ -9493,7 +9493,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       ? undefined
       : scouted.find(
           c =>
-            (c.card.printId === 'BT11-068' || (c.nameOverride ?? c.card.name).trim() === 'หนึ่งเดียวเพื่อทุกอย่าง') &&
+            isOneForAllCard(c) &&
             checkModificationEquip(c.card, source.card, source, effect.playerId).legal
         );
 

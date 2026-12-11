@@ -1,5 +1,5 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
-import { calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
 import {
   buildBt11064NatActivatedClause,
   hasControlChangeImmunityText,
@@ -891,8 +891,8 @@ export function recomputeContinuousEffects(state: GameState): GameState {
       )
     );
     const isBt12042MissingOneForAll = onAvatarZone && !blanked &&
-      (card.card.printId === 'BT12-042' || /ต่อเนื่อง\s+เมื่อ\s*Avatar\s*ใบนี้\s*ไม่มี\s*หนึ่งเดียวเพื่อทุกอย่าง\s*สวมใส่อยู่\s*Avatar\s*ใบนี้ไม่สามารถโจมตีได้/.test(rawText)) &&
-      !card.attachedInstances.some(att => att.card.printId === 'BT11-068' || cardMatchesName(att, 'หนึ่งเดียวเพื่อทุกอย่าง', false));
+      isBt12042AttackRestrictedCard(card) &&
+      !hasOneForAllEquipped(card);
     const hasPrintedCannotAttack = hasAiCannotAttack || isBt12042MissingOneForAll || (onAvatarZone && !blanked &&
       /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(rawText) &&
       !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText) &&

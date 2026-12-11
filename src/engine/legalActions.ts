@@ -10,7 +10,7 @@ import type { AiEffectAst } from './ai/effectAst';
 import { analyzeAstClauseRequirements, isActivatedAstClause } from './ai/astEngineAdapter';
 import { getRuntimeExecutionMode, modeAllowsAutoExecution, peekRuntimeCompileStatus } from './ai/runtimeFallback';
 import { getVerifiedStaticAst, toRawAiEffectAst } from './ai/verifiedStaticAsts';
-import { calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -333,10 +333,15 @@ export function deriveLegalAvatarActions(
   if (avatar.cannotAttackContinuous || (avatar.cannotAttackUntilTurnNumber !== undefined && avatar.cannotAttackUntilTurnNumber >= state.turnNumber)) {
     return [];
   }
+  const abilitiesActive = !(avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber);
+  if (abilitiesActive && isBt12042AttackRestrictedCard(avatar) && !hasOneForAllEquipped(avatar)) {
+    return [];
+  }
   if (
-    !(avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) &&
+    abilitiesActive &&
     /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(avatar.card.mainEffect ?? '') &&
-    !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(avatar.card.mainEffect ?? '')
+    !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(avatar.card.mainEffect ?? '') &&
+    !/ไม่มี\s*หนึ่งเดียวเพื่อทุกอย่าง\s*สวมใส่อยู่/.test(avatar.card.mainEffect ?? '')
   ) {
     return [];
   }
