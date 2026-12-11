@@ -719,7 +719,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE', 'BT10_031_CHOICE', 'BT10_031_HELL_TO_MAGIC', 'BT07_027_DISCARD_TO_5', 'BT07_027_REWARD_CHOICE', 'BT07_027_STEAL_TARGET', 'BT02_043_RPS_CASTER', 'BT02_043_RPS_OPPONENT', 'BT02_043_DESTROY_TARGET', 'BT11_068_TRANSFER_TARGET'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -1100,6 +1100,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       aiActivatedClausesThisTurn: undefined,
       grantedBattleKillLifeDamageUntilTurnNumber: undefined,
       grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined,
+      oneForAllTransfers: undefined,
       ...(!(sourceZone === 'avatarZone' && card.card.type === 'Avatar' && request.destination === 'hell' && (exitCause === 'EFFECT' || exitCause === 'COMBAT'))
         ? { grantedMangoLastWords: undefined }
         : {})
@@ -1195,8 +1196,10 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     request.destination === 'hell' &&
     (exitCause === 'EFFECT' || exitCause === 'COMBAT') &&
     !request.playerMandated;
-  const attachedDestinations = new Map<string, 'hell' | 'deck' | 'removedFromGame'>();
+  const attachedDestinations = new Map<string, string>();
   const decksToShuffle = new Set<string>();
+  let oneForAllPendingModal: GameState['pendingModalChoice'] = state.pendingModalChoice;
+  const oneForAllLogs: GameState['eventLog'] = [];
   for (const attached of detachedAttachments) {
     const ownerId = getOriginalOwnerId(attached);
     const owner = players[ownerId];
@@ -1204,6 +1207,106 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     if (request.destination === 'removedFromGame') {
       attachedDestinations.set(attached.instanceId, 'removedFromGame');
       continue;
+    }
+    const isOneForAllMod =
+      leavingFieldCompletely &&
+      sourceZone === 'avatarZone' &&
+      !isCardAbilitiesBlanked(attached, state.turnNumber) &&
+      (attached.card.printId === 'BT11-068' ||
+        /เมื่อ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้\s*ถูกนำออกจากสนาม\s*นำการ์ดใบนี้ไปสวมใส่ให้\s*Avatar\s*ใบอื่น/.test(attached.card.mainEffect ?? ''));
+    if (isOneForAllMod) {
+      const otherAvatars: Array<{ playerId: string; avatar: CardInstance }> = [];
+      for (const pid of state.playerOrder) {
+        const p = players[pid];
+        if (!p) continue;
+        for (const av of p.avatarZone) {
+          if (av.instanceId === card.instanceId) continue;
+          otherAvatars.push({ playerId: pid, avatar: av });
+        }
+      }
+      if (otherAvatars.length === 1 || (otherAvatars.length > 1 && oneForAllPendingModal)) {
+        // Auto-attach when there is exactly 1 other Avatar on field (or another modal is already active).
+        const preferred =
+          otherAvatars.find(entry => entry.playerId === (sourcePlayerId ?? ownerId)) ??
+          otherAvatars[0];
+        const nextTransfers = (attached.oneForAllTransfers ?? 0) + 1;
+        const transferredMod: CardInstance = {
+          ...attached,
+          controllerId: preferred.playerId,
+          isFaceUp: true,
+          isRested: false,
+          attachedInstances: [],
+          layerModifiers: [],
+          oneForAllTransfers: nextTransfers
+        };
+        const destPlayer = players[preferred.playerId];
+        players[preferred.playerId] = {
+          ...destPlayer,
+          avatarZone: destPlayer.avatarZone.map(av =>
+            av.instanceId === preferred.avatar.instanceId
+              ? { ...av, attachedInstances: [...av.attachedInstances, transferredMod] }
+              : av
+          )
+        };
+        attachedDestinations.set(attached.instanceId, `${preferred.playerId}:attached:${preferred.avatar.instanceId}`);
+        oneForAllLogs.push({
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `หนึ่งเดียวเพื่อทุกอย่าง: ย้ายไปสวมใส่ให้ "${preferred.avatar.card.name}" (POWER +${1 + nextTransfers})`,
+          actorId: sourcePlayerId ?? ownerId
+        });
+        continue;
+      }
+      if (otherAvatars.length > 1 && !oneForAllPendingModal) {
+        // Preserve One-Zone-Per-Card invariant by holding BT11-068 in controller's Magic Zone while waiting for transfer target.
+        const decisionPlayerId = sourcePlayerId ?? ownerId;
+        const holderPlayer = players[decisionPlayerId] ?? owner;
+        const holdingMod: CardInstance = {
+          ...attached,
+          controllerId: holderPlayer.id,
+          isFaceUp: true,
+          isRested: false,
+          attachedInstances: [],
+          layerModifiers: [],
+          oneForAllTransfers: attached.oneForAllTransfers ?? 0
+        };
+        players[holderPlayer.id] = {
+          ...holderPlayer,
+          magicZone: [...holderPlayer.magicZone, holdingMod]
+        };
+        attachedDestinations.set(attached.instanceId, `${holderPlayer.id}:magicZone`);
+        const optionCardIds: Record<number, string> = {};
+        const options = otherAvatars.map((entry, idx) => {
+          const optIdx = idx + 1;
+          optionCardIds[optIdx] = entry.avatar.instanceId;
+          const ownerLabel = entry.playerId === decisionPlayerId ? 'ฝ่ายเรา' : `ฝ่าย ${players[entry.playerId]?.name ?? entry.playerId}`;
+          return {
+            index: optIdx,
+            label: `${entry.avatar.nameOverride ?? entry.avatar.card.name} (${ownerLabel})`,
+            legal: true
+          };
+        });
+        const expectedRevision = (state.stateRevision ?? 0) + 1;
+        oneForAllPendingModal = {
+          kind: 'BT11_068_TRANSFER_TARGET',
+          playerId: decisionPlayerId,
+          actorId: decisionPlayerId,
+          authorizedViewerId: decisionPlayerId,
+          sourceCardInstanceId: attached.instanceId,
+          sourceCardName: attached.card.name,
+          promptLabel: `หนึ่งเดียวเพื่อทุกอย่าง: เลือก Avatar ใบอื่นเพื่อสวมใส่แทน (POWER จะเพิ่มเป็น +${2 + (attached.oneForAllTransfers ?? 0)})`,
+          options,
+          optionCardIds,
+          expectedRevision
+        };
+        oneForAllLogs.push({
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `หนึ่งเดียวเพื่อทุกอย่าง: Host ออกจากสนาม — เลือก Avatar ใบอื่นเพื่อสวมใส่แทน`,
+          actorId: decisionPlayerId
+        });
+        continue;
+      }
     }
     const returnsToDeckOnHostDestroy =
       hostWasDestroyed &&
@@ -1217,14 +1320,15 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         isFaceUp: false,
         isRested: false,
         layerModifiers: [],
-        attachedInstances: []
+        attachedInstances: [],
+        oneForAllTransfers: undefined
       };
       players[owner.id] = { ...owner, deck: [...owner.deck, deckCard] };
-      attachedDestinations.set(attached.instanceId, 'deck');
+      attachedDestinations.set(attached.instanceId, `${owner.id}:deck`);
       decksToShuffle.add(owner.id);
     } else {
-      players[owner.id] = { ...owner, hell: [...owner.hell, attached] };
-      attachedDestinations.set(attached.instanceId, 'hell');
+      players[owner.id] = { ...owner, hell: [...owner.hell, { ...attached, oneForAllTransfers: undefined }] };
+      attachedDestinations.set(attached.instanceId, `${owner.id}:hell`);
     }
   }
   for (const shuffleOwnerId of decksToShuffle) {
@@ -1244,7 +1348,17 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         : avatar) };
     }
   }
-  const recomputed = recomputeContinuousEffects({ ...state, players, landMagicZone });
+  const hasNewOneForAllModal = oneForAllPendingModal && oneForAllPendingModal !== state.pendingModalChoice;
+  const recomputed = recomputeContinuousEffects({
+    ...state,
+    players,
+    landMagicZone,
+    ...(hasNewOneForAllModal ? {
+      pendingModalChoice: oneForAllPendingModal,
+      stateRevision: oneForAllPendingModal!.expectedRevision
+    } : {}),
+    ...(oneForAllLogs.length > 0 ? { eventLog: [...state.eventLog, ...oneForAllLogs] } : {})
+  });
   const next = request.cause === 'COMBAT' ? recomputed : abortCombatIfParticipantsMissing(recomputed);
   const error = validateGameState(next);
   if (error) return { ok: false, state, reason: error };
@@ -1263,11 +1377,11 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
     eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:CARD_MOVED:${exposeIdentity ? card.instanceId : 'hidden'}:${sourcePlayerId ?? attachedHost?.playerId ?? 'shared'}:${sourceZone ?? (attachedHost ? 'attached' : 'landMagicZone')}:${destinationPlayerId ?? 'shared'}:${request.destination}:${request.actorId}`
   });
   detachedAttachments.forEach((attached, index) => {
-    const attDest = attachedDestinations.get(attached.instanceId) ?? (request.destination === 'removedFromGame' ? 'removedFromGame' : 'hell');
+    const attDest = attachedDestinations.get(attached.instanceId) ?? (request.destination === 'removedFromGame' ? 'removedFromGame' : `${getOriginalOwnerId(attached)}:hell`);
     events.push({
       type: 'CARD_MOVED', instanceId: attached.instanceId, ownerId: attached.ownerId,
       controllerId: attached.controllerId, from: `${sourcePlayerId}:attached`,
-      to: attDest === 'removedFromGame' ? 'removedFromGame' : `${getOriginalOwnerId(attached)}:${attDest}`,
+      to: attDest,
       actorId: request.actorId,
       eventId: `${state.id}:${state.gameEvents?.length ?? 0}:attached:${index}:${attached.instanceId}:${attDest}:${request.actorId}`
     });

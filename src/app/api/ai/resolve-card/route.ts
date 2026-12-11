@@ -31,7 +31,7 @@ export const RESOLVE_CARD_TIMEOUT_MS = 9000
 
 const MAX_PAYLOAD_CHARS = 4_000
 
-const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'] as const
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const
 
 const MODEL_RETRYABLE_REASONS = new Set([
   'GEMINI_HTTP_404',

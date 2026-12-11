@@ -27,6 +27,7 @@ import { beginHellChoice, resolveHellChoice } from './hellChoice';
 import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName } from './layers';
 import { checkModificationEquip } from './equipLegality';
 import {
+  advanceBt07027Resolution,
   applyKd01015DeckStep,
   cleanupResolvingMagicToHell,
   isKd01015EligibleAvatar
@@ -349,7 +350,13 @@ export type EffectDefinition =
   | { kind: 'cc01_045_shop_rule'; playerId: string; sourceInstanceId?: string }
   | { kind: 'kd04_001_critical_migraine_modal'; playerId: string; sourceInstanceId: string; banishInstanceIds: string[] }
   | { kind: 'kd04_012_grant_battle_all'; playerId: string; sourceInstanceId?: string; targetId?: string }
-  | { kind: 'kd04_012_hell_exile_attach_mods'; playerId: string; sourceInstanceId: string; targetId?: string };
+  | { kind: 'kd04_012_hell_exile_attach_mods'; playerId: string; sourceInstanceId: string; targetId?: string }
+  | { kind: 'bt10_031_modal'; playerId: string; sourceInstanceId: string; exileMagicZoneId?: string }
+  | { kind: 'bt07_027_bgn_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'bt12_042_juti_equip'; playerId: string; sourceInstanceId: string }
+  | { kind: 'bt07_061_end_show_bounce'; playerId: string; sourceInstanceId?: string; targetId: string }
+  | { kind: 'cc01_046_zero_base_power'; playerId: string; sourceInstanceId?: string; targetId: string }
+  | { kind: 'bt02_043_rps_destroy'; playerId: string; sourceInstanceId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -3253,7 +3260,9 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     })();
     const clearEndModifiers = (card: CardInstance): CardInstance => ({
       ...card,
-      layerModifiers: card.layerModifiers.filter(mod => mod.expiresAt !== 'END_OF_BATTLE' && mod.expiresAt !== 'END_OF_TURN'),
+      layerModifiers: card.layerModifiers.filter(
+        mod => mod.expiresAt !== 'END_OF_BATTLE' && mod.expiresAt !== 'END_OF_BATTLE_PHASE' && mod.expiresAt !== 'END_OF_TURN'
+      ),
       grantedBattleKillLifeDamageUntilTurnNumber:
         card.grantedBattleKillLifeDamageUntilTurnNumber !== undefined && card.grantedBattleKillLifeDamageUntilTurnNumber <= state.turnNumber
           ? undefined
@@ -9354,6 +9363,394 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         }
       ]
     };
+  },
+  bt10_031_modal: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt10_031_modal') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const oppMagicAvatars = player.magicZone.filter(
+      c => c.card.type === 'Avatar' && getOriginalOwnerId(c) !== effect.playerId
+    );
+    const costCard = effect.exileMagicZoneId
+      ? oppMagicAvatars.find(c => c.instanceId === effect.exileMagicZoneId)
+      : oppMagicAvatars[0];
+    if (!costCard) return null;
+
+    const exiled = moveCardBetweenZones(state, {
+      instanceId: costCard.instanceId,
+      actorId: plan.actorId,
+      destination: 'darkDimension',
+      destinationPlayerId: getOriginalOwnerId(costCard),
+      effectMove: true,
+      cause: 'PLAYER_ACTION',
+      sourceCardName: 'พี่หน่วงเพชรฆาตโซเชียล'
+    });
+    if (!exiled.ok) return null;
+    const next = exiled.state;
+    const postPlayer = next.players[effect.playerId];
+    if (!postPlayer) return null;
+
+    const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+    const opt1Legal = postPlayer.deck.length > 0;
+    const opt2Legal = next.playerOrder
+      .filter(pid => pid !== effect.playerId && !eliminated.has(pid))
+      .some(pid => (next.players[pid]?.hell ?? []).some(c => c.card.type === 'Avatar'));
+
+    if (!opt1Legal && !opt2Legal) {
+      return recomputeContinuousEffects({
+        ...next,
+        eventLog: [
+          ...next.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `พี่หน่วงเพชรฆาตโซเชียล: เนรเทศ "${costCard.card.name}" บน Magic Zone แล้ว แต่ไม่มีตัวเลือกที่ปฏิบัติได้`,
+            actorId: plan.actorId
+          }
+        ]
+      });
+    }
+
+    const expectedRevision = (next.stateRevision ?? 0) + 1;
+    return recomputeContinuousEffects({
+      ...next,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'BT10_031_CHOICE',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: effect.playerId,
+        sourceCardInstanceId: effect.sourceInstanceId,
+        sourceCardName: 'พี่หน่วงเพชรฆาตโซเชียล',
+        promptLabel: 'พี่หน่วงเพชรฆาตโซเชียล: เลือกปฏิบัติ 1 อย่าง',
+        options: [
+          {
+            index: 1,
+            label: '1) สอดแนม 5 ใบ นำ "คุณเก่ง", "ทนาย" หรือ "พี่หน่วง" 1 ใบ ขึ้นมือ ที่เหลือเรียงไว้ใต้ Deck',
+            legal: opt1Legal,
+            ...(opt1Legal ? {} : { unavailableReason: 'ไม่มีการ์ดใน Deck' })
+          },
+          {
+            index: 2,
+            label: '2) เลือก Avatar ในนรกฝ่ายตรงข้าม 1 ใบ นำมาไว้บน Magic Zone ฝ่ายเรา',
+            legal: opt2Legal,
+            ...(opt2Legal ? {} : { unavailableReason: 'ไม่มี Avatar ในนรกฝ่ายตรงข้าม' })
+          }
+        ],
+        expectedRevision
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `พี่หน่วงเพชรฆาตโซเชียล: เนรเทศ "${costCard.card.name}" จาก Magic Zone ฝ่ายเรา — รอเลือกปฏิบัติ`,
+          actorId: plan.actorId
+        }
+      ]
+    });
+  },
+  bt07_027_bgn_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt07_027_bgn_juti') return null;
+    const usageKey = `${state.turnNumber}:${effect.playerId}:named_ability:พี่วัฒน์ BGN`;
+    if (state.triggerUsage?.includes(usageKey)) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_PREVENTED',
+            description: `พี่วัฒน์ BGN: ใช้ความสามารถของ Avatar ชื่อ "พี่วัฒน์ BGN" ครบ 1 ครั้งในเทิร์นนี้แล้ว`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+    const stamped: GameState = {
+      ...state,
+      triggerUsage: [...(state.triggerUsage ?? []), usageKey]
+    };
+    return recomputeContinuousEffects(
+      advanceBt07027Resolution(
+        stamped,
+        effect.playerId,
+        effect.sourceInstanceId ?? plan.sourceInstanceId
+      )
+    );
+  },
+  bt12_042_juti_equip: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt12_042_juti_equip') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const source = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!source) return null;
+
+    const scoutCount = Math.min(7, player.deck.length);
+    const scouted = player.deck.slice(0, scoutCount);
+    const alreadyUsedMod = player.usedMagicTypesThisTurn.has('Modification');
+    const foundMod = alreadyUsedMod
+      ? undefined
+      : scouted.find(
+          c =>
+            (c.card.printId === 'BT11-068' || (c.nameOverride ?? c.card.name).trim() === 'หนึ่งเดียวเพื่อทุกอย่าง') &&
+            checkModificationEquip(c.card, source.card, source, effect.playerId).legal
+        );
+
+    const remainingDeck = foundMod
+      ? player.deck.filter(c => c.instanceId !== foundMod.instanceId)
+      : [...player.deck];
+    const shuffledDeck = shuffleCardsDeterministic(
+      remainingDeck,
+      `${state.id}:${state.turnNumber}:${state.stateRevision ?? 0}:bt12-042-juti:${source.instanceId}`
+    );
+
+    const updatedUsedMagic = new Set(player.usedMagicTypesThisTurn);
+    if (foundMod) {
+      updatedUsedMagic.add('Modification');
+    }
+
+    const updatedAvatarZone = foundMod
+      ? player.avatarZone.map(av =>
+          av.instanceId === source.instanceId
+            ? {
+                ...av,
+                attachedInstances: [
+                  ...av.attachedInstances,
+                  {
+                    ...foundMod,
+                    isFaceUp: true,
+                    isRested: false,
+                    controllerId: effect.playerId,
+                    oneForAllTransfers: 0
+                  }
+                ]
+              }
+            : av
+        )
+      : player.avatarZone;
+
+    let next: GameState = {
+      ...state,
+      players: {
+        ...state.players,
+        [effect.playerId]: {
+          ...player,
+          deck: shuffledDeck,
+          avatarZone: updatedAvatarZone,
+          usedMagicTypesThisTurn: updatedUsedMagic
+        }
+      },
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: foundMod
+            ? `${source.card.name} จุติ: สอดแนม ${scoutCount} ใบ พบและสวมใส่ "${foundMod.card.name}" (นับเป็นการใช้งาน {mod}) แล้วสับ Deck`
+            : `${source.card.name} จุติ: สอดแนม ${scoutCount} ใบ ${alreadyUsedMod ? '(ใช้โควต้า {mod} เทิร์นนี้ไปแล้ว)' : 'ไม่พบ "หนึ่งเดียวเพื่อทุกอย่าง"'} — นำกลับเข้า Deck แล้วสับ`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+
+    const emitted: import('./gameEvents').GameEvent[] = [];
+    if (scoutCount > 0) {
+      emitted.push({
+        type: 'DECK_SCOUTED',
+        deckOwnerId: effect.playerId,
+        viewerId: effect.playerId,
+        cardInstanceIds: scouted.map(c => c.instanceId),
+        eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt12-042-scout:${source.instanceId}`
+      });
+    }
+    emitted.push({
+      type: 'DECK_SHUFFLED',
+      playerId: effect.playerId,
+      cardCount: shuffledDeck.length,
+      eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + emitted.length}:bt12-042-shuffle:${source.instanceId}`
+    });
+    next = appendGameEvents(next, emitted);
+    return recomputeContinuousEffects(next);
+  },
+  bt07_061_end_show_bounce: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt07_061_end_show_bounce') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const construct = player.constructZone.find(c => cardMatchesName(c, 'ยานรายการ เถียงทันหน่วง', false));
+    if (!construct) return null;
+    const targetFound = findAvatar(state, effect.targetId);
+    if (!targetFound || !cardMatchesName(targetFound.avatar, 'พี่หน่วง', false)) return null;
+
+    // 1) Pay cost: send "ยานรายการ เถียงทันหน่วง" from our Construct Zone to owner's Hell.
+    const paidConstruct = moveCardBetweenZones(state, {
+      instanceId: construct.instanceId,
+      actorId: plan.actorId,
+      destination: 'hell',
+      destinationPlayerId: getOriginalOwnerId(construct),
+      effectMove: true,
+      cause: 'PLAYER_ACTION',
+      sourceCardName: 'ขอจบรายการแต่เพียงเท่านี้'
+    });
+    if (!paidConstruct.ok) return null;
+
+    // 2) Replacement bounce: return "พี่หน่วง" to owner's Hand instead of destruction.
+    const bounced = moveCardBetweenZones(paidConstruct.state, {
+      instanceId: targetFound.avatar.instanceId,
+      actorId: plan.actorId,
+      destination: 'hand',
+      destinationPlayerId: getOriginalOwnerId(targetFound.avatar),
+      effectMove: true,
+      cause: 'EFFECT',
+      skipExitPrevention: true,
+      skipReplacement: true,
+      sourceCardName: 'ขอจบรายการแต่เพียงเท่านี้'
+    });
+    if (!bounced.ok) return null;
+
+    return abortCombatIfParticipantsMissing(
+      recomputeContinuousEffects({
+        ...bounced.state,
+        eventLog: [
+          ...bounced.state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `ขอจบรายการแต่เพียงเท่านี้: นำ "${construct.card.name}" ลงนรก เพื่อนำ "${targetFound.avatar.card.name}" ขึ้นมือแทนการถูกทำลาย`,
+            actorId: plan.actorId
+          }
+        ]
+      })
+    );
+  },
+  cc01_046_zero_base_power: ({ state, plan, effect }) => {
+    if (effect.kind !== 'cc01_046_zero_base_power') return null;
+    const battle = state.battleContext;
+    if (!battle || battle.targetType !== 'AVATAR' || !battle.targetInstanceId) return null;
+    if (effect.targetId !== battle.attackerInstanceId && effect.targetId !== battle.targetInstanceId) {
+      return null;
+    }
+    const targetFound = findAvatar(state, effect.targetId);
+    if (!targetFound) return null;
+
+    const targeting = preventTargeting(state, plan.actorId, targetFound.avatar.instanceId, 'Magic');
+    if (targeting.prevented) {
+      return {
+        ...targeting.state,
+        eventLog: [
+          ...targeting.state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_PREVENTED',
+            description: `ขอให้ทั้งตัวมีแต่---: "${targetFound.avatar.card.name}" ไม่สามารถตกเป็นเป้าความสามารถได้`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+
+    const baseState = targeting.state;
+    const owner = baseState.players[targetFound.playerId];
+    if (!owner) return null;
+    const sourceModId = `cc01-046-zero:${effect.sourceInstanceId ?? plan.sourceInstanceId ?? 'cc01-046'}:${baseState.gameEvents?.length ?? 0}`;
+    const updatedAvatarZone = owner.avatarZone.map(av =>
+      av.instanceId === targetFound.avatar.instanceId
+        ? {
+            ...av,
+            layerModifiers: [
+              ...av.layerModifiers,
+              {
+                layer: 1 as const,
+                powerMod: 0,
+                basePowerSet: 0,
+                sourceCardId: sourceModId,
+                expiresAt: 'END_OF_BATTLE_PHASE' as const
+              }
+            ]
+          }
+        : av
+    );
+
+    let next: GameState = recomputeContinuousEffects({
+      ...baseState,
+      players: {
+        ...baseState.players,
+        [targetFound.playerId]: {
+          ...owner,
+          avatarZone: updatedAvatarZone
+        }
+      }
+    });
+
+    if (next.battleContext && next.battleContext.attackerInstanceId === targetFound.avatar.instanceId) {
+      const updatedAttacker = next.players[targetFound.playerId]?.avatarZone.find(
+        av => av.instanceId === targetFound.avatar.instanceId
+      );
+      if (updatedAttacker) {
+        next = {
+          ...next,
+          battleContext: {
+            ...next.battleContext,
+            snapshotPower: calculateSnapshotPower(updatedAttacker)
+          }
+        };
+      }
+    }
+
+    return {
+      ...next,
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `ขอให้ทั้งตัวมีแต่---: ปรับ POWER ตั้งต้นของ "${targetFound.avatar.card.name}" เป็น 0 จนจบ Battle Phase`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+  },
+  bt02_043_rps_destroy: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt02_043_rps_destroy') return null;
+    const eliminated = new Set(state.eliminatedPlayerIds ?? []);
+    const opponentId = state.playerOrder.find(pid => pid !== effect.playerId && !eliminated.has(pid));
+    if (!opponentId) return null;
+
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'BT02_043_RPS_CASTER',
+        playerId: effect.playerId,
+        actorId: effect.playerId,
+        authorizedViewerId: effect.playerId,
+        ...(effect.sourceInstanceId ?? plan.sourceInstanceId
+          ? { sourceCardInstanceId: effect.sourceInstanceId ?? plan.sourceInstanceId }
+          : {}),
+        sourceCardName: 'ฉุบสั่งตาย',
+        cleanupMagicToHell: true,
+        rpsCasterId: effect.playerId,
+        rpsOpponentId: opponentId,
+        rpsRound: 1,
+        promptLabel: 'ฉุบสั่งตาย (รอบที่ 1): เลือกเป่ายิ้งฉุบกับฝ่ายตรงข้าม',
+        options: [
+          { index: 1, label: '✊ ค้อน (Rock)', legal: true },
+          { index: 2, label: '✌️ กรรไกร (Scissors)', legal: true },
+          { index: 3, label: '🖐️ กระดาษ (Paper)', legal: true }
+        ],
+        expectedRevision
+      },
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `ฉุบสั่งตาย: เริ่มเป่ายิ้งฉุบกับ ${state.players[opponentId]?.name ?? opponentId}`,
+          actorId: plan.actorId
+        }
+      ]
+    };
   }
 };
 
@@ -9723,7 +10120,10 @@ export function resolveEffectPlan(
     effect.kind === 'cc01_045_shop_rule' ||
     effect.kind === 'kd04_001_critical_migraine_modal' ||
     (effect.kind === 'kd04_012_grant_battle_all' && !effect.targetId) ||
-    effect.kind === 'kd04_012_hell_exile_attach_mods'
+    effect.kind === 'kd04_012_hell_exile_attach_mods' ||
+    effect.kind === 'bt10_031_modal' ||
+    effect.kind === 'bt07_027_bgn_juti' ||
+    effect.kind === 'bt02_043_rps_destroy'
   );
   const events: import('./gameEvents').GameEvent[] = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -9759,7 +10159,10 @@ export function resolveEffectPlan(
       effect.kind === 'cc01_045_shop_rule' ||
       effect.kind === 'kd04_001_critical_migraine_modal' ||
       (effect.kind === 'kd04_012_grant_battle_all' && !effect.targetId) ||
-      effect.kind === 'kd04_012_hell_exile_attach_mods';
+      effect.kind === 'kd04_012_hell_exile_attach_mods' ||
+      effect.kind === 'bt10_031_modal' ||
+      effect.kind === 'bt07_027_bgn_juti' ||
+      effect.kind === 'bt02_043_rps_destroy';
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -9803,7 +10206,10 @@ export function resolveEffectPlan(
           effect.kind === 'cc01_045_shop_rule' ||
           effect.kind === 'kd04_001_critical_migraine_modal' ||
           (effect.kind === 'kd04_012_grant_battle_all' && !effect.targetId) ||
-          effect.kind === 'kd04_012_hell_exile_attach_mods') {
+          effect.kind === 'kd04_012_hell_exile_attach_mods' ||
+          effect.kind === 'bt10_031_modal' ||
+          effect.kind === 'bt07_027_bgn_juti' ||
+          effect.kind === 'bt02_043_rps_destroy') {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,

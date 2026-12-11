@@ -43,7 +43,7 @@ import {
   queueReactionCard,
   sendResolvedMagicToHell
 } from '../reactionEngine';
-import { calculateNetPower } from '../layers';
+import { calculateNetPower, cardMatchesName } from '../layers';
 import { checkModificationEquip } from '../equipLegality';
 import { battlePower, confirmAttackTarget, declareAttack, declareDuo, getLegalDuoPartnerIds, resolveDeclaredBattle, validateAttackTarget } from '../combatKeywords';
 import { recomputeContinuousEffects } from '../continuousEffects';
@@ -619,6 +619,105 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
       if (!av) return { opt, score: -Infinity };
       const readyBonus = pending.hellTargetId === 'EXILE_ATTACH_MODS' ? 0 : (av.isRested ? 0 : 100);
       return { opt, score: readyBonus + calculateNetPower(av) * 10 + (av.card.cost ?? 0) };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT10_031_CHOICE' && legalOptions.length > 1) {
+    const owner = state.players[pending.playerId];
+    const top5HasTarget = (owner?.deck ?? []).slice(0, 5).some(
+      c => cardMatchesName(c, 'คุณเก่ง', false) || cardMatchesName(c, 'ทนาย', false) || cardMatchesName(c, 'พี่หน่วง', false)
+    );
+    const opt1 = legalOptions.find(opt => opt.index === 1);
+    const opt2 = legalOptions.find(opt => opt.index === 2);
+    if (opt1 && top5HasTarget) {
+      chosen = opt1;
+    } else if (opt2) {
+      chosen = opt2;
+    }
+  } else if (pending.kind === 'BT10_031_HELL_TO_MAGIC' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const oppHellCard = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.hell ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      return { opt, score: oppHellCard ? (oppHellCard.card.power ?? 0) * 10 + (oppHellCard.card.cost ?? 0) : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT07_027_DISCARD_TO_5' && legalOptions.length > 1) {
+    // Discard highest-GEM cards first to minimize hand GEM total for BT07-027 comparison; break ties by lowest keep value.
+    const owner = state.players[aiPlayerId];
+    const context: CardValueContext = { state, aiPlayerId };
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const handCard = cardId ? owner?.hand.find(c => c.instanceId === cardId) : undefined;
+      const gem = handCard?.card.gem ?? 0;
+      const keep = handCard ? endPhaseDiscardKeepScore(handCard, context) : 0;
+      return { opt, score: gem * 100 - keep };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT07_027_REWARD_CHOICE' && legalOptions.length > 1) {
+    const owner = state.players[aiPlayerId];
+    const opt1 = legalOptions.find(opt => opt.index === 1);
+    const opt2 = legalOptions.find(opt => opt.index === 2);
+    const opt3 = legalOptions.find(opt => opt.index === 3);
+    if (opt3) {
+      chosen = opt3;
+    } else if (opt2 && (owner?.avatarZone.length ?? 0) >= 2) {
+      chosen = opt2;
+    } else if (opt1) {
+      chosen = opt1;
+    }
+  } else if (pending.kind === 'BT07_027_STEAL_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const oppAv = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      return { opt, score: oppAv ? calculateNetPower(oppAv) * 10 + (oppAv.card.cost ?? 0) : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT02_043_RPS_CASTER' || pending.kind === 'BT02_043_RPS_OPPONENT') {
+    // Deterministic pick offset by caster/opponent role so AI vs AI never loops indefinitely on ties.
+    const roleOffset = aiPlayerId === pending.rpsCasterId ? 0 : 1;
+    const pickIndex = (((state.turnNumber + (pending.rpsRound ?? 1) + roleOffset) % 3) + 1);
+    const picked = legalOptions.find(opt => opt.index === pickIndex);
+    if (picked) chosen = picked;
+  } else if (pending.kind === 'BT02_043_DESTROY_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const oppAv = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      if (oppAv) {
+        return { opt, score: 1000 + calculateNetPower(oppAv) * 10 + (oppAv.card.cost ?? 0) };
+      }
+      const ownAv = cardId ? state.players[aiPlayerId]?.avatarZone.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: ownAv ? -(calculateNetPower(ownAv) * 10 + (ownAv.card.cost ?? 0)) : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT11_068_TRANSFER_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const ownAv = cardId ? state.players[aiPlayerId]?.avatarZone.find(c => c.instanceId === cardId) : undefined;
+      if (ownAv) {
+        const geduBonus = ownAv.card.printId === 'BT12-042' ? 500 : 0;
+        return { opt, score: 1000 + geduBonus + calculateNetPower(ownAv) * 10 + (ownAv.card.cost ?? 0) };
+      }
+      const oppAv = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      return { opt, score: oppAv ? -(calculateNetPower(oppAv) * 10 + (oppAv.card.cost ?? 0)) : -Infinity };
     }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
     if (scored[0]) chosen = scored[0].opt;
   }

@@ -36,7 +36,7 @@ export interface LegalAvatarAction {
 export type ActivatedAbilitySourceZone = 'avatarZone' | 'constructZone' | 'magicZone' | 'landMagicZone' | 'attached' | 'hand' | 'hell' | 'darkDimension';
 
 export interface ActivatedAbilityCostSpec {
-  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'rm01_021_gem_payment' | 'exile_attached' | 'banish_from_hell' | 'send_magic_zone_to_hell';
+  kind: 'discard_from_hand' | 'sacrifice_avatar' | 'optional_servant_sacrifice' | 'survival_book_gem_payment' | 'rm01_021_gem_payment' | 'exile_attached' | 'banish_from_hell' | 'send_magic_zone_to_hell' | 'banish_from_magic_zone';
   minCount: number;
   maxCount: number;
   candidateIds: string[];
@@ -2127,6 +2127,35 @@ export function deriveLegalActivatedAbilities(
         usedThisTurn,
         canActivate: true,
         costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt10_031_modal') {
+      const oppMagicZoneAvatars = player.magicZone.filter(
+        c => c.card.type === 'Avatar' && (c.originalOwnerId ?? c.ownerId) !== playerId
+      );
+      if (oppMagicZoneAvatars.length === 0) {
+        results.push(buildBlocked('ต้องมีการ์ด Avatar ของฝ่ายตรงข้ามอย่างน้อย 1 ใบ บน Magic Zone ฝ่ายเราเพื่อเนรเทศ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง สั่งใช้ (เนรเทศ Avatar ใน Magic Zone → เลือกปฏิบัติ)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'banish_from_magic_zone',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: oppMagicZoneAvatars.map(c => c.instanceId),
+          promptTh: 'เลือกเนรเทศการ์ด Avatar ของฝ่ายตรงข้าม 1 ใบ ที่อยู่บน Magic Zone ฝ่ายเรา'
+        },
         targetSpec: null
       });
       continue;

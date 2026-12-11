@@ -186,6 +186,7 @@ function getReactionTargetRequirement(card: Card): {
   autoPickBt12065Himlein?: boolean;
   requiresOpponentFieldCardTarget?: boolean;
   requiresBt10063CostAvatar?: boolean;
+  requiresBattlingAvatar?: boolean;
 } {
   const effect = card.mainEffect ?? '';
   const textParsed = parseCardText(card);
@@ -216,8 +217,12 @@ function getReactionTargetRequirement(card: Card): {
     if (effects.some(effect => effect.kind === 'cc03_044_bkk_moon')) {
       return { requiresAvatarTarget: true, targetScope: 'OPPONENT_AVATAR' };
     }
+    if (effects.some(effect => effect.kind === 'cc01_046_zero_base_power')) {
+      return { requiresAvatarTarget: true, targetScope: 'ANY_AVATAR', requiresBattlingAvatar: true };
+    }
     if (effects.some(effect => effect.kind === 'kd04_020_battle_mod_recover' ||
       effect.kind === 'prevent_avatar_destruction' ||
+      effect.kind === 'bt07_061_end_show_bounce' ||
       effect.kind === 'sd06_014_go_monty' ||
       effect.kind === 'bt11_060_hijack_react' ||
       effect.kind === 'cc01_045_shop_rule') ||
@@ -259,7 +264,7 @@ function triggerMatchesCardText(card: Card, trigger: ReactionTrigger, playerId: 
   }
   // Rule Book 3.2 pp.23 & 25: Combat (ต่อสู้) exists ONLY for Avatar vs. Avatar;
   // Construct and LIFE attacks are NOT combat and cannot trigger combat-timing Reacts.
-  if (/กำลังต่อสู้อยู่/.test(normalized)) {
+  if (/กำลังต่อสู้/.test(normalized)) {
     if (!state?.battleContext || state.battleContext.targetType !== 'AVATAR' || !state.battleContext.targetInstanceId) return false;
     return trigger.type === 'COMBAT_STARTED' || trigger.type === 'AVATAR_TARGETED' || trigger.type === 'MAGIC_PLAYED' || trigger.type === 'ABILITY_USED';
   }
@@ -419,6 +424,33 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
   if (getReactionTargetRequirement(card).requiresBt10063CostAvatar) {
     if (findBt10063CostCandidates(state, playerId).length === 0) return false;
     if (findBt10063TargetCandidates(state, playerId).length === 0) return false;
+  }
+
+  // BT07-061 ("ขอจบรายการแต่เพียงเท่านี้"): requires "ยานรายการ เถียงทันหน่วง" on controller's Construct Zone
+  // and a threatened "พี่หน่วง" Avatar on field.
+  if (/นำ\s*["“]ยานรายการ เถียงทันหน่วง["”]\s*จาก\s*Construct\s*Zone\s*ฝ่ายเรา\s*ลงนรก/.test(effect)) {
+    const hasStudioConstruct = player.constructZone.some(c =>
+      cardMatchesName(c, 'ยานรายการ เถียงทันหน่วง', false)
+    );
+    if (!hasStudioConstruct) return false;
+    const triggerTargetId = state.reactionWindow?.trigger.targetInstanceId;
+    if (triggerTargetId) {
+      const threatenedAvatar = state.playerOrder
+        .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+        .find(av => av.instanceId === triggerTargetId);
+      if (!threatenedAvatar || !cardMatchesName(threatenedAvatar, 'พี่หน่วง', false)) {
+        return false;
+      }
+    }
+  }
+
+  // CC01-046 ("ขอให้ทั้งตัวมีแต่---"): requires active Avatar-vs-Avatar combat with a battling Avatar on field.
+  if (/เลือก\s*Avatar\s*ที่กำลังต่อสู้\s*1\s*ใบ/.test(effect)) {
+    if (!state.battleContext || state.battleContext.targetType !== 'AVATAR' || !state.battleContext.targetInstanceId) {
+      return false;
+    }
+    const { attacker, defender } = getBattleAvatars(state);
+    if (!attacker && !defender) return false;
   }
 
   return true;
@@ -1298,6 +1330,18 @@ export function queueReactionCard(
           : 0;
       if ((!isAttacker && !isDefender) || combatPow < 8) {
         return { ok: false, state, reason: 'ต้องเลือก Avatar ของเราที่กำลังต่อสู้และมี POWER ตั้งแต่ 8 ขึ้นไป' };
+      }
+    }
+    if (req.requiresBattlingAvatar) {
+      const battle = state.battleContext;
+      const isBattling = Boolean(
+        battle &&
+        battle.targetType === 'AVATAR' &&
+        battle.targetInstanceId &&
+        (selectedTargetId === battle.attackerInstanceId || selectedTargetId === battle.targetInstanceId)
+      );
+      if (!isBattling) {
+        return { ok: false, state, reason: 'ต้องเลือก Avatar ที่กำลังต่อสู้อยู่ในการต่อสู้นี้เท่านั้น' };
       }
     }
   }

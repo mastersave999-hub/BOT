@@ -75,9 +75,12 @@ export function mainPhaseAdvanceLabel(state: GameState, playerId: string): strin
 export function transitionGamePhase(state: GameState, playerId: string, nextPhase: GameState['currentPhase']): GameState {
   if (!state.players[playerId] || state.playerOrder[state.currentTurnPlayerIndex] !== playerId || state.currentPhase === nextPhase) return state;
   const nextTurnNumber = nextPhase === 'DRAW' && state.currentPhase === 'END' ? state.turnNumber + 1 : state.turnNumber;
-  const cleanedState = !state.battleContext && (state.currentPhase === 'BATTLE' || nextPhase !== 'BATTLE')
+  const battleCleanedState = !state.battleContext && (state.currentPhase === 'BATTLE' || nextPhase !== 'BATTLE')
     ? expireModifiersAt(state, 'END_OF_BATTLE')
     : state;
+  const cleanedState = state.currentPhase === 'BATTLE' && nextPhase !== 'BATTLE'
+    ? expireModifiersAt(battleCleanedState, 'END_OF_BATTLE_PHASE')
+    : battleCleanedState;
   const transitioned = recomputeContinuousEffects({ ...cleanedState, currentPhase: nextPhase });
   let nextState = appendGameEvents(transitioned, [
     { type: 'PHASE_ENDED', phase: state.currentPhase, playerId, turnNumber: state.turnNumber, eventId: `${state.id}:phase-ended:${state.currentPhase}:${state.turnNumber}:${playerId}` },
@@ -140,7 +143,9 @@ export function executeDrawPhase(inputState: GameState): GameState {
   }
 
   const transaction = runGameTransaction(inputState, draft => {
-    const cleanedDraft = draft.battleContext ? draft : expireModifiersAt(draft, 'END_OF_BATTLE');
+    const cleanedDraft = draft.battleContext
+      ? draft
+      : expireModifiersAt(expireModifiersAt(draft, 'END_OF_BATTLE'), 'END_OF_BATTLE_PHASE');
     const expiredState = clearAiActivatedClausesForTurn(expireModifiersAt(cleanedDraft, 'DRAW_PHASE', currentTurnPlayerId));
     const state: GameState = {
       ...expiredState,
@@ -261,6 +266,44 @@ export function executeDrawPhase(inputState: GameState): GameState {
     // Rule Book 3.2 p.21–22: Draw + Awaken happen simultaneously in Draw Phase, then
     // transition into Main Phase where LIFE Card abilities flipped by prior-turn attacks
     // resolve at Main Phase start BEFORE open React Magic / start-of-Main-Phase trigger windows.
+    // BT07-027 ("พี่วัฒน์ BGN") Option 3: temporary control expires at the end of the stolen Avatar owner's next Draw Phase.
+    const dueDrawPhaseRestores = (nextState.temporaryControlChanges ?? []).filter(entry =>
+      entry.expiresAtOwnerNextDrawPhaseEnd === true &&
+      (entry.ownerId ?? entry.previousControllerId) === currentTurnPlayerId &&
+      entry.turnNumber < nextState.turnNumber
+    );
+    if (dueDrawPhaseRestores.length > 0) {
+      const processedIds = new Set<string>();
+      for (const entry of dueDrawPhaseRestores) {
+        processedIds.add(`${entry.instanceId}:${entry.turnNumber}`);
+        const holderId = nextState.playerOrder.find(pid =>
+          nextState.players[pid]?.avatarZone.some(item => item.instanceId === entry.instanceId)
+        );
+        const avatar = holderId ? nextState.players[holderId]?.avatarZone.find(item => item.instanceId === entry.instanceId) : undefined;
+        if (!avatar || avatar.controllerId !== entry.temporaryControllerId) continue;
+        const restored = changeAvatarControl(nextState, currentTurnPlayerId, entry.instanceId, entry.previousControllerId);
+        if (restored.ok) {
+          nextState = restored.state;
+        } else {
+          nextState = {
+            ...nextState,
+            eventLog: [...nextState.eventLog, {
+              timestamp: Date.now(),
+              type: 'CONTROL_RESTORE_FAILED',
+              description: `ไม่สามารถคืนการควบคุม "${avatar.card.name}" ให้ ${nextState.players[entry.previousControllerId]?.name ?? entry.previousControllerId} ได้ (${restored.reason ?? 'unknown'})`,
+              actorId: currentTurnPlayerId
+            }]
+          };
+        }
+      }
+      nextState = {
+        ...nextState,
+        temporaryControlChanges: (nextState.temporaryControlChanges ?? []).filter(entry =>
+          !(entry.expiresAtOwnerNextDrawPhaseEnd === true && processedIds.has(`${entry.instanceId}:${entry.turnNumber}`))
+        )
+      };
+    }
+
     nextState = appendGameEvents(nextState, [
       { type: 'PHASE_ENDED', phase: 'DRAW', playerId: currentTurnPlayerId, turnNumber: inputState.turnNumber, eventId: `${inputState.id}:phase-ended:DRAW:${inputState.turnNumber}:${currentTurnPlayerId}` }
     ]);
@@ -359,6 +402,7 @@ export function finishEndPhaseTurn(state: GameState): GameState {
   // End Phase of the turn they were made in: the Avatar returns to its previous
   // controller while it is still on a field zone under the temporary controller.
   for (const entry of state.temporaryControlChanges ?? []) {
+    if (entry.expiresAtOwnerNextDrawPhaseEnd) continue;
     if (entry.turnNumber !== state.turnNumber) continue;
     const holderId = state.playerOrder.find(pid => state.players[pid]?.avatarZone.some(item => item.instanceId === entry.instanceId));
     const avatar = holderId ? state.players[holderId].avatarZone.find(item => item.instanceId === entry.instanceId) : undefined;
@@ -382,7 +426,9 @@ export function finishEndPhaseTurn(state: GameState): GameState {
   }
   prepared = {
     ...prepared,
-    temporaryControlChanges: (prepared.temporaryControlChanges ?? []).filter(entry => entry.turnNumber !== state.turnNumber)
+    temporaryControlChanges: (prepared.temporaryControlChanges ?? []).filter(entry =>
+      entry.expiresAtOwnerNextDrawPhaseEnd === true || entry.turnNumber !== state.turnNumber
+    )
   };
   const dueDestructions = state.playerOrder.flatMap(id => state.players[id]?.avatarZone ?? [])
     .filter(avatar => avatar.destroyAtEndPhase?.playerId === activePlayerId &&
@@ -523,7 +569,9 @@ export function finishEndPhaseTurn(state: GameState): GameState {
     prepared = recomputeContinuousEffects(prepared);
   }
   const transaction = runGameTransaction(prepared, draft => {
-    const battleCleaned = draft.battleContext ? draft : expireModifiersAt(draft, 'END_OF_BATTLE');
+    const battleCleaned = draft.battleContext
+      ? draft
+      : expireModifiersAt(expireModifiersAt(draft, 'END_OF_BATTLE'), 'END_OF_BATTLE_PHASE');
     let nextState = clearEndOfTurnModifiers(battleCleaned);
     for (const playerId of state.playerOrder) {
       const player = nextState.players[playerId];
@@ -696,6 +744,47 @@ export function finishEndPhaseTurn(state: GameState): GameState {
             }
           });
         }
+      }
+    }
+    // CC03-008 ("เอาไมส์ ฮีโร่แห่งความหวั่นไหว"): during our End Phase, permanent Layer 1 POWER -1.
+    const cc03008Player = nextState.players[activePlayerId];
+    if (cc03008Player) {
+      const cc03008Logs: GameState['eventLog'] = [];
+      let cc03008Triggered = false;
+      const updatedAvatars = cc03008Player.avatarZone.map(av => {
+        const isCc03008 =
+          av.card.printId === 'CC03-008' ||
+          /อัตโนมัติ\s*ในช่วง\s*End\s*Phase\s*เรา\s*:\s*POWER\s*ของ\s*Avatar\s*นี้\s*-1/i.test(av.card.mainEffect ?? '');
+        if (!isCc03008 || isCardAbilitiesBlanked(av, state.turnNumber)) return av;
+        const modSourceId = `cc03-008-end:${av.instanceId}:t${state.turnNumber}`;
+        if (av.layerModifiers.some(m => m.sourceCardId === modSourceId)) return av;
+        cc03008Triggered = true;
+        cc03008Logs.push({
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${av.card.name}: อัตโนมัติในช่วง End Phase เรา — POWER -1`,
+          actorId: activePlayerId
+        });
+        return {
+          ...av,
+          layerModifiers: [
+            ...av.layerModifiers,
+            { layer: 1 as const, powerMod: -1, sourceCardId: modSourceId }
+          ]
+        };
+      });
+      if (cc03008Triggered) {
+        nextState = recomputeContinuousEffects({
+          ...nextState,
+          players: {
+            ...nextState.players,
+            [activePlayerId]: {
+              ...cc03008Player,
+              avatarZone: updatedAvatars
+            }
+          },
+          eventLog: [...nextState.eventLog, ...cc03008Logs]
+        });
       }
     }
     const clearedActivatedState = clearAiActivatedClausesForTurn(nextState);

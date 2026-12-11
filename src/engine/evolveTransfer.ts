@@ -181,12 +181,17 @@ export function evolveAvatarWithModTransfer(
   const legalAttachments: CardInstance[] = [];
   const illegalAttachments: CardInstance[] = [];
   for (const mod of capturedAttachments) {
+    const isOneForAll =
+      mod.card.printId === 'BT11-068' ||
+      /ทุกครั้งที่มีการเปลี่ยน\s*Avatar\s*ที่สวมใส่การ์ดใบนี้\s*ความสามารถ\s*POWER\s*\+1\s*จะถูกเพิ่มขึ้นอีก\s*1/.test(mod.card.mainEffect ?? '');
     if (mod.card.type === 'Magic' && mod.card.subtype === 'Modification') {
       const check = checkModificationEquip(mod.card, summonedBase.card, summonedBase, request.playerId);
       if (check.legal) {
-        legalAttachments.push(mod);
+        legalAttachments.push(
+          isOneForAll ? { ...mod, oneForAllTransfers: (mod.oneForAllTransfers ?? 0) + 1 } : mod
+        );
       } else {
-        illegalAttachments.push({ ...mod, attachedInstances: [], layerModifiers: [] });
+        illegalAttachments.push({ ...mod, attachedInstances: [], layerModifiers: [], oneForAllTransfers: undefined });
       }
     } else {
       // Non-mod attached card (if any) transfers cleanly preserving instanceId

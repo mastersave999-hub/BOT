@@ -114,35 +114,44 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
     pendingHellChoice: state.pendingHellChoice && state.pendingHellChoice.authorizedViewerId !== viewerId
       ? { ...state.pendingHellChoice, candidateInstanceIds: [], minSelect: 0, maxSelect: 0 }
       : state.pendingHellChoice,
-    pendingModalChoice: state.pendingModalChoice && state.pendingModalChoice.authorizedViewerId !== viewerId
-      ? {
-          ...state.pendingModalChoice,
-          hellTargetId: undefined,
-          deckTargetId: undefined,
-          optionCardIds: undefined,
-          ...(state.pendingModalChoice.kind === 'CC03_044_HAND_SUMMON'
-            ? {
-                options: state.pendingModalChoice.options.map(opt => ({
-                  ...opt,
-                  label: opt.index === state.pendingModalChoice!.options.length ? 'ไม่อัญเชิญ' : 'ตัวเลือกจากบนมือ (ซ่อน)'
-                }))
-              }
-            : state.pendingModalChoice.kind === 'CC01_050_DISCARD_HAND'
+    pendingModalChoice: state.pendingModalChoice
+      ? state.pendingModalChoice.authorizedViewerId !== viewerId
+        ? {
+            ...state.pendingModalChoice,
+            hellTargetId: undefined,
+            deckTargetId: undefined,
+            optionCardIds: undefined,
+            rpsCasterChoice: undefined,
+            ...(state.pendingModalChoice.kind === 'CC03_044_HAND_SUMMON'
               ? {
                   options: state.pendingModalChoice.options.map(opt => ({
                     ...opt,
-                    label: 'การ์ดบนมือ (ซ่อน)'
+                    label: opt.index === state.pendingModalChoice!.options.length ? 'ไม่อัญเชิญ' : 'ตัวเลือกจากบนมือ (ซ่อน)'
                   }))
                 }
-            : state.pendingModalChoice.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'
-              ? {
-                  options: state.pendingModalChoice.options.map(opt => ({
-                    ...opt,
-                    label: 'การ์ดบนมือฝ่ายตรงข้าม (รอเลือกแสดง)'
-                  }))
-                }
-              : {})
-        }
+              : state.pendingModalChoice.kind === 'CC01_050_DISCARD_HAND' ||
+                  state.pendingModalChoice.kind === 'BT07_027_DISCARD_TO_5'
+                ? {
+                    options: state.pendingModalChoice.options.map(opt => ({
+                      ...opt,
+                      label: 'การ์ดบนมือ (ซ่อน)'
+                    }))
+                  }
+              : state.pendingModalChoice.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'
+                ? {
+                    options: state.pendingModalChoice.options.map(opt => ({
+                      ...opt,
+                      label: 'การ์ดบนมือฝ่ายตรงข้าม (รอเลือกแสดง)'
+                    }))
+                  }
+                : {})
+          }
+        : state.pendingModalChoice.kind === 'BT02_043_RPS_OPPONENT'
+          ? {
+              ...state.pendingModalChoice,
+              rpsCasterChoice: undefined
+            }
+          : state.pendingModalChoice
       : state.pendingModalChoice,
     pendingTopDeckGuess: state.pendingTopDeckGuess && state.pendingTopDeckGuess.casterPlayerId !== viewerId
       ? { ...state.pendingTopDeckGuess, onMatchEffects: [], onMissEffects: [] }

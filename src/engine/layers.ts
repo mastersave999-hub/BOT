@@ -1,11 +1,63 @@
 import { CardInstance } from './types';
 
+/** BT12-042 ("เกดุ ฮีโร่วัยเยาว์") # Rule Text: cannot gain POWER from other cards except "หนึ่งเดียวเพื่อทุกอย่าง". */
+export function isBt12042PowerIncreaseLocked(avatar: CardInstance): boolean {
+  return avatar.card.printId === 'BT12-042' ||
+    /#\s*Avatar\s*ใบนี้ไม่สามารถได้รับการเพิ่ม\s*POWER\s*จากการ์ดใบอื่น\s*ยกเว้น\s*หนึ่งเดียวเพื่อทุกอย่าง/.test(avatar.card.mainEffect ?? '');
+}
+
+/** True when a LayerModifier comes from "หนึ่งเดียวเพื่อทุกอย่าง" (BT11-068) or the Avatar itself. */
+export function isAllowedBt12042PowerIncreaseSource(avatar: CardInstance, sourceCardId: string): boolean {
+  if (sourceCardId.startsWith('bt11-068-one-for-all:') || sourceCardId.includes('หนึ่งเดียวเพื่อทุกอย่าง')) {
+    return true;
+  }
+  return avatar.attachedInstances.some(att =>
+    (att.card.printId === 'BT11-068' || (att.nameOverride ?? att.card.name).includes('หนึ่งเดียวเพื่อทุกอย่าง')) &&
+    sourceCardId.includes(att.instanceId)
+  );
+}
+
+export function applyPowerModifierForAvatar(
+  avatar: CardInstance,
+  currentPower: number,
+  modifier: CardInstance['layerModifiers'][number]
+): number {
+  const locked = isBt12042PowerIncreaseLocked(avatar);
+  if (modifier.powerSet !== undefined) {
+    if (locked && modifier.powerSet > currentPower && !isAllowedBt12042PowerIncreaseSource(avatar, modifier.sourceCardId)) {
+      return currentPower;
+    }
+    return modifier.powerSet;
+  }
+  if (locked && modifier.powerMod > 0 && !isAllowedBt12042PowerIncreaseSource(avatar, modifier.sourceCardId)) {
+    return currentPower;
+  }
+  return currentPower + modifier.powerMod;
+}
+
+function calculateLayer0BasePower(avatar: CardInstance): number {
+  let base = Math.max(0, (avatar.basePowerOverride ?? avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
+  for (const modifier of avatar.layerModifiers) {
+    if (modifier.basePowerSet !== undefined) {
+      if (
+        isBt12042PowerIncreaseLocked(avatar) &&
+        modifier.basePowerSet > base &&
+        !isAllowedBt12042PowerIncreaseSource(avatar, modifier.sourceCardId)
+      ) {
+        continue;
+      }
+      base = Math.max(0, modifier.basePowerSet);
+    }
+  }
+  return base;
+}
+
 export function calculateSnapshotPower(avatar: CardInstance): number {
-  const basePower = Math.max(0, (avatar.basePowerOverride ?? avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
+  const basePower = calculateLayer0BasePower(avatar);
   const modifiers = avatar.layerModifiers
     .filter(modifier => modifier.layer === 1 || modifier.layer === 2)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
-  return Math.max(0, modifiers.reduce((power, modifier) => modifier.powerSet ?? power + modifier.powerMod, basePower));
+  return Math.max(0, modifiers.reduce((power, modifier) => applyPowerModifierForAvatar(avatar, power, modifier), basePower));
 }
 
 export function calculateEffectiveSymbol(avatar: CardInstance): string | null {
@@ -79,8 +131,8 @@ export function cardMatchesName(card: CardInstance, query: string, exact = false
 }
 
 export function calculateNetPower(avatar: CardInstance): number {
-  // Layer 0: Base printed Power (or continuous basePowerOverride) + basePowerMod
-  let currentPower = Math.max(0, (avatar.basePowerOverride ?? avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
+  // Layer 0: Base printed Power (or continuous basePowerOverride / temporary basePowerSet) + basePowerMod
+  let currentPower = calculateLayer0BasePower(avatar);
 
   // Layer 1: Direct stat modifications (self buffs, Modification Magic equip)
   const orderedLayers1To3 = avatar.layerModifiers
@@ -88,25 +140,25 @@ export function calculateNetPower(avatar: CardInstance): number {
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
   const layer1Mods = orderedLayers1To3.filter(m => m.layer === 1);
   for (const mod of layer1Mods) {
-    currentPower = mod.powerSet ?? currentPower + mod.powerMod;
+    currentPower = applyPowerModifierForAvatar(avatar, currentPower, mod);
   }
 
   // Layer 2: Indirect aura buffs (Land Magic, continuous allies)
   const layer2Mods = orderedLayers1To3.filter(m => m.layer === 2);
   for (const mod of layer2Mods) {
-    currentPower = mod.powerSet ?? currentPower + mod.powerMod;
+    currentPower = applyPowerModifierForAvatar(avatar, currentPower, mod);
   }
 
   // Layer 3: Snapshot Power established upon attack declaration
   const layer3Mods = orderedLayers1To3.filter(m => m.layer === 3);
   for (const mod of layer3Mods) {
-    currentPower = mod.powerSet ?? currentPower + mod.powerMod;
+    currentPower = applyPowerModifierForAvatar(avatar, currentPower, mod);
   }
 
   // Layer 4: Combat modifiers & React Magic active during combat (chronological order)
   const layer4Mods = avatar.layerModifiers.filter(m => m.layer === 4);
   for (const mod of layer4Mods) {
-    currentPower = mod.powerSet ?? currentPower + mod.powerMod;
+    currentPower = applyPowerModifierForAvatar(avatar, currentPower, mod);
   }
 
   // Net power cannot drop below 0 in combat resolution

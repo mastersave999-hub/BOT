@@ -284,9 +284,10 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     if (isTargetImmuneToSourceCard(target, attached)) continue;
     if (attached.aiCompiledContinuousEffects?.length) continue;
     const text = attached.card.mainEffect ?? '';
-    // Skip conditional-grant Modifications (e.g. BT11-064, BT12-068 Ascalon)
-    // and attack-only Modifications (e.g. BT06-056 เท่ระเบิด !!!!) whose POWER text is not a static Layer 1 buff.
-    if (/หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี|ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"/.test(text)) continue;
+    // Skip conditional-grant Modifications (e.g. BT11-064, BT12-068 Ascalon),
+    // attack-only Modifications (e.g. BT06-056 เท่ระเบิด !!!!), and BT11-068 (dynamic transfer scaling)
+    // whose POWER text is handled authoritatively elsewhere.
+    if (attached.card.printId === 'BT11-068' || /หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี|ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"|ทุกครั้งที่มีการเปลี่ยน\s*Avatar\s*ที่สวมใส่การ์ดใบนี้/.test(text)) continue;
     let powerMod = cardPowerMod(attached);
     const conditionalPower = text.match(/ถ้า\s+Avatar\s+ที่สวมใส่การ์ดใบนี้(?:คือ|ชื่อ)\s*["“]([^"”]+)["”][\s\S]{0,60}?POWER\s*([+-])\s*(\d+)\s*แทน/u);
     if (conditionalPower && target.card.name.includes(conditionalPower[1])) {
@@ -462,6 +463,20 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
       }
       if (!isCardAbilitiesBlanked(target, state.turnNumber) && isPrmo140Mako(target) && mangoTreeCount > 0) {
         mangoDynamicMods.push({ layer: 2, powerMod: mangoTreeCount, sourceCardId: `aura-prmo-140:${target.instanceId}` });
+      }
+      // BT11-068 ("หนึ่งเดียวเพื่อทุกอย่าง"): attached host gets Layer 1 POWER +(1 + transfers).
+      for (const att of target.attachedInstances) {
+        if (isCardAbilitiesBlanked(att, state.turnNumber)) continue;
+        const isOneForAll =
+          att.card.printId === 'BT11-068' ||
+          /ทุกครั้งที่มีการเปลี่ยน\s*Avatar\s*ที่สวมใส่การ์ดใบนี้\s*ความสามารถ\s*POWER\s*\+1\s*จะถูกเพิ่มขึ้นอีก\s*1/.test(att.card.mainEffect ?? '');
+        if (!isOneForAll) continue;
+        const bonus = 1 + Math.max(0, att.oneForAllTransfers ?? 0);
+        mangoDynamicMods.push({
+          layer: 1,
+          powerMod: bonus,
+          sourceCardId: `aura-bt11-068-one-for-all:${att.instanceId}`
+        });
       }
     }
     const derived = [...legacyAuras(state, applicableSources, target), ...typed, ...mangoDynamicMods]
@@ -875,9 +890,13 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         (att.aiCompiledContinuousEffects ?? []).some(ce => ce.cannotAttack === true && ce.onlyAttachedHost === true)
       )
     );
-    const hasPrintedCannotAttack = hasAiCannotAttack || (onAvatarZone && !blanked &&
+    const isBt12042MissingOneForAll = onAvatarZone && !blanked &&
+      (card.card.printId === 'BT12-042' || /ต่อเนื่อง\s+เมื่อ\s*Avatar\s*ใบนี้\s*ไม่มี\s*หนึ่งเดียวเพื่อทุกอย่าง\s*สวมใส่อยู่\s*Avatar\s*ใบนี้ไม่สามารถโจมตีได้/.test(rawText)) &&
+      !card.attachedInstances.some(att => att.card.printId === 'BT11-068' || cardMatchesName(att, 'หนึ่งเดียวเพื่อทุกอย่าง', false));
+    const hasPrintedCannotAttack = hasAiCannotAttack || isBt12042MissingOneForAll || (onAvatarZone && !blanked &&
       /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(rawText) &&
-      !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText));
+      !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText) &&
+      !/ไม่มี\s*หนึ่งเดียวเพื่อทุกอย่าง\s*สวมใส่อยู่/.test(rawText));
     const mustTargetThisFirst = onAvatarZone && !blanked &&
       /ต้องเลือก\s*Avatar\s*(?:ใบนี้|ตัวนี้)\s*เป็นเป้าหมายการโจมตี/.test(rawText);
     const hasAiCannotBeTargeted = onAvatarZone && !blanked && (

@@ -1,6 +1,6 @@
 import type { CardInstance, GameState } from './types';
 import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
-import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName } from './layers';
+import { applyPowerModifierForAvatar, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName } from './layers';
 import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
@@ -348,7 +348,8 @@ function isAvatarCannotAttack(state: Pick<GameState, 'turnNumber'>, avatar: Card
   if (
     !(avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) &&
     /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(avatar.card.mainEffect ?? '') &&
-    !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(avatar.card.mainEffect ?? '')
+    !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(avatar.card.mainEffect ?? '') &&
+    !/ไม่มี\s*หนึ่งเดียวเพื่อทุกอย่าง\s*สวมใส่อยู่/.test(avatar.card.mainEffect ?? '')
   ) {
     return true;
   }
@@ -1066,7 +1067,7 @@ export function battlePower(snapshotPower: number, attacker: CardInstance): numb
   // so a Step 2 base POWER reset followed by a Step 3 modifier stacks cleanly.
   const layerFour = attacker.layerModifiers
     .filter(modifier => modifier.layer === 4)
-    .reduce((power, modifier) => modifier.powerSet ?? power + modifier.powerMod, snapshotPower);
+    .reduce((power, modifier) => applyPowerModifierForAvatar(attacker, power, modifier), snapshotPower);
   return Math.max(0, layerFour);
 }
 
@@ -1541,6 +1542,87 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     !next.winnerId
   ) {
     next = applyGrantedBattleKillLifeDamage(next, resolvedTarget, targetPlayerId, attackerPlayerId, 'def');
+  }
+
+  // BT12-042 ("เกดุ ฮีโร่วัยเยาว์"):
+  // "อัตโนมัติ เมื่อ Avatar ใบนี้ ทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้สำเร็จ เนรเทศ หนึ่งเดียวเพื่อทุกอย่าง ที่การ์ดใบนี้สวมใส่อยู่ : ทำดาเมจใส่ LIFE Card Zone ฝ่ายตรงข้าม 3 ครั้ง"
+  const applyBt12042BattleKillTrigger = (
+    currentState: GameState,
+    killerInstanceId: string,
+    killerControllerId: string,
+    victimPlayerId: string,
+    killerWasBlanked: boolean,
+    suffix: string
+  ): GameState => {
+    if (killerWasBlanked || currentState.winnerId) return currentState;
+    const liveKiller = currentState.players[killerControllerId]?.avatarZone.find(av => av.instanceId === killerInstanceId);
+    if (!liveKiller || isCardAbilitiesBlanked(liveKiller, currentState.turnNumber)) return currentState;
+    const isBt12042 =
+      liveKiller.card.printId === 'BT12-042' ||
+      /เนรเทศ\s*หนึ่งเดียวเพื่อทุกอย่าง\s*ที่การ์ดใบนี้สวมใส่อยู่\s*:\s*ทำดาเมจใส่\s*LIFE Card Zone\s*ฝ่ายตรงข้าม\s*3\s*ครั้ง/.test(liveKiller.card.mainEffect ?? '');
+    if (!isBt12042) return currentState;
+    const oneForAll = liveKiller.attachedInstances.find(att =>
+      att.card.printId === 'BT11-068' || (att.nameOverride ?? att.card.name).trim() === 'หนึ่งเดียวเพื่อทุกอย่าง'
+    );
+    if (!oneForAll) return currentState;
+
+    const ownerId = getOriginalOwnerId(oneForAll);
+    const killerPlayer = currentState.players[killerControllerId];
+    const ownerPlayer = currentState.players[ownerId];
+    if (!killerPlayer || !ownerPlayer) return currentState;
+
+    const detachedOneForAll: CardInstance = {
+      ...oneForAll,
+      controllerId: ownerId,
+      isRested: false,
+      isFaceUp: true,
+      layerModifiers: [],
+      attachedInstances: [],
+      oneForAllTransfers: undefined
+    };
+    const updatedKillerZone = killerPlayer.avatarZone.map(av =>
+      av.instanceId === liveKiller.instanceId
+        ? { ...av, attachedInstances: av.attachedInstances.filter(att => att.instanceId !== oneForAll.instanceId) }
+        : av
+    );
+    const playersAfterExile: GameState['players'] = ownerId === killerControllerId
+      ? {
+          ...currentState.players,
+          [killerControllerId]: {
+            ...killerPlayer,
+            avatarZone: updatedKillerZone,
+            darkDimension: [...killerPlayer.darkDimension, detachedOneForAll]
+          }
+        }
+      : {
+          ...currentState.players,
+          [killerControllerId]: {
+            ...killerPlayer,
+            avatarZone: updatedKillerZone
+          },
+          [ownerId]: {
+            ...ownerPlayer,
+            darkDimension: [...ownerPlayer.darkDimension, detachedOneForAll]
+          }
+        };
+
+    let updated: GameState = recomputeContinuousEffects({
+      ...currentState,
+      players: playersAfterExile
+    });
+    logs.push(`${liveKiller.card.name}: เนรเทศ "หนึ่งเดียวเพื่อทุกอย่าง" ที่สวมใส่อยู่ → ทำดาเมจใส่ LIFE Card Zone ฝ่ายตรงข้าม 3 ครั้ง`);
+    for (let hit = 0; hit < 3; hit += 1) {
+      if (updated.winnerId) break;
+      updated = applyGrantedBattleKillLifeDamage(updated, liveKiller, killerControllerId, victimPlayerId, `bt12-042-${suffix}-${hit}`);
+    }
+    return updated;
+  };
+
+  if (isAvatarCombat && destroyedDefenders.length > 0 && !destroyedAttacker) {
+    next = applyBt12042BattleKillTrigger(next, currentAttacker.instanceId, attackerPlayerId, targetPlayerId, attackerWasBlanked, 'atk');
+  }
+  if (redirected.target.type === 'AVATAR' && resolvedTarget && destroyedAttacker && !destroyedDefender) {
+    next = applyBt12042BattleKillTrigger(next, resolvedTarget.instanceId, targetPlayerId, attackerPlayerId, defenderWasBlanked, 'def');
   }
 
   next = transferLayerFourModifiers(expireModifiersAt(recomputeContinuousEffects(next), 'END_OF_BATTLE'));

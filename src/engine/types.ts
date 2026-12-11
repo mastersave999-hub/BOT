@@ -38,7 +38,7 @@ export const CardSchema = z.object({
 
 export type Card = z.infer<typeof CardSchema>;
 
-export type EffectDuration = 'END_OF_BATTLE' | 'END_OF_TURN' | 'DRAW_PHASE';
+export type EffectDuration = 'END_OF_BATTLE' | 'END_OF_BATTLE_PHASE' | 'END_OF_TURN' | 'DRAW_PHASE';
 
 export interface ContinuousPowerEffect {
   layer: 1 | 2;
@@ -253,10 +253,14 @@ export interface CardInstance {
   grantedBattleKillLifeDamageUntilTurnNumber?: number;
   /** Granted by KD04-012 (THE END): until End of Turn, attacking battles all opponent Avatars simultaneously. */
   grantedBattleAllOpponentAvatarsUntilTurnNumber?: number;
+  /** BT11-068 ("หนึ่งเดียวเพื่อทุกอย่าง"): count of host transfers while on field (+1 POWER per transfer); cleared on leaving field. */
+  oneForAllTransfers?: number;
   layerModifiers: {
     layer: 1 | 2 | 3 | 4;
     powerMod: number;
     powerSet?: number;
+    /** Temporary Layer 0 base POWER override (e.g. CC01-046 "ปรับ POWER ตั้งต้น ... ให้กลายเป็น 0 จนจบ Battle Phase"). */
+    basePowerSet?: number;
     nameMod?: string;
     symbolMod?: string;
     symbolNullified?: boolean;
@@ -689,7 +693,16 @@ export interface PendingModalChoice {
     | 'CC01_045_SHOP_RULE_MODE'
     | 'CC01_045_SHOP_RULE_TARGET'
     | 'KD04_001_CRITICAL_MIGRAINE_MODAL'
-    | 'KD04_012_TARGET_MIGRAINE';
+    | 'KD04_012_TARGET_MIGRAINE'
+    | 'BT10_031_CHOICE'
+    | 'BT10_031_HELL_TO_MAGIC'
+    | 'BT07_027_DISCARD_TO_5'
+    | 'BT07_027_REWARD_CHOICE'
+    | 'BT07_027_STEAL_TARGET'
+    | 'BT02_043_RPS_CASTER'
+    | 'BT02_043_RPS_OPPONENT'
+    | 'BT02_043_DESTROY_TARGET'
+    | 'BT11_068_TRANSFER_TARGET';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -704,6 +717,11 @@ export interface PendingModalChoice {
   deckTargetId?: string;
   /** CC01-045 chosen branch when selecting a field target in step 2. */
   shopRuleAction?: 'SEND_OPPONENT_TO_HELL' | 'RETURN_FIELD_TO_DECK_SHUFFLE';
+  /** BT02-043 ("ฉุบสั่งตาย") RPS metadata; rpsCasterChoice is redacted from non-authorized viewers in multiplayer. */
+  rpsCasterId?: string;
+  rpsOpponentId?: string;
+  rpsCasterChoice?: 'ROCK' | 'PAPER' | 'SCISSORS';
+  rpsRound?: number;
   /** Optional map of option index -> card instanceId (e.g. CC03-044 hand summon selection; redacted for non-authorized viewers). */
   optionCardIds?: Record<number, string>;
 }
@@ -972,8 +990,12 @@ export interface TemporaryControlChange {
   instanceId: string;
   /** Controller of the Avatar immediately before the temporary change. */
   previousControllerId: string;
-  /** Controller holding the Avatar until the end of the recorded turn. */
+  /** Controller holding the Avatar until the end of the recorded turn or owner's next Draw Phase. */
   temporaryControllerId: string;
-  /** Turn whose End Phase restores the previous controller. */
+  /** Turn when the temporary control change was recorded (or whose End Phase restores control when expiresAtOwnerNextDrawPhaseEnd is unset). */
   turnNumber: number;
+  /** BT07-027 Option 3: restore control at the end of the original owner's next Draw Phase instead of End Phase. */
+  expiresAtOwnerNextDrawPhaseEnd?: boolean;
+  /** Original owner whose next Draw Phase end restores control. */
+  ownerId?: string;
 }

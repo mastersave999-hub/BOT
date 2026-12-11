@@ -1,11 +1,12 @@
 import type { GameEvent } from './gameEvents';
-import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, normalizeCardNameText, validateAvatarSummonRules } from './gameRules';
+import { changeAvatarControl, getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, normalizeCardNameText, validateAvatarSummonRules, validateAvatarZone } from './gameRules';
 import { recomputeContinuousEffects } from './continuousEffects';
 import { runGameTransaction } from './gameTransaction';
 import { calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
 import { checkModificationEquip } from './equipLegality';
 import { preventTargeting } from './prevention';
 import {
+  advanceBt07027Resolution,
   applyKd01015DeckStep,
   cleanupResolvingMagicToHell,
   deterministicModalRandom,
@@ -1434,6 +1435,716 @@ export function resolveModalChoice(
           actorId: pending.actorId,
           effectKind: 'kd04_012_grant_battle_all',
           eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:kd04-012-grant:${target.instanceId}`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
+      if (pending.kind === 'BT10_031_CHOICE') {
+        const player = next.players[pending.playerId];
+        if (!player) return null;
+
+        if (chosenOption.index === 1) {
+          const scoutCards = player.deck.slice(0, 5);
+          if (scoutCards.length === 0) {
+            events.push({
+              type: 'EFFECT_RESOLVED',
+              actorId: pending.actorId,
+              effectKind: 'bt10_031_modal',
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt10-031:empty-deck`
+            });
+            return recomputeContinuousEffects(next);
+          }
+          const candidateInstanceIds = scoutCards.map(c => c.instanceId);
+          const selectableInstanceIds = scoutCards
+            .filter(
+              c =>
+                cardMatchesName(c, 'คุณเก่ง', false) ||
+                cardMatchesName(c, 'ทนาย', false) ||
+                cardMatchesName(c, 'พี่หน่วง', false)
+            )
+            .map(c => c.instanceId);
+          events.push({
+            type: 'DECK_SCOUTED',
+            deckOwnerId: pending.playerId,
+            viewerId: pending.actorId,
+            cardInstanceIds: candidateInstanceIds,
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt10-031-scout`
+          });
+          return {
+            ...next,
+            pendingDeckChoice: {
+              kind: 'SCOUT',
+              deckOwnerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              candidateInstanceIds,
+              selectableInstanceIds,
+              minSelect: 0,
+              maxSelect: selectableInstanceIds.length > 0 ? 1 : 0,
+              destination: 'hand',
+              unselectedDeckPosition: 'bottom',
+              bottomOrderAllowed: true,
+              scoutSourceName: 'พี่หน่วงเพชรฆาตโซเชียล (เลือก "คุณเก่ง", "ทนาย" หรือ "พี่หน่วง" 1 ใบขึ้นมือ)',
+              expectedRevision: nextRevision
+            }
+          };
+        }
+
+        if (chosenOption.index === 2) {
+          const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+          const oppHellAvatars = next.playerOrder
+            .filter(pid => pid !== pending.playerId && !eliminated.has(pid))
+            .flatMap(pid =>
+              (next.players[pid]?.hell ?? [])
+                .filter(c => c.card.type === 'Avatar')
+                .map(card => ({ ownerName: next.players[pid].name, card }))
+            );
+          if (oppHellAvatars.length === 0) return null;
+
+          if (oppHellAvatars.length === 1) {
+            const target = oppHellAvatars[0].card;
+            const moved = moveCardBetweenZones(next, {
+              instanceId: target.instanceId,
+              actorId: pending.actorId,
+              destination: 'magicZone',
+              destinationPlayerId: pending.playerId,
+              effectMove: true,
+              cause: 'EFFECT',
+              sourceCardName: 'พี่หน่วงเพชรฆาตโซเชียล'
+            });
+            if (!moved.ok) return null;
+            events.push({
+              type: 'EFFECT_RESOLVED',
+              actorId: pending.actorId,
+              effectKind: 'bt10_031_modal',
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt10-031:opt2:${target.instanceId}`
+            });
+            return recomputeContinuousEffects({
+              ...moved.state,
+              eventLog: [
+                ...moved.state.eventLog,
+                {
+                  timestamp: Date.now(),
+                  type: 'EFFECT_RESOLVED',
+                  description: `พี่หน่วงเพชรฆาตโซเชียล (ข้อ 2): นำ "${target.card.name}" จากนรกฝ่ายตรงข้ามมาไว้บน Magic Zone ฝ่ายเรา`,
+                  actorId: pending.actorId
+                }
+              ]
+            });
+          }
+
+          const optionCardIds: Record<number, string> = {};
+          const options = oppHellAvatars.map((entry, idx) => {
+            const index = idx + 1;
+            optionCardIds[index] = entry.card.instanceId;
+            return {
+              index,
+              label: `นำ "${entry.card.card.name}" (นรก ${entry.ownerName}) มาไว้บน Magic Zone ฝ่ายเรา`,
+              legal: true
+            };
+          });
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'BT10_031_HELL_TO_MAGIC',
+              playerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: 'พี่หน่วงเพชรฆาตโซเชียล',
+              promptLabel: 'พี่หน่วงเพชรฆาตโซเชียล (ข้อ 2): เลือก Avatar ในนรกฝ่ายตรงข้าม 1 ใบ มาไว้บน Magic Zone ฝ่ายเรา',
+              options,
+              optionCardIds,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+
+        return null;
+      }
+
+      if (pending.kind === 'BT10_031_HELL_TO_MAGIC') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenCardId) return null;
+        const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+        const target = next.playerOrder
+          .filter(pid => pid !== pending.playerId && !eliminated.has(pid))
+          .flatMap(pid => next.players[pid]?.hell ?? [])
+          .find(c => c.instanceId === chosenCardId && c.card.type === 'Avatar');
+        if (!target) return null;
+
+        const moved = moveCardBetweenZones(next, {
+          instanceId: target.instanceId,
+          actorId: pending.actorId,
+          destination: 'magicZone',
+          destinationPlayerId: pending.playerId,
+          effectMove: true,
+          cause: 'EFFECT',
+          sourceCardName: 'พี่หน่วงเพชรฆาตโซเชียล'
+        });
+        if (!moved.ok) return null;
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'bt10_031_modal',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt10-031:opt2:${target.instanceId}`
+        });
+        return recomputeContinuousEffects({
+          ...moved.state,
+          eventLog: [
+            ...moved.state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พี่หน่วงเพชรฆาตโซเชียล (ข้อ 2): นำ "${target.card.name}" จากนรกฝ่ายตรงข้ามมาไว้บน Magic Zone ฝ่ายเรา`,
+              actorId: pending.actorId
+            }
+          ]
+        });
+      }
+
+      if (pending.kind === 'BT07_027_DISCARD_TO_5') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        const player = next.players[pending.playerId];
+        if (!chosenCardId || !player) return null;
+        const handCard = player.hand.find(c => c.instanceId === chosenCardId);
+        if (!handCard) return null;
+
+        const discarded = moveCardBetweenZones(next, {
+          instanceId: handCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(handCard),
+          effectMove: true,
+          cause: 'EFFECT',
+          sourceCardName: 'พี่วัฒน์ BGN'
+        });
+        if (!discarded.ok) return null;
+
+        const withLog: GameState = {
+          ...discarded.state,
+          eventLog: [
+            ...discarded.state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พี่วัฒน์ BGN: ${player.name} ทิ้ง "${handCard.nameOverride ?? handCard.card.name}" ลงนรก`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        return recomputeContinuousEffects(
+          advanceBt07027Resolution(
+            withLog,
+            pending.deckTargetId ?? pending.actorId,
+            pending.sourceCardInstanceId,
+            { preserveRevision: true, eventsOut: events }
+          )
+        );
+      }
+
+      if (pending.kind === 'BT07_027_REWARD_CHOICE') {
+        const winner = next.players[pending.playerId];
+        if (!winner) return null;
+
+        if (chosenOption.index === 1) {
+          const takeCount = Math.min(2, winner.deck.length);
+          const takenNames: string[] = [];
+          for (let i = 0; i < takeCount; i += 1) {
+            const deckNow = next.players[pending.playerId]?.deck ?? [];
+            const bottomCard = deckNow[deckNow.length - 1];
+            if (!bottomCard) break;
+            const moved = moveCardBetweenZones(next, {
+              instanceId: bottomCard.instanceId,
+              actorId: pending.actorId,
+              destination: 'hand',
+              destinationPlayerId: pending.playerId,
+              effectMove: true,
+              cause: 'EFFECT',
+              sourceCardName: 'พี่วัฒน์ BGN'
+            });
+            if (!moved.ok) return null;
+            next = moved.state;
+            takenNames.push(bottomCard.nameOverride ?? bottomCard.card.name);
+          }
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'bt07_027_bgn_juti',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt07-027:opt1`
+          });
+          return recomputeContinuousEffects({
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `พี่วัฒน์ BGN (ข้อ 1): ${winner.name} นำการ์ด ${takenNames.length} ใบจากใต้ Deck ขึ้นมือ`,
+                actorId: pending.actorId
+              }
+            ]
+          });
+        }
+
+        if (chosenOption.index === 2) {
+          if (winner.avatarZone.length === 0) return null;
+          const modSourceId = `bt07-027-opt2:${next.turnNumber}:${(state.gameEvents?.length ?? 0) + events.length}`;
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [pending.playerId]: {
+                ...winner,
+                avatarZone: winner.avatarZone.map(av => ({
+                  ...av,
+                  layerModifiers: [
+                    ...av.layerModifiers,
+                    {
+                      layer: 1 as const,
+                      powerMod: 2,
+                      sourceCardId: modSourceId
+                    }
+                  ]
+                }))
+              }
+            },
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `พี่วัฒน์ BGN (ข้อ 2): Avatar บน Avatar Zone ของ ${winner.name} ทุกใบ ณ ขณะนั้น (${winner.avatarZone.length} ใบ) POWER +2`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'bt07_027_bgn_juti',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt07-027:opt2`
+          });
+          return recomputeContinuousEffects(next);
+        }
+
+        if (chosenOption.index === 3) {
+          const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+          const stealable = next.playerOrder
+            .filter(pid => pid !== pending.playerId && !eliminated.has(pid))
+            .flatMap(pid => {
+              const opp = next.players[pid];
+              return (opp?.avatarZone ?? [])
+                .filter(av =>
+                  !av.controlChangeImmune &&
+                  !av.duoWithInstanceId &&
+                  !opp.avatarZone.some(other => other.duoWithInstanceId === av.instanceId) &&
+                  validateAvatarZone({ avatarZone: [...winner.avatarZone, av] }) === null &&
+                  !preventTargeting(next, pending.playerId, av.instanceId, 'Avatar').prevented
+                )
+                .map(av => ({ previousControllerId: pid, ownerName: opp.name, avatar: av }));
+            });
+          if (stealable.length === 0 || getRemainingAvatarSlots(winner) <= 0) return null;
+
+          if (stealable.length === 1) {
+            const entry = stealable[0];
+            const stolen = changeAvatarControl(next, pending.actorId, entry.avatar.instanceId, pending.playerId);
+            if (!stolen.ok) return null;
+            const ownerId = getOriginalOwnerId(entry.avatar);
+            next = {
+              ...stolen.state,
+              temporaryControlChanges: [
+                ...(stolen.state.temporaryControlChanges ?? []),
+                {
+                  instanceId: entry.avatar.instanceId,
+                  previousControllerId: entry.previousControllerId,
+                  temporaryControllerId: pending.playerId,
+                  turnNumber: next.turnNumber,
+                  expiresAtOwnerNextDrawPhaseEnd: true,
+                  ownerId
+                }
+              ],
+              eventLog: [
+                ...stolen.state.eventLog,
+                {
+                  timestamp: Date.now(),
+                  type: 'EFFECT_RESOLVED',
+                  description: `พี่วัฒน์ BGN (ข้อ 3): ${winner.name} ควบคุม "${entry.avatar.card.name}" จนจบ Draw Phase ถัดไปของเจ้าของ`,
+                  actorId: pending.actorId
+                }
+              ]
+            };
+            events.push({
+              type: 'EFFECT_RESOLVED',
+              actorId: pending.actorId,
+              effectKind: 'bt07_027_bgn_juti',
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt07-027:opt3:${entry.avatar.instanceId}`
+            });
+            return recomputeContinuousEffects(next);
+          }
+
+          const optionCardIds: Record<number, string> = {};
+          const options = stealable.map((entry, idx) => {
+            const index = idx + 1;
+            optionCardIds[index] = entry.avatar.instanceId;
+            return {
+              index,
+              label: `ควบคุม "${entry.avatar.nameOverride ?? entry.avatar.card.name}" (POWER ${calculateNetPower(entry.avatar)} ของ ${entry.ownerName})`,
+              legal: true
+            };
+          });
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'BT07_027_STEAL_TARGET',
+              playerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: 'พี่วัฒน์ BGN',
+              promptLabel: 'พี่วัฒน์ BGN (ข้อ 3): เลือก Avatar ฝ่ายตรงข้าม 1 ใบ เพื่อควบคุมจนจบ Draw Phase ถัดไปของเจ้าของ',
+              options,
+              optionCardIds,
+              expectedRevision: nextRevision
+            }
+          };
+        }
+
+        return null;
+      }
+
+      if (pending.kind === 'BT07_027_STEAL_TARGET') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        const winner = next.players[pending.playerId];
+        if (!chosenCardId || !winner) return null;
+        const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+        let previousControllerId: string | undefined;
+        let target: CardInstance | undefined;
+        for (const pid of next.playerOrder) {
+          if (pid === pending.playerId || eliminated.has(pid)) continue;
+          const found = next.players[pid]?.avatarZone.find(av => av.instanceId === chosenCardId);
+          if (found) {
+            previousControllerId = pid;
+            target = found;
+            break;
+          }
+        }
+        if (!target || !previousControllerId) return null;
+        const stolen = changeAvatarControl(next, pending.actorId, target.instanceId, pending.playerId);
+        if (!stolen.ok) return null;
+        const ownerId = getOriginalOwnerId(target);
+        next = {
+          ...stolen.state,
+          temporaryControlChanges: [
+            ...(stolen.state.temporaryControlChanges ?? []),
+            {
+              instanceId: target.instanceId,
+              previousControllerId,
+              temporaryControllerId: pending.playerId,
+              turnNumber: next.turnNumber,
+              expiresAtOwnerNextDrawPhaseEnd: true,
+              ownerId
+            }
+          ],
+          eventLog: [
+            ...stolen.state.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พี่วัฒน์ BGN (ข้อ 3): ${winner.name} ควบคุม "${target.card.name}" จนจบ Draw Phase ถัดไปของเจ้าของ`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'bt07_027_bgn_juti',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt07-027:opt3:${target.instanceId}`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
+      if (pending.kind === 'BT02_043_RPS_CASTER') {
+        const indexToRps = (idx: number): 'ROCK' | 'SCISSORS' | 'PAPER' | null =>
+          idx === 1 ? 'ROCK' : idx === 2 ? 'SCISSORS' : idx === 3 ? 'PAPER' : null;
+        const casterRps = indexToRps(chosenOption.index);
+        if (!casterRps) return null;
+        const casterId = pending.rpsCasterId ?? pending.actorId;
+        const opponentId = pending.rpsOpponentId;
+        if (!opponentId || !next.players[opponentId]) return null;
+        const round = pending.rpsRound ?? 1;
+        return {
+          ...next,
+          pendingModalChoice: {
+            kind: 'BT02_043_RPS_OPPONENT',
+            playerId: opponentId,
+            actorId: opponentId,
+            authorizedViewerId: opponentId,
+            sourceCardInstanceId: pending.sourceCardInstanceId,
+            sourceCardName: pending.sourceCardName ?? 'ฉุบสั่งตาย',
+            cleanupMagicToHell: pending.cleanupMagicToHell,
+            rpsCasterId: casterId,
+            rpsOpponentId: opponentId,
+            rpsCasterChoice: casterRps,
+            rpsRound: round,
+            promptLabel: `ฉุบสั่งตาย (รอบที่ ${round}): ${next.players[opponentId].name} เลือกเป่ายิ้งฉุบ`,
+            options: [
+              { index: 1, label: '✊ ค้อน (Rock)', legal: true },
+              { index: 2, label: '✌️ กรรไกร (Scissors)', legal: true },
+              { index: 3, label: '🖐️ กระดาษ (Paper)', legal: true }
+            ],
+            expectedRevision: nextRevision
+          }
+        };
+      }
+
+      if (pending.kind === 'BT02_043_RPS_OPPONENT') {
+        const indexToRps = (idx: number): 'ROCK' | 'SCISSORS' | 'PAPER' | null =>
+          idx === 1 ? 'ROCK' : idx === 2 ? 'SCISSORS' : idx === 3 ? 'PAPER' : null;
+        const oppChoice = indexToRps(chosenOption.index);
+        const casterId = pending.rpsCasterId;
+        const opponentId = pending.rpsOpponentId ?? pending.playerId;
+        const casterChoice = pending.rpsCasterChoice;
+        if (!oppChoice || !casterId || !casterChoice || !next.players[casterId] || !next.players[opponentId]) return null;
+
+        const rpsName = (pick: 'ROCK' | 'SCISSORS' | 'PAPER') =>
+          pick === 'ROCK' ? 'ค้อน' : pick === 'SCISSORS' ? 'กรรไกร' : 'กระดาษ';
+        const round = pending.rpsRound ?? 1;
+
+        if (casterChoice === oppChoice) {
+          const nextRound = round + 1;
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'BT02_043_RPS_CASTER',
+              playerId: casterId,
+              actorId: casterId,
+              authorizedViewerId: casterId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: pending.sourceCardName ?? 'ฉุบสั่งตาย',
+              cleanupMagicToHell: pending.cleanupMagicToHell,
+              rpsCasterId: casterId,
+              rpsOpponentId: opponentId,
+              rpsRound: nextRound,
+              promptLabel: `ฉุบสั่งตาย (รอบที่ ${nextRound} — รอบก่อนเสมอออก ${rpsName(casterChoice)}): เลือกเป่ายิ้งฉุบอีกครั้ง`,
+              options: [
+                { index: 1, label: '✊ ค้อน (Rock)', legal: true },
+                { index: 2, label: '✌️ กรรไกร (Scissors)', legal: true },
+                { index: 3, label: '🖐️ กระดาษ (Paper)', legal: true }
+              ],
+              expectedRevision: nextRevision
+            },
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `ฉุบสั่งตาย (รอบที่ ${round}): เสมอ (${rpsName(casterChoice)} ชน ${rpsName(oppChoice)}) — เป่ายิ้งฉุบใหม่รอบที่ ${nextRound}`,
+                actorId: casterId
+              }
+            ]
+          };
+        }
+
+        const casterWins =
+          (casterChoice === 'ROCK' && oppChoice === 'SCISSORS') ||
+          (casterChoice === 'SCISSORS' && oppChoice === 'PAPER') ||
+          (casterChoice === 'PAPER' && oppChoice === 'ROCK');
+        const winnerId = casterWins ? casterId : opponentId;
+        const winnerName = next.players[winnerId].name;
+
+        const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+        const fieldAvatars = next.playerOrder
+          .filter(pid => !eliminated.has(pid))
+          .flatMap(pid =>
+            (next.players[pid]?.avatarZone ?? [])
+              .filter(av => !preventTargeting(next, winnerId, av.instanceId, 'Magic').prevented)
+              .map(av => ({ controllerId: pid, controllerName: next.players[pid].name, avatar: av }))
+          );
+
+        if (fieldAvatars.length === 0) {
+          if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+            next = cleanupResolvingMagicToHell(next, casterId, pending.sourceCardInstanceId);
+          }
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: winnerId,
+            effectKind: 'bt02_043_rps_destroy',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt02-043:no-targets`
+          });
+          return recomputeContinuousEffects({
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `ฉุบสั่งตาย: ${winnerName} ชนะเป่ายิ้งฉุบ (${rpsName(casterChoice)} vs ${rpsName(oppChoice)}) แต่ไม่มี Avatar บนสนามให้ทำลาย`,
+                actorId: winnerId
+              }
+            ]
+          });
+        }
+
+        const optionCardIds: Record<number, string> = {};
+        const options = fieldAvatars.map((entry, idx) => {
+          const index = idx + 1;
+          optionCardIds[index] = entry.avatar.instanceId;
+          return {
+            index,
+            label: `ทำลาย "${entry.avatar.nameOverride ?? entry.avatar.card.name}" (POWER ${calculateNetPower(entry.avatar)} ของ ${entry.controllerName})`,
+            legal: true
+          };
+        });
+
+        return {
+          ...next,
+          pendingModalChoice: {
+            kind: 'BT02_043_DESTROY_TARGET',
+            playerId: winnerId,
+            actorId: winnerId,
+            authorizedViewerId: winnerId,
+            sourceCardInstanceId: pending.sourceCardInstanceId,
+            sourceCardName: pending.sourceCardName ?? 'ฉุบสั่งตาย',
+            cleanupMagicToHell: pending.cleanupMagicToHell,
+            rpsCasterId: casterId,
+            rpsOpponentId: opponentId,
+            promptLabel: `ฉุบสั่งตาย: ${winnerName} ชนะเป่ายิ้งฉุบ! เลือกทำลาย Avatar บนสนาม 1 ใบ`,
+            options,
+            optionCardIds,
+            expectedRevision: nextRevision
+          },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `ฉุบสั่งตาย: ${next.players[casterId].name} ออก ${rpsName(casterChoice)} vs ${next.players[opponentId].name} ออก ${rpsName(oppChoice)} — ${winnerName} ชนะเป่ายิ้งฉุบ!`,
+              actorId: winnerId
+            }
+          ]
+        };
+      }
+
+      if (pending.kind === 'BT02_043_DESTROY_TARGET') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenCardId) return null;
+        const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+        let targetAvatar: CardInstance | undefined;
+        for (const pid of next.playerOrder) {
+          if (eliminated.has(pid)) continue;
+          const found = next.players[pid]?.avatarZone.find(av => av.instanceId === chosenCardId);
+          if (found) {
+            targetAvatar = found;
+            break;
+          }
+        }
+        if (!targetAvatar) return null;
+
+        const destroyed = moveCardBetweenZones(next, {
+          instanceId: targetAvatar.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(targetAvatar),
+          effectMove: true,
+          cause: 'EFFECT',
+          sourceCardName: pending.sourceCardName ?? 'ฉุบสั่งตาย',
+          preventionContext: { sourceCardType: 'Magic' }
+        });
+        if (!destroyed.ok) return null;
+        next = destroyed.state;
+
+        const casterId = pending.rpsCasterId ?? pending.actorId;
+        if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+          next = cleanupResolvingMagicToHell(next, casterId, pending.sourceCardInstanceId);
+        }
+
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'bt02_043_rps_destroy',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt02-043:destroy:${targetAvatar.instanceId}`
+        });
+        return recomputeContinuousEffects({
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'CARD_DESTROYED',
+              description: `ฉุบสั่งตาย: ${next.players[pending.actorId]?.name ?? pending.actorId} เลือกทำลาย "${targetAvatar.nameOverride ?? targetAvatar.card.name}"`,
+              actorId: pending.actorId
+            }
+          ]
+        });
+      }
+
+      if (pending.kind === 'BT11_068_TRANSFER_TARGET') {
+        const holder = next.players[pending.playerId];
+        const chosenAvatarId = pending.optionCardIds?.[chosenOption.index];
+        if (!holder || !chosenAvatarId || !pending.sourceCardInstanceId) return null;
+        const oneForAll = holder.magicZone.find(c => c.instanceId === pending.sourceCardInstanceId);
+        if (!oneForAll) return null;
+
+        const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+        let targetOwnerId: string | undefined;
+        let targetAvatar: CardInstance | undefined;
+        for (const pid of next.playerOrder) {
+          if (eliminated.has(pid)) continue;
+          const found = next.players[pid]?.avatarZone.find(av => av.instanceId === chosenAvatarId);
+          if (found) {
+            targetOwnerId = pid;
+            targetAvatar = found;
+            break;
+          }
+        }
+        if (!targetOwnerId || !targetAvatar) return null;
+
+        const nextTransferCount = (oneForAll.oneForAllTransfers ?? 0) + 1;
+        const updatedMod: CardInstance = {
+          ...oneForAll,
+          isFaceUp: true,
+          isRested: false,
+          controllerId: targetOwnerId,
+          oneForAllTransfers: nextTransferCount
+        };
+
+        const playersAfterRemove = {
+          ...next.players,
+          [pending.playerId]: {
+            ...holder,
+            magicZone: holder.magicZone.filter(c => c.instanceId !== oneForAll.instanceId)
+          }
+        };
+        const targetOwnerAfter = playersAfterRemove[targetOwnerId];
+        playersAfterRemove[targetOwnerId] = {
+          ...targetOwnerAfter,
+          avatarZone: targetOwnerAfter.avatarZone.map(av =>
+            av.instanceId === targetAvatar!.instanceId
+              ? { ...av, attachedInstances: [...av.attachedInstances, updatedMod] }
+              : av
+          )
+        };
+
+        next = {
+          ...next,
+          players: playersAfterRemove,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `หนึ่งเดียวเพื่อทุกอย่าง: ย้ายไปสวมใส่ให้ "${targetAvatar.nameOverride ?? targetAvatar.card.name}" (โบนัสสะสม POWER +${1 + nextTransferCount})`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'bt11_068_transfer',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt11-068-transfer:${targetAvatar.instanceId}`
         });
         return recomputeContinuousEffects(next);
       }

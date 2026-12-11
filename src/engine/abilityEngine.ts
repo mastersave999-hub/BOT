@@ -339,7 +339,7 @@ export function recomputeContinuousAuras(state: GameState): GameState {
       // Layer 1: Attached Modification Magic
       for (const att of avatar.attachedInstances || []) {
         const attText = att.card.mainEffect ?? '';
-        if (/ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"|หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี/.test(attText)) {
+        if (att.card.printId === 'BT11-068' || /ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"|หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี|ทุกครั้งที่มีการเปลี่ยน\s*Avatar\s*ที่สวมใส่การ์ดใบนี้/.test(attText)) {
           continue;
         }
         const parsedAtt = parseCardAbility(att.card);
@@ -515,6 +515,12 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'kd04_001_critical_migraine_modal': return `${source.name}: เนรเทศ Avatar "ไมเกรน" ชื่อแตกต่างกัน 3 ใบจากนรก → เลือกสวมใส่ {mod} จากนรกสูงสุด 2 ใบ หรือ ทำลาย Avatar จากการต่อสู้แล้วทำความเสียหาย LIFE 1 ครั้ง`;
     case 'kd04_012_grant_battle_all': return `${source.name}: มอบความสามารถโจมตีต่อสู้กับ Avatar ฝ่ายตรงข้ามทุกใบพร้อมกันจนจบเทิร์นให้ Avatar "ไมเกรน" 1 ใบ`;
     case 'kd04_012_hell_exile_attach_mods': return `${source.name}: เนรเทศการ์ดใบนี้จากนรก → สวมใส่ {mod} "อาวุธหุ่นนักรบผู้กล้า" ชื่อแตกต่างกันจากนรกให้ Avatar "ไมเกรน" 1 ใบ`;
+    case 'bt10_031_modal': return `${source.name}: เนรเทศ Avatar ฝ่ายตรงข้ามบน Magic Zone เรา 1 ใบ → เลือกปฏิบัติ`;
+    case 'bt07_027_bgn_juti': return `${source.name}: พอดี จุติ — ปรับมือทุกคนเป็น 5 ใบ เทียบผลรวม GEM ฝ่ายน้อยกว่าเลือกปฏิบัติ`;
+    case 'bt12_042_juti_equip': return `${source.name}: จุติ สอดแนม 7 ใบ สวมใส่ "หนึ่งเดียวเพื่อทุกอย่าง" (นับเป็น {mod}) แล้วสับ Deck`;
+    case 'bt07_061_end_show_bounce': return `${source.name}: ส่ง "ยานรายการ เถียงทันหน่วง" ลงนรก → นำ Avatar "พี่หน่วง" ขึ้นมือแทนการถูกทำลาย`;
+    case 'cc01_046_zero_base_power': return `${source.name}: ปรับ POWER ตั้งต้นของ Avatar ที่กำลังต่อสู้ให้กลายเป็น 0 จนจบ Battle Phase`;
+    case 'bt02_043_rps_destroy': return `${source.name}: เป่ายิ้งฉุบกับฝ่ายตรงข้าม → ผู้ชนะเลือกทำลาย Avatar บนสนาม 1 ใบ`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -801,7 +807,7 @@ export function transferLayerFourModifiers(state: GameState): GameState {
 
 export function expireModifiersAt(
   state: GameState,
-  timing: 'END_OF_BATTLE' | 'END_OF_TURN' | 'DRAW_PHASE',
+  timing: 'END_OF_BATTLE' | 'END_OF_BATTLE_PHASE' | 'END_OF_TURN' | 'DRAW_PHASE',
   playerId?: string
 ): GameState {
   const expireCard = (card: CardInstance): CardInstance => ({
@@ -889,8 +895,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
-      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal' || effect.kind === 'rm01_011_mod_scout_mill')) &&
-      !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza' || effect.kind === 'bt10_003_modal_search' || effect.kind === 'cc01_045_shop_rule' || effect.kind === 'kd04_001_critical_migraine_modal')) &&
+      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal' || effect.kind === 'rm01_011_mod_scout_mill' || effect.kind === 'bt12_042_juti_equip')) &&
+      !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza' || effect.kind === 'bt10_003_modal_search' || effect.kind === 'cc01_045_shop_rule' || effect.kind === 'kd04_001_critical_migraine_modal' || effect.kind === 'bt10_031_modal' || effect.kind === 'bt07_027_bgn_juti')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
         effect.kind === 'bt11_003_negate_opponent_ability' ||
@@ -914,7 +920,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'cc03_019_mammoth_juti' ||
         effect.kind === 'rm01_011_juti' ||
         effect.kind === 'kd04_001_critical_migraine_modal' ||
-        effect.kind === 'kd04_012_hell_exile_attach_mods'))) ||
+        effect.kind === 'kd04_012_hell_exile_attach_mods' ||
+        effect.kind === 'bt10_031_modal'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword) &&
         !(spec.keyword === 'สั่งใช้' && clause.effects.some(effect => effect.kind === 'kd04_004_proto_migraine_evolve'))))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&
