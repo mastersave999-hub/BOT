@@ -545,13 +545,13 @@ describe('Hotfix — BT11-024 (เพนกวิ้น ฮัท) hand-activate
     const penguin1 = makeInstance('BT11-024', 'peng-1', 'p2');
     const penguin2 = makeInstance('BT11-024', 'peng-2', 'p2');
     const attacker = makeInstance('KD04-003', 'att-1', 'p1', { isRested: true });
-    // Critical status = 4 face-up LIFE cards
+    // Critical status (Rulebook v3.2 pp.20-21) = ALL 5 LIFE cards face-up (0 face-down)
     const criticalLife = [
       makeInstance('BT11-075', 'l1', 'p2', { isFaceUp: true }),
       makeInstance('KD03-022', 'l2', 'p2', { isFaceUp: true }),
       makeInstance('KD03-025', 'l3', 'p2', { isFaceUp: true }),
       makeInstance('KD04-021', 'l4', 'p2', { isFaceUp: true }),
-      makeInstance('PRMO-098', 'l5', 'p2', { isFaceUp: false })
+      makeInstance('PRMO-098', 'l5', 'p2', { isFaceUp: true })
     ];
 
     const baseState = makeState(
@@ -676,8 +676,28 @@ describe('Hotfix — BT11-024 (เพนกวิ้น ฮัท) hand-activate
     );
     expect(deriveLegalActivatedAbilities(nonCritState, 'p2', penguin, 'hand')[0]?.canActivate).toBe(false);
 
-    // Critical on Avatar attack -> blocked
-    const criticalLife = nonCriticalLife.map((c, idx) => ({ ...c, isFaceUp: idx < 4 }));
+    // 4 face-up / 1 face-down LIFE -> NOT Critical (even if stale isCritical flag is true) -> blocked
+    const fourFaceUpLife = nonCriticalLife.map((c, idx) => ({ ...c, isFaceUp: idx < 4 }));
+    const fourFaceUpState = makeState(
+      { avatarZone: [attacker] },
+      { hand: [penguin], lifeDeck: fourFaceUpLife, isCritical: false },
+      {
+        currentPhase: 'BATTLE',
+        battleContext: {
+          attackerInstanceId: 'att-1',
+          targetType: 'LIFE',
+          targetPlayerId: 'p2',
+          step: 3,
+          snapshotPower: attacker.card.power ?? 2,
+          unityHelpers: [],
+          isDirectEggKick: false
+        }
+      }
+    );
+    expect(deriveLegalActivatedAbilities(fourFaceUpState, 'p2', penguin, 'hand')[0]?.canActivate).toBe(false);
+
+    // Critical (5/5 face-up) on Avatar attack -> blocked
+    const criticalLife = nonCriticalLife.map(c => ({ ...c, isFaceUp: true }));
     const avatarTargetState = makeState(
       { avatarZone: [attacker] },
       { hand: [penguin], avatarZone: [defenderAvatar], lifeDeck: criticalLife, isCritical: true },

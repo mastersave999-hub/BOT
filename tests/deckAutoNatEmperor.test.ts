@@ -435,7 +435,8 @@ describe('นัท The emperor deck: Magic, Modification, React & Special Avata
     const notCritRes = activateRegisteredCardTextAbility(state, 'p1-penguin', 0);
     expect(notCritRes.ok).toBe(false);
 
-    // Succeeds when critical
+    // Succeeds when critical (Rulebook v3.2: all 5 LIFE cards face-up, 0 face-down)
+    state.players.p1.lifeDeck.forEach(c => { c.isFaceUp = true; });
     state.players.p1.isCritical = true;
     const okRes = activateRegisteredCardTextAbility(state, 'p1-penguin', 0);
     expect(okRes.ok, okRes.reason).toBe(true);
@@ -667,6 +668,7 @@ describe('นัท The emperor deck: Magic, Modification, React & Special Avata
     let s3 = makeState();
     s3.currentTurnPlayerIndex = 1;
     s3.currentPhase = 'BATTLE';
+    s3.players.p1.lifeDeck.forEach(c => { c.isFaceUp = true; });
     s3.players.p1.isCritical = true;
     const penguin = instance('p1-pen', 'p1', deckCard('BT11-024'));
     s3.players.p1.hand.push(penguin);

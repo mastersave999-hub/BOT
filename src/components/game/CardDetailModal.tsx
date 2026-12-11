@@ -7,6 +7,7 @@ import { peekRuntimeCompileStatus, type ActivatedClauseInspectorEntry } from '..
 import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { resolveEffectiveGemColors } from '../../engine/gemPayment';
 import { useDialogA11y } from '../ui/useDialogA11y';
+import { useIsMobileLandscape } from '../../hooks/useIsMobileLandscape';
 import { Loader2, Play, Sparkles, X, Zap } from 'lucide-react';
 
 interface CardDetailModalProps {
@@ -63,6 +64,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   equippedHostAvatar
 }) => {
   const dialogRef = useDialogA11y({ isOpen: Boolean(cardInstance), onClose });
+  const isMobileLandscape = useIsMobileLandscape();
   if (!cardInstance) return null;
   const { card } = cardInstance;
   const displayName = cardInstance.nameOverride ?? card.name;
@@ -84,7 +86,11 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
         ref={dialogRef}
         tabIndex={-1}
         onClick={e => e.stopPropagation()}
-        className="bot-modal-in relative w-full max-w-lg rounded-2xl border border-amber-500/50 bg-slate-900 shadow-[0_0_50px_rgba(251,191,36,0.12),0_24px_60px_rgba(0,0,0,0.7)] overflow-hidden flex flex-col md:flex-row max-h-[92dvh] outline-none"
+        className={
+          isMobileLandscape
+            ? 'bot-modal-in relative w-full max-w-2xl rounded-2xl border border-amber-500/50 bg-slate-900 shadow-[0_0_50px_rgba(251,191,36,0.12),0_24px_60px_rgba(0,0,0,0.7)] overflow-hidden flex flex-row max-h-[90dvh] outline-none'
+            : 'bot-modal-in relative w-full max-w-lg rounded-2xl border border-amber-500/50 bg-slate-900 shadow-[0_0_50px_rgba(251,191,36,0.12),0_24px_60px_rgba(0,0,0,0.7)] overflow-hidden flex flex-col md:flex-row max-h-[92dvh] outline-none'
+        }
       >
         {/* Close Button */}
         <button
@@ -97,18 +103,34 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
         </button>
 
         {/* Original Card Art — uncropped, original aspect ratio */}
-        <div className="w-full md:w-1/2 p-4 flex items-center justify-center bg-slate-950/80 border-b md:border-b-0 md:border-r border-amber-500/20">
+        <div
+          className={
+            isMobileLandscape
+              ? 'w-[36%] shrink-0 p-2.5 flex items-center justify-center bg-slate-950/80 border-r border-amber-500/20'
+              : 'w-full md:w-1/2 p-4 flex items-center justify-center bg-slate-950/80 border-b md:border-b-0 md:border-r border-amber-500/20'
+          }
+        >
           <img
             src={card.imageUrl}
             alt={card.name}
-            className="max-h-[38vh] md:max-h-[70vh] w-auto max-w-full object-contain rounded-lg shadow-lg bot-card-depth"
+            className={
+              isMobileLandscape
+                ? 'max-h-[80dvh] w-auto max-w-full object-contain rounded-lg shadow-lg bot-card-depth'
+                : 'max-h-[38vh] md:max-h-[70vh] w-auto max-w-full object-contain rounded-lg shadow-lg bot-card-depth'
+            }
             referrerPolicy="no-referrer"
             crossOrigin="anonymous"
           />
         </div>
 
         {/* Card Details */}
-        <div className="w-full md:w-1/2 p-4 sm:p-5 flex flex-col gap-3 overflow-y-auto">
+        <div
+          className={
+            isMobileLandscape
+              ? 'w-[64%] min-h-0 flex-1 p-3 flex flex-col gap-2 overflow-y-auto'
+              : 'w-full md:w-1/2 p-4 sm:p-5 flex flex-col gap-3 overflow-y-auto'
+          }
+        >
           {equippedHostAvatar && (
             <button
               type="button"

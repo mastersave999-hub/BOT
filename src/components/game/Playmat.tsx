@@ -46,6 +46,8 @@ import {
 import { CardView } from './CardView';
 import { resolveDestructionReplacement } from '../../engine/replacement';
 import { CardDetailModal } from './CardDetailModal';
+import { MobileLandscapePlaymat } from './MobileLandscapePlaymat';
+import { useIsMobileLandscape } from '../../hooks/useIsMobileLandscape';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
 import { ReactionWindowBanner } from './ReactionWindowBanner';
 import {
@@ -837,6 +839,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
 }) => {
   const [gameState, setGameState] = useState<GameState>(() => recomputeContinuousAuras(initialState));
   const isCompactViewport = useCompactViewport();
+  const isMobileLandscape = useIsMobileLandscape();
   const [selectedAttackerId, setSelectedAttackerId] = useState<string | null>(null);
   const [inspectedCard, setInspectedCard] = useState<CardInstance | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
@@ -3954,6 +3957,17 @@ export const Playmat: React.FC<PlaymatProps> = ({
       ? appendLogs(result.state, result.logs, 'REACTION', meId)
       : result.state;
     if (result.pendingAction) {
+      if (!isOnline && aiControlledIds.includes(result.pendingAction.actorId)) {
+        const applied = applyAiDeferredAction(loggedState, result.pendingAction, result.pendingAction.actorId);
+        if (applied.winnerId) {
+          setWinnerName(applied.state.players[applied.winnerId]?.name ?? applied.winnerId);
+        }
+        setGameState(applied.state);
+        if (applied.logs.length > 0) {
+          showNotification(applied.logs[applied.logs.length - 1]);
+        }
+        return;
+      }
       showNotification('Chain resolved — ดำเนินการเดิมต่อ');
       finishDeferredReactionAction(loggedState, result.pendingAction);
       return;
@@ -6380,6 +6394,243 @@ export const Playmat: React.FC<PlaymatProps> = ({
 
   return (
     <div className="flex flex-col h-[100dvh] w-full bg-[#0E1116] select-none overflow-hidden text-slate-200 font-kanit">
+      {isMobileLandscape ? (
+        <MobileLandscapePlaymat
+          gameState={gameState}
+          meId={meId}
+          opponentId={opponentId}
+          opponentIds={opponentIds}
+          focusedOpponentId={focusedOpponentId}
+          activePlayerId={activePlayerId}
+          isMyTurn={isMyTurn}
+          isOnline={isOnline}
+          isHost={isHost}
+          isEliminated={isEliminated}
+          isAttackLockedInFirstRound={isAttackLockedInFirstRound}
+          roomCode={roomCode}
+          winnerName={winnerName}
+          opponentLeft={opponentLeft}
+          connectionStatus={connectionStatus}
+          disconnectedPlayerNames={disconnectedPlayerNames}
+          boardImpact={boardImpact}
+          summonPopIds={summonPopIds}
+          powerDeltas={powerDeltas}
+          getAvatarLungeClass={getAvatarLungeClass}
+          selectedHandCardId={selectedHandCardId}
+          onSelectHandCardId={setSelectedHandCardId}
+          selectedAttackerId={selectedAttackerId}
+          pendingAttackId={pendingAttackId}
+          attackCommittedId={attackCommittedId}
+          isAttackDeclared={isAttackDeclared}
+          activeDeclaredAttackerId={activeDeclaredAttackerId}
+          pendingHelperInstanceId={pendingHelperInstanceId}
+          pendingAbility={pendingAbility}
+          pendingSummonSlot={pendingSummonSlot}
+          summonSlotCount={summonSlotCount}
+          pendingSummonLegalSlots={pendingSummonLegalSlots}
+          isMulliganPending={isMulliganPending}
+          mulliganSelection={mulliganSelection}
+          pendingEndPhaseDiscards={pendingEndPhaseDiscards}
+          isSubmittingEndPhaseDiscard={isSubmittingEndPhaseDiscard}
+          pendingBt12065Choice={pendingBt12065Choice}
+          pendingBt10063Choice={pendingBt10063Choice}
+          manualResolution={manualResolution}
+          activeRuleMode={activeRuleMode}
+          combatKeywordHelpers={
+            gameState.reactionWindow &&
+            gameState.reactionWindow.priorityPlayerId === meId &&
+            !gameState.reactionWindow.pendingReaction
+              ? getEligibleCombatKeywordHelpersForReaction(gameState, meId, gameState.reactionWindow)
+              : []
+          }
+          isHoldPriority={isHoldPriority}
+          soundMuted={soundMuted}
+          showEventLog={showEventLog}
+          emoteMenuOpen={emoteMenuOpen}
+          customEmoteText={customEmoteText}
+          ownDeckZoneRef={ownDeckZoneRef}
+          handFanRef={handFanRef}
+          canAttackOpponentLife={canAttackOpponentLife}
+          canTargetOpponentConstruct={canTargetOpponentConstruct}
+          onSetFocusedOpponentId={setFocusedOpponentId}
+          onInspectCard={setInspectedCard}
+          onAvatarClick={handleAvatarClick}
+          onConstructClick={handleConstructClick}
+          onTargetEnemyConstruct={handleTargetEnemyConstruct}
+          onAttackLifeZone={handleAttackLifeZone}
+          onPlaceSummonInSlot={slot => {
+            if (!pendingSummonSlot) return;
+            const choice = pendingSummonSlot;
+            setPendingSummonSlot(null);
+            performAvatarSummon(choice.handCard, choice.discardIds, choice.paidCost, slot);
+          }}
+          onCancelPendingSummonSlot={() => setPendingSummonSlot(null)}
+          onCancelPendingAbility={() => setPendingAbility(null)}
+          onConfirmDeclareAttack={confirmDeclareAttack}
+          onCancelAttackerSelection={() => {
+            setSelectedAttackerId(null);
+            setAttackCommittedId(null);
+          }}
+          onPayCombatHelper={(helper, keyword) => {
+            if (!selectedAttackerId) return;
+            const nextState = payCombatKeyword(gameState, selectedAttackerId, helper.instanceId, keyword);
+            if (!nextState) {
+              showNotification('ไม่สามารถใช้ความสามารถสนับสนุนการโจมตีนี้ได้');
+              return;
+            }
+            const bonus =
+              nextState.players[meId].avatarZone
+                .find(card => card.instanceId === selectedAttackerId)
+                ?.layerModifiers.at(-1)?.powerMod ?? 0;
+            setPendingHelperInstanceId(null);
+            setGameState(
+              appendLogs(
+                nextState,
+                [`"${helper.card.name}" ใช้ ${keyword} และเพิ่ม POWER ${bonus >= 0 ? '+' : ''}${bonus}`],
+                'ABILITY'
+              )
+            );
+            showNotification(`${keyword}: POWER ${bonus >= 0 ? '+' : ''}${bonus} ให้ตัวโจมตี`);
+          }}
+          onInitiatePlayCard={handleInitiatePlayCard}
+          onDispatchConfirmedHandAction={dispatchConfirmedHandAction}
+          onStartActivateEngineAbility={startActivateEngineAbility}
+          onDrawAction={handleDrawAction}
+          onNextPhase={handleNextPhase}
+          onToggleMulliganCard={instanceId =>
+            setMulliganSelection(prev =>
+              prev.includes(instanceId)
+                ? prev.filter(id => id !== instanceId)
+                : [...prev, instanceId]
+            )
+          }
+          onConfirmMulligan={confirmMulligan}
+          onClearEndPhaseDiscards={() => setPendingEndPhaseDiscards([])}
+          onConfirmEndPhaseDiscards={confirmEndPhaseDiscards}
+          onReactionCard={handleReactionCard}
+          onReactionPass={handleReactionPass}
+          onUseReactionCombatKeyword={handleUseReactionCombatKeyword}
+          onResolveExitChoice={resolveExitChoice}
+          onResolveDestructionReplacementChoice={resolveDestructionReplacementChoice}
+          onResolveBt12065Choice={(himlein, mod) => {
+            const win = gameState.reactionWindow;
+            if (!win || !pendingBt12065Choice) {
+              setPendingBt12065Choice(null);
+              return;
+            }
+            const handCard = pendingBt12065Choice.handCard;
+            setPendingBt12065Choice(null);
+            if (!isHost && link) {
+              link.send({
+                type: 'REACTION_COMMAND',
+                command: {
+                  kind: 'PLAY',
+                  playerId: meId,
+                  windowId: win.id,
+                  expectedRevision: win.revision,
+                  cardInstanceId: handCard.instanceId,
+                  targetInstanceId: himlein.instanceId,
+                  costAttachmentId: mod.instanceId,
+                },
+              });
+              return;
+            }
+            const queued = queueReactionCard(gameState, meId, handCard.instanceId, himlein.instanceId, {
+              costAttachmentId: mod.instanceId,
+            });
+            if ('reason' in queued) {
+              showNotification(queued.reason);
+              return;
+            }
+            setGameState(
+              appendLogs(
+                queued.state,
+                [`${handCard.card.name} วางลงบน Chain — เตรียมเปลี่ยนเป้าหมายการโจมตีมาที่ "${himlein.card.name}"`],
+                'REACTION',
+                meId
+              )
+            );
+          }}
+          onCancelBt12065Choice={() => setPendingBt12065Choice(null)}
+          onSelectBt10063Cost={costId =>
+            setPendingBt10063Choice(prev => (prev ? { ...prev, selectedCostId: costId } : null))
+          }
+          onResolveBt10063Choice={targetCard => {
+            const win = gameState.reactionWindow;
+            if (!win || !pendingBt10063Choice) {
+              setPendingBt10063Choice(null);
+              return;
+            }
+            const { handCard, selectedCostId, costCandidates } = pendingBt10063Choice;
+            const chosenCost =
+              costCandidates.find(c => c.instanceId === selectedCostId) ?? costCandidates[0];
+            setPendingBt10063Choice(null);
+            if (!isHost && link) {
+              link.send({
+                type: 'REACTION_COMMAND',
+                command: {
+                  kind: 'PLAY',
+                  playerId: meId,
+                  windowId: win.id,
+                  expectedRevision: win.revision,
+                  cardInstanceId: handCard.instanceId,
+                  targetInstanceId: targetCard.instanceId,
+                  costAvatarId: chosenCost.instanceId,
+                },
+              });
+              return;
+            }
+            const queued = queueReactionCard(
+              gameState,
+              meId,
+              handCard.instanceId,
+              targetCard.instanceId,
+              { costAvatarId: chosenCost.instanceId }
+            );
+            if ('reason' in queued) {
+              showNotification(queued.reason);
+              return;
+            }
+            setGameState(
+              appendLogs(
+                queued.state,
+                [
+                  `${handCard.card.name} วางลงบน Chain — ทำลาย "${chosenCost.card.name}" เพื่อทำลาย "${targetCard.card.name}"`,
+                ],
+                'REACTION',
+                meId
+              )
+            );
+          }}
+          onCancelBt10063Choice={() => setPendingBt10063Choice(null)}
+          onRespondManualOverride={respondManualOverride}
+          onOpenManualControls={() => setManualControlsOpen(true)}
+          onOpenManualResolverShortcut={openManualResolverShortcut}
+          onToggleHoldPriority={toggleHoldPriority}
+          onToggleSoundMute={toggleSoundMute}
+          onToggleEventLog={() => setShowEventLog(open => !open)}
+          onCloseEventLog={() => setShowEventLog(false)}
+          onOpenRulebook={() => setShowRulebookModal(true)}
+          onOpenKeywords={() => setShowKeywordsModal(true)}
+          onOpenPause={() => setIsPaused(true)}
+          onOpenLeaveOnline={() => setConfirmLeaveOnlineOpen(true)}
+          onLeaveMatch={leaveMatch}
+          onOpenHellModal={pid => {
+            if (pid !== meId) setFocusedOpponentId(pid);
+            setShowHellModalPlayerId(pid);
+          }}
+          onOpenVoidModal={setShowVoidModalPlayerId}
+          onOpenMagicModal={setShowMagicModalPlayerId}
+          onOpenConstructModal={setShowConstructModalPlayerId}
+          onToggleEmoteMenu={() => setEmoteMenuOpen(open => !open)}
+          onCustomEmoteTextChange={setCustomEmoteText}
+          onSendFriendEmote={sendFriendEmote}
+          onNotify={showNotification}
+          onRestartMatch={onRestartMatch}
+          onExitToMenu={onExitToMenu}
+        />
+      ) : (
+        <>
       {/* Top Header Bar */}
       <header className="safe-top shrink-0 min-h-9 sm:min-h-11 bg-[#0E1116] border-b-2 border-amber-500/30 px-2 sm:px-3 pb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 z-30 sm:flex-nowrap shadow-[0_3px_0_rgba(0,0,0,0.75)]">
         <div className="flex items-center space-x-2">
@@ -7903,6 +8154,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
           </>
         )}
       </main>
+        </>
+      )}
 
       {/* Phase 9.5: non-blocking AI resolution indicator */}
       {aiResolvingInstanceId && (

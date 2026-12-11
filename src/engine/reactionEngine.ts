@@ -12,6 +12,7 @@ import {
   getRemainingAvatarSlots,
   hasUsedOncePerGame,
   isHospitalRestrictedThisTurn,
+  isPlayerInCriticalState,
   moveCardBetweenZones,
   resolveExitPreventionChainEntry,
   validateAvatarSummonRules,
@@ -909,7 +910,7 @@ function hasEligibleReactiveFieldOrHandAbility(
 
   // 2) Hand-activated LIFE_ATTACK responses (e.g. BT11-024 เพนกวิ้น ฮัท while Critical, once per game per player)
   // Scoped strictly to the defending player whose LIFE Card Zone is actually being attacked.
-  const isCriticalPlayer = player.isCritical || player.lifeDeck.filter(card => card.isFaceUp).length >= 4;
+  const isCriticalPlayer = isPlayerInCriticalState(player);
   if (
     trigger.type === 'LIFE_ATTACK' &&
     isPotentialDefender &&

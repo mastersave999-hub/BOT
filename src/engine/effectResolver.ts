@@ -8,6 +8,7 @@ import {
   getOriginalOwnerId,
   getRemainingAvatarSlots,
   hasUsedOncePerGame,
+  isPlayerInCriticalState,
   moveCardBetweenZones,
   normalizeCardNameText,
   recordOncePerGameUsage,
@@ -3226,7 +3227,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (effect.kind !== 'bt11_024_penguin_hut_end_turn') return null;
     const player = state.players[effect.playerId];
     if (!player) return null;
-    const isCritical = player.isCritical || player.lifeDeck.filter(card => card.isFaceUp).length >= 4;
+    const isCritical = isPlayerInCriticalState(player);
     if (!isCritical) return null;
     if (hasUsedOncePerGame(state, effect.playerId, 'BT11-024')) return null;
     const source = player.hand.find(card => card.instanceId === effect.sourceInstanceId);
@@ -3253,6 +3254,14 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     const clearEndModifiers = (card: CardInstance): CardInstance => ({
       ...card,
       layerModifiers: card.layerModifiers.filter(mod => mod.expiresAt !== 'END_OF_BATTLE' && mod.expiresAt !== 'END_OF_TURN'),
+      grantedBattleKillLifeDamageUntilTurnNumber:
+        card.grantedBattleKillLifeDamageUntilTurnNumber !== undefined && card.grantedBattleKillLifeDamageUntilTurnNumber <= state.turnNumber
+          ? undefined
+          : card.grantedBattleKillLifeDamageUntilTurnNumber,
+      grantedBattleAllOpponentAvatarsUntilTurnNumber:
+        card.grantedBattleAllOpponentAvatarsUntilTurnNumber !== undefined && card.grantedBattleAllOpponentAvatarsUntilTurnNumber <= state.turnNumber
+          ? undefined
+          : card.grantedBattleAllOpponentAvatarsUntilTurnNumber,
       attachedInstances: card.attachedInstances.map(clearEndModifiers)
     });
     const players = Object.fromEntries(Object.entries(state.players).map(([pid, p]) => {
@@ -3266,6 +3275,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       return [pid, {
         ...basePlayer,
         usedMagicTypesThisTurn: new Set<NonNullable<Card['subtype']>>(),
+        summonedAvatarNamesThisTurn: [],
         avatarZone: basePlayer.avatarZone.map(clearEndModifiers),
         constructZone: basePlayer.constructZone.map(clearEndModifiers),
         magicZone: basePlayer.magicZone.map(clearEndModifiers)
@@ -3280,6 +3290,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       currentTurnPlayerIndex: nextIndex,
       currentPhase: 'DRAW',
       turnNumber: state.turnNumber + 1,
+      stateRevision: (state.stateRevision ?? 0) + 1,
       eventLog: [
         ...state.eventLog,
         {

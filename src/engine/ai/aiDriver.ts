@@ -1081,12 +1081,13 @@ function resolveAiCombat(
   return { state: appendEventLog(result.state, result.events, 'COMBAT', attackerPlayerId), events: result.events };
 }
 
-/** Direct LIFE attack mirrors the Playmat's handleAttackLifeZone two-step confirm + resolve path. */
+/** Direct LIFE attack mirrors the Playmat's handleAttackLifeZone two-step confirm + LIFE_ATTACK Reaction Window + resolve path. */
 function resolveAiLifeAttack(
   state: GameState,
   attackerPlayerId: string,
   targetPlayerId: string,
-  attackerInstanceId: string
+  attackerInstanceId: string,
+  options?: { skipReactionWindow?: boolean }
 ): CombatResolution {
   const context = state.battleContext;
   let declared: GameState;
@@ -1106,6 +1107,36 @@ function resolveAiLifeAttack(
       return { state: closePendingBattle(pending), events: ['reason' in confirmed ? confirmed.reason : 'การโจมตี LIFE ไม่ถูกต้อง'] };
     }
     declared = confirmed.state;
+  }
+  if (!options?.skipReactionWindow) {
+    const attackerCard = declared.players[attackerPlayerId]?.avatarZone
+      .find(card => card.instanceId === attackerInstanceId);
+    if (attackerCard) {
+      const lifeWindow = openReactionWindow(
+        declared,
+        {
+          type: 'LIFE_ATTACK',
+          actorId: attackerPlayerId,
+          sourceInstanceId: attackerCard.instanceId,
+          sourceCardName: attackerCard.card.name,
+          targetCardName: 'LIFE Card Zone'
+        },
+        {
+          type: 'RESOLVE_LIFE_ATTACK',
+          actorId: attackerPlayerId,
+          sourceCard: attackerCard,
+          targetPlayerId
+        }
+      );
+      if (lifeWindow !== declared) {
+        const attackerName = declared.players[attackerPlayerId]?.name ?? attackerPlayerId;
+        const msg = `${attackerName} โจมตี LIFE Card Zone ด้วย "${attackerCard.card.name}" — เปิด Reaction Window`;
+        return {
+          state: appendEventLog(lifeWindow, [msg], 'ATTACK_LIFE', attackerPlayerId),
+          events: [msg]
+        };
+      }
+    }
   }
   const result = resolveDeclaredBattle(declared);
   if (!result.ok) return { state: closePendingBattle(declared), events: [result.reason ?? 'การโจมตี LIFE ไม่สำเร็จ'] };
@@ -1526,6 +1557,21 @@ export function applyAiDeferredAction(state: GameState, action: DeferredReaction
         action.sourceCard.instanceId,
         action.targetAvatarId,
         action.checkedAvatarIds ?? []
+      );
+      nextState = combat.state;
+      logs.push(...combat.events);
+      break;
+    }
+    case 'RESOLVE_LIFE_ATTACK': {
+      if (!nextState.battleContext || nextState.battleContext.targetType !== 'LIFE') {
+        break;
+      }
+      const combat = resolveAiLifeAttack(
+        nextState,
+        action.actorId,
+        action.targetPlayerId,
+        action.sourceCard.instanceId,
+        { skipReactionWindow: true }
       );
       nextState = combat.state;
       logs.push(...combat.events);

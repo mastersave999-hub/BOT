@@ -1,5 +1,5 @@
 import type { CardInstance, GameState } from './types';
-import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame, normalizeCardNameText } from './gameRules';
+import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame, isPlayerInCriticalState, normalizeCardNameText } from './gameRules';
 import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger, hasEligibleDestroyedMigraineForPostdrome } from './reactionEngine';
 import { classifyCard } from './hybridMode';
@@ -1974,7 +1974,7 @@ export function deriveLegalActivatedAbilities(
     }
 
     if (primaryEffect.kind === 'bt11_024_penguin_hut_end_turn') {
-      const isCritical = player.isCritical || player.lifeDeck.filter(card => card.isFaceUp).length >= 4;
+      const isCritical = isPlayerInCriticalState(player);
       if (!isCritical) {
         results.push(buildBlocked('ใช้ได้เฉพาะขณะอยู่ในสถานะสาหัสเท่านั้น'));
         continue;

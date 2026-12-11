@@ -484,6 +484,15 @@ export function rollDeterministicD6(seedText: string): number {
   return Math.floor(normalized * 6) + 1;
 }
 
+/** Rule Book 3.2 pp.20-21: A player is Critical ("สาหัส") ONLY when 0 face-down LIFE remain (all LIFE cards are face-up). */
+export function isPlayerInCriticalState(player: Pick<PlayerState, 'isCritical' | 'lifeDeck'> | undefined): boolean {
+  if (!player) return false;
+  if (player.lifeDeck.length > 0) {
+    return player.lifeDeck.every(card => card.isFaceUp);
+  }
+  return Boolean(player.isCritical);
+}
+
 /** Checks whether a player has already used a match-scoped once-per-game card ability (e.g. BT11-024). */
 export function hasUsedOncePerGame(state: GameState, playerId: string, cardKey: string): boolean {
   return Boolean(state.usedOncePerGameCards?.[playerId]?.includes(cardKey));

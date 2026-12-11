@@ -167,6 +167,7 @@ describe('Rulebook 3.2 & Gameplay Workflow Audit Fixes', () => {
     const penguin = inst('p2-penguin', 'p2', realCard('BT11-024'));
     state.players.p1.avatarZone.push(attacker);
     state.players.p2.hand.push(penguin);
+    state.players.p2.lifeDeck.forEach(c => { c.isFaceUp = true; });
     state.players.p2.isCritical = true;
     state.battleContext = {
       attackerInstanceId: attacker.instanceId,
