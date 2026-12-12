@@ -398,6 +398,13 @@ export function validateMagicPlay(
       return 'Avatar Zone เต็ม ไม่สามารถอัญเชิญ "เครื่องบิน Super Air" ลงสนามได้';
     }
   }
+  if (card && (card.card.printId === 'CC03-042' || card.card.printId.startsWith('CC03-042-') ||
+    /แสดงการ์ด\s*Avatar\s*จากบนมือ\s*2\s*ใบ\s*นำการ์ดที่แสดง\s*กลับเข้า\s*Deck/.test(card.card.mainEffect ?? ''))) {
+    const handAvatarCount = player.hand.filter(c => c.card.type === 'Avatar').length;
+    if (handAvatarCount < 2) {
+      return 'ต้องมีการ์ด Avatar บนมืออย่างน้อย 2 ใบเพื่อใช้ "กฎการแลกเปลี่ยนที่เท่าเทียม"';
+    }
+  }
   if (card) {
     const treasureLimitError = validateSacredTreasureControlLimit(state, playerId, card);
     if (treasureLimitError) return treasureLimitError;
@@ -719,7 +726,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE', 'BT10_031_CHOICE', 'BT10_031_HELL_TO_MAGIC', 'BT07_027_DISCARD_TO_5', 'BT07_027_REWARD_CHOICE', 'BT07_027_STEAL_TARGET', 'BT02_043_RPS_CASTER', 'BT02_043_RPS_OPPONENT', 'BT02_043_DESTROY_TARGET', 'BT11_068_TRANSFER_TARGET'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE', 'BT10_031_CHOICE', 'BT10_031_HELL_TO_MAGIC', 'BT07_027_DISCARD_TO_5', 'BT07_027_REWARD_CHOICE', 'BT07_027_STEAL_TARGET', 'BT02_043_RPS_CASTER', 'BT02_043_RPS_OPPONENT', 'BT02_043_DESTROY_TARGET', 'BT11_068_TRANSFER_TARGET', 'CC03_001_SUMMON_NARAI', 'CC03_001_DESTROY_TARGET', 'CC03_001_BUFF_ALLY', 'CC03_003_HELL_RECOVER', 'CC03_003_ONLY_DISCARD', 'BT09_001_PICK_HELL_SHIVA', 'BT09_001_DEBUFF_TARGET', 'CC03_042_SELECT_AVATAR_1', 'CC03_042_SELECT_AVATAR_2'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -1671,6 +1678,47 @@ export function applySummonCostHooks(
       };
       logs.push(`${bioHeroCard.card.name}: "${summonedAvatar.card.name}" ไม่รับผลความสามารถ Magic Card ของฝ่ายตรงข้ามจนจบเทิร์นถัดไปของฝ่ายตรงข้าม`);
     }
+  }
+
+  // "นางลักษมี" (PRMO-063): เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ Avatar "พระนารายณ์" :
+  // POWER + 3 ให้กับ Avatar ที่อัญเชิญ จนจบเทิร์น
+  for (const paidCard of paidCards) {
+    const lakshmiMatch = (paidCard.card.mainEffect ?? '').match(
+      /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*["“]([^"”]+)["”]\s*:\s*POWER\s*\+\s*(\d+)\s*ให้กับ\s*Avatar\s*ที่อัญเชิญ\s*จนจบเทิร์น/u
+    );
+    const targetName = lakshmiMatch?.[1]?.trim() ?? (
+      paidCard.card.printId === 'PRMO-063' || paidCard.card.printId.startsWith('PRMO-063-') ? 'พระนารายณ์' : undefined
+    );
+    const powerBonus = lakshmiMatch?.[2] ? Number(lakshmiMatch[2]) : 3;
+    if (!targetName || !cardMatchesName(summonedAvatar, targetName, false)) continue;
+    const player = nextState.players[actorId];
+    if (!player) continue;
+    nextState = {
+      ...nextState,
+      players: {
+        ...nextState.players,
+        [actorId]: {
+          ...player,
+          avatarZone: player.avatarZone.map(avatar =>
+            avatar.instanceId === summonedAvatar.instanceId
+              ? {
+                  ...avatar,
+                  layerModifiers: [
+                    ...avatar.layerModifiers,
+                    {
+                      layer: 2 as const,
+                      powerMod: powerBonus,
+                      sourceCardId: `summon-cost:PRMO-063:${paidCard.instanceId}`,
+                      expiresAt: 'END_OF_TURN' as const
+                    }
+                  ]
+                }
+              : avatar
+          )
+        }
+      }
+    };
+    logs.push(`${paidCard.card.name}: "${summonedAvatar.card.name}" ได้รับ POWER +${powerBonus} จนจบเทิร์น`);
   }
 
   // "นักข่าวสาว เดย์วัน" (BT10-045): เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ Avatar "ตำรวจ" :

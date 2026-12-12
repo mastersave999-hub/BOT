@@ -1,7 +1,7 @@
 import type { CardInstance, GameState } from './types';
 import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame, isPlayerInCriticalState, normalizeCardNameText } from './gameRules';
 import { canPayCost } from './gemPayment';
-import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger, hasEligibleDestroyedMigraineForPostdrome } from './reactionEngine';
+import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger, hasEligibleDestroyedMigraineForPostdrome, hasEligibleDestroyedShivaForWheelchair, hasOpponentAvatarOrMagicActionForGanesha } from './reactionEngine';
 import { classifyCard } from './hybridMode';
 import { matchesCardName, parseCardNameRules, parseCardText, type CardTextCondition, type CardTextEffect, type CardTextSelector, type CardTextZone, type ParsedCardTextClause } from './cardTextAdapter';
 import { isAdMuaFirstRoundAttackLocked } from './turnEngine';
@@ -621,10 +621,17 @@ export function deriveLegalActivatedAbilities(
   for (let abilityIndex = 0; abilityIndex < activatedClauses.length; abilityIndex += 1) {
     const clause = activatedClauses[abilityIndex];
     const isHandActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?มือ/.test(clause.source) ||
-      clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon' || effect.kind === 'cc03_004_hand_summon_attach_mod');
+      clause.effects.some(effect =>
+        effect.kind === 'rm01_021_manao_hand_summon' ||
+        effect.kind === 'cc03_004_hand_summon_attach_mod' ||
+        effect.kind === 'bt09_001_shiva_wheelchair_summon'
+      );
     const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) ||
       /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source) ||
-      clause.effects.some(effect => effect.kind === 'kd04_012_hell_exile_attach_mods');
+      clause.effects.some(effect =>
+        effect.kind === 'kd04_012_hell_exile_attach_mods' ||
+        effect.kind === 'cc03_003_indra_hell_end'
+      );
     const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
     const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?\s*Magic Zone/.test(clause.source);
     if (sourceZone === 'hand' && !isHandActivation) continue;
@@ -664,15 +671,17 @@ export function deriveLegalActivatedAbilities(
       continue;
     }
     const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
+    const explicitlyEndPhase = clause.timing.phase === 'END';
     const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
     const explicitlyWendigoTrigger = clause.effects.some(effect => effect.kind === 'bt09_032_wendigo_hand_summon');
     const explicitlyManaoTrigger = clause.effects.some(effect => effect.kind === 'rm01_021_manao_hand_summon');
     const explicitlyPostdromeTrigger = clause.effects.some(effect => effect.kind === 'cc03_004_hand_summon_attach_mod');
+    const explicitlyWheelchairTrigger = clause.effects.some(effect => effect.kind === 'bt09_001_shiva_wheelchair_summon');
     const explicitlyCc03049AttackWake = clause.effects.some(effect => effect.kind === 'cc03_049_attack_discard2_wake');
     const explicitlyBattle = /Battle Phase|ช่วง Battle Phase|ช่วงต่อสู้|หลังจากจบการต่อสู้ที่ Avatar ใบนี้โจมตี/.test(clause.source);
     const explicitlyOpponentTurn = /เทิร์นฝ่ายตรงข้าม|ในเทิร์นของฝ่ายตรงข้าม/.test(clause.source);
 
-    if (explicitlyAnyTurn || explicitlyLifeAttacked || explicitlyWendigoTrigger || explicitlyManaoTrigger || explicitlyPostdromeTrigger || explicitlyCc03049AttackWake ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
+    if (explicitlyAnyTurn || explicitlyLifeAttacked || explicitlyWendigoTrigger || explicitlyManaoTrigger || explicitlyPostdromeTrigger || explicitlyWheelchairTrigger || explicitlyCc03049AttackWake ? blockedByPendingModal(state) : blockedByPendingChoice(state)) {
       results.push(buildBlocked('รอแก้ผลหรือเลือกการ์ดอื่นอยู่'));
       continue;
     }
@@ -690,7 +699,7 @@ export function deriveLegalActivatedAbilities(
     }
     if (sourceZone === 'avatarZone' && sourceCard.card.type === 'Avatar' && player.activeActionLocks) {
       const usesMill = clause.effects.some(e => e.kind === 'mill_self') || clause.cost?.kind === 'mill';
-      const usesScout = clause.effects.some(e => e.kind === 'scout_cards');
+      const usesScout = clause.effects.some(e => e.kind === 'scout_cards' || e.kind === 'cc03_003_indra_field_scout');
       if (usesMill && player.activeActionLocks.blockAvatarMill) {
         results.push(buildBlocked('ติดสถานะ Overdose ของฝ่ายตรงข้าม — ไม่สามารถใช้ความสามารถ ธรณีสูบ ของ Avatar ได้'));
         continue;
@@ -731,6 +740,11 @@ export function deriveLegalActivatedAbilities(
         sourceCard.nameOverride ?? sourceCard.card.name
       )
     );
+    const wheelchairReactive = Boolean(
+      state.reactionWindow &&
+      state.reactionWindow.priorityPlayerId === playerId &&
+      hasEligibleDestroyedShivaForWheelchair(state, state.reactionWindow.trigger, playerId)
+    );
     const cc03049AttackReactive = Boolean(
       sourceZone === 'attached' &&
       attachedHostAvatar &&
@@ -761,10 +775,14 @@ export function deriveLegalActivatedAbilities(
             ? manaoReactive
             : explicitlyPostdromeTrigger
               ? postdromeReactive
-            : explicitlyOpponentTurn
-              ? activePlayerId !== playerId
-              : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
-                : state.currentPhase === 'MAIN' && activePlayerId === playerId;
+              : explicitlyWheelchairTrigger
+                ? wheelchairReactive
+                : explicitlyEndPhase
+                  ? state.currentPhase === 'END' && activePlayerId === playerId
+                  : explicitlyOpponentTurn
+                    ? activePlayerId !== playerId
+                    : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === playerId
+                      : state.currentPhase === 'MAIN' && activePlayerId === playerId;
     if (!timingAllowed) {
       results.push(buildBlocked(
         explicitlyAnyTurn ? 'ใช้ได้เมื่อฝ่ายตรงข้ามใช้ความสามารถการ์ด (Reaction Window)'
@@ -773,6 +791,8 @@ export function deriveLegalActivatedAbilities(
           : explicitlyWendigoTrigger ? 'ใช้ได้เมื่อฝ่ายตรงข้ามอัญเชิญ Avatar ตั้งแต่ใบที่ 3 ขึ้นไปในเทิร์นนี้'
           : explicitlyManaoTrigger ? 'ใช้ได้เมื่อ Avatar "จ่ามะนาว" Cost ≤ 3 บน Avatar Zone ฝ่ายเราถูกทำลาย'
           : explicitlyPostdromeTrigger ? 'ใช้ได้เมื่อ Avatar "ไมเกรน" ชื่ออื่นบน Avatar Zone เราถูกส่งลงนรกในเทิร์นฝ่ายตรงข้าม'
+          : explicitlyWheelchairTrigger ? 'ใช้ได้เมื่อ Avatar "พระอิศวร" บน Avatar Zone ถูกทำลายและลงนรกเรา'
+          : explicitlyEndPhase ? 'ใช้ได้เฉพาะช่วง End Phase ของเรา'
           : explicitlyOpponentTurn ? 'ใช้ได้เฉพาะเทิร์นฝ่ายตรงข้าม'
           : explicitlyBattle ? 'ใช้ได้เฉพาะช่วง Battle Phase ของเรา'
           : activePlayerId !== playerId ? 'ไม่ใช่เทิร์นของคุณ'
@@ -1763,6 +1783,42 @@ export function deriveLegalActivatedAbilities(
       continue;
     }
 
+    if (primaryEffect.kind === 'bt10_001_ganesha_negate') {
+      if (!hasOpponentAvatarOrMagicActionForGanesha(state, playerId, state.reactionWindow)) {
+        results.push(buildBlocked('ใช้ได้เฉพาะเมื่อฝ่ายตรงข้ามใช้ความสามารถของ Avatar หรือ Magic Card'));
+        continue;
+      }
+      const otherGodAvatars = player.avatarZone.filter(
+        av =>
+          av.instanceId !== sourceCard.instanceId &&
+          av.card.type === 'Avatar' &&
+          (calculateEffectiveSymbol(av) ?? av.card.symbol ?? '').includes('เทพ')
+      );
+      if (otherGodAvatars.length === 0) {
+        results.push(buildBlocked('ต้องมี Avatar {Symbol เทพ} ใบอื่นบน Avatar Zone ฝ่ายเราอย่างน้อย 1 ใบเพื่อเซ่นไหว้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง สั่งใช้ (เซ่นไหว้ {เทพ} ใบอื่น → ยกเลิกความสามารถ)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'sacrifice_avatar',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: otherGodAvatars.map(av => av.instanceId),
+          promptTh: 'เลือกเซ่นไหว้ Avatar {Symbol เทพ} ใบอื่นบน Avatar Zone ฝ่ายเรา 1 ใบเพื่อยกเลิกความสามารถนั้น'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
     if (primaryEffect.kind === 'bt03_057_expensive_kingdom_search') {
       const hasQualifyingOpponent = state.playerOrder.some(pid => {
         if (pid === playerId || (state.eliminatedPlayerIds ?? []).includes(pid)) return false;
@@ -2161,6 +2217,130 @@ export function deriveLegalActivatedAbilities(
           candidateIds: oppMagicZoneAvatars.map(c => c.instanceId),
           promptTh: 'เลือกเนรเทศการ์ด Avatar ของฝ่ายตรงข้าม 1 ใบ ที่อยู่บน Magic Zone ฝ่ายเรา'
         },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt09_001_shiva_wheelchair_summon') {
+      const summonRuleError = validateAvatarSummonRules(state, playerId, sourceCard, {
+        fromZone: 'hand',
+        viaSourceCardId: sourceCard.instanceId
+      });
+      if (summonRuleError) {
+        results.push(buildBlocked(summonRuleError));
+        continue;
+      }
+      if (validateAvatarZone({ avatarZone: [...player.avatarZone, sourceCard] })) {
+        results.push(buildBlocked('Avatar Zone เต็มแล้ว ไม่สามารถอัญเชิญ พระอิศวร วีลแชร์ ได้'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'สั่งใช้จากมือ (อัญเชิญ + ลด POWER ฝ่ายตรงข้าม)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc03_001_shiva_destroy_and_buff') {
+      const hasNaraiLink = player.avatarZone.some(av => cardMatchesName(av, 'พระนารายณ์ ผู้คุ้มครอง', true));
+      if (!hasNaraiLink) {
+        results.push(buildBlocked('ต้องมี Avatar "พระนารายณ์ ผู้คุ้มครอง" บน Avatar Zone ฝ่ายเรา (Link)'));
+        continue;
+      }
+      const fieldCardCount =
+        (state.landMagicZone ? 1 : 0) +
+        state.playerOrder.reduce((sum, pid) => {
+          const p = state.players[pid];
+          return sum + (p ? p.avatarZone.length + p.constructZone.length + p.magicZone.length : 0);
+        }, 0);
+      if (fieldCardCount === 0) {
+        results.push(buildBlocked('ไม่มีการ์ดบนสนามให้ทำลาย'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง สั่งใช้ (ทำลายการ์ดบนสนาม 1 ใบ + เพิ่ม POWER +2)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc03_003_indra_field_scout') {
+      if (player.deck.length < 1) {
+        results.push(buildBlocked('Deck เหลือ 0 ใบ ไม่สามารถสอดแนมได้'));
+        continue;
+      }
+      const godHellCards = player.hell.filter(
+        c => (calculateEffectiveSymbol(c) ?? c.card.symbol ?? '').includes('เทพ')
+      );
+      if (godHellCards.length === 0) {
+        results.push(buildBlocked('ต้องมีการ์ด {Symbol เทพ} ในนรกเราอย่างน้อย 1 ใบเพื่อเนรเทศ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง สั่งใช้ (เนรเทศ {เทพ} ในนรก → สอดแนม 3)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: {
+          kind: 'banish_from_hell',
+          minCount: 1,
+          maxCount: 1,
+          candidateIds: godHellCards.map(c => c.instanceId),
+          promptTh: 'เลือกเนรเทศการ์ด {Symbol เทพ} ในนรกเรา 1 ใบ เพื่อสอดแนม 3 ใบ'
+        },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'cc03_003_indra_hell_end') {
+      const godBattleKill = (player.battleDestroyedOpponentAvatarSymbolsThisTurn ?? []).some(sym => sym.includes('เทพ'));
+      if (!godBattleKill) {
+        results.push(buildBlocked('ในเทิร์นนี้ต้องมี Avatar {Symbol เทพ} ของเราทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้'));
+        continue;
+      }
+      const eligibleHellAvatars = player.hell.filter(
+        c =>
+          c.instanceId !== sourceCard.instanceId &&
+          c.card.type === 'Avatar' &&
+          (calculateEffectiveSymbol(c) ?? c.card.symbol ?? '').includes('เทพ') &&
+          !cardMatchesName(c, 'พระอินทร์ ผู้ช่วยเหลือ', true)
+      );
+      if (eligibleHellAvatars.length === 0) {
+        results.push(buildBlocked('ไม่มี Avatar {Symbol เทพ} ชื่ออื่นในนรกให้เลือกนำขึ้นมือ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'สั่งใช้จากนรก (End Phase: เนรเทศใบนี้ → นำ Avatar {เทพ} ขึ้นมือ)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
         targetSpec: null
       });
       continue;

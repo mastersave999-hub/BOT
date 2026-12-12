@@ -724,6 +724,91 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
       return { opt, score: oppAv ? -(calculateNetPower(oppAv) * 10 + (oppAv.card.cost ?? 0)) : -Infinity };
     }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
     if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'CC03_001_SUMMON_NARAI' && legalOptions.length > 1) {
+    // Prefer summoning Narai from Deck (option 2) to preserve hand advantage.
+    const deckOpt = legalOptions.find(opt => opt.index === 2);
+    if (deckOpt) chosen = deckOpt;
+  } else if (pending.kind === 'CC03_001_DESTROY_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      if (!cardId) return { opt, score: -Infinity };
+      if (state.landMagicZone?.instanceId === cardId) {
+        return { opt, score: 250 };
+      }
+      for (const pid of state.playerOrder) {
+        const p = state.players[pid];
+        if (!p) continue;
+        const isOpp = pid !== aiPlayerId;
+        const av = p.avatarZone.find(c => c.instanceId === cardId);
+        if (av) {
+          const val = 1000 + calculateNetPower(av) * 20 + (av.card.cost ?? 0) * 5;
+          return { opt, score: isOpp ? val : -val };
+        }
+        const con = p.constructZone.find(c => c.instanceId === cardId);
+        if (con) {
+          const val = 600 + (con.card.cost ?? 0) * 5;
+          return { opt, score: isOpp ? val : -val };
+        }
+        const mag = p.magicZone.find(c => c.instanceId === cardId);
+        if (mag) {
+          const val = 450 + (mag.card.cost ?? 0) * 5;
+          return { opt, score: isOpp ? val : -val };
+        }
+      }
+      return { opt, score: -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'CC03_001_BUFF_ALLY' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      if (!cardId) return { opt, score: -1000 }; // Skip option only if no ally exists
+      const ownAv = state.players[aiPlayerId]?.avatarZone.find(c => c.instanceId === cardId);
+      if (!ownAv) return { opt, score: -500 };
+      return { opt, score: (ownAv.isRested ? 0 : 100) + calculateNetPower(ownAv) * 10 + (ownAv.card.cost ?? 0) };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'CC03_003_HELL_RECOVER' && legalOptions.length > 1) {
+    const handCount = state.players[aiPlayerId]?.hand.length ?? 0;
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const hellCard = cardId ? state.players[aiPlayerId]?.hell.find(c => c.instanceId === cardId) : undefined;
+      if (!hellCard) return { opt, score: -Infinity };
+      const onlyPenalty = hellCard.card.isOnlyOne && handCount <= 1 ? -40 : 0;
+      return { opt, score: (hellCard.card.power ?? 0) * 15 + (hellCard.card.cost ?? 0) * 4 + onlyPenalty };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (
+    (pending.kind === 'CC03_003_ONLY_DISCARD' ||
+      pending.kind === 'CC03_042_SELECT_AVATAR_1' ||
+      pending.kind === 'CC03_042_SELECT_AVATAR_2') &&
+    legalOptions.length > 1
+  ) {
+    const context: CardValueContext = { state, aiPlayerId };
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const handCard = cardId ? state.players[aiPlayerId]?.hand.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: handCard ? endPhaseDiscardKeepScore(handCard, context) : Infinity };
+    }).sort((a, b) => a.score - b.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT09_001_PICK_HELL_SHIVA' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const hellCard = cardId ? state.players[aiPlayerId]?.hell.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: hellCard ? (hellCard.card.power ?? 0) * 20 + (hellCard.card.cost ?? 0) : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'BT09_001_DEBUFF_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const oppAv = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      return { opt, score: oppAv ? calculateNetPower(oppAv) * 10 + (oppAv.card.cost ?? 0) : -Infinity };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
   }
   const result = resolveModalChoice(
     state,

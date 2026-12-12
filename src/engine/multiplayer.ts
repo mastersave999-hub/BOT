@@ -155,11 +155,21 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
                   }))
                 }
               : state.pendingModalChoice.kind === 'CC01_050_DISCARD_HAND' ||
-                  state.pendingModalChoice.kind === 'BT07_027_DISCARD_TO_5'
+                  state.pendingModalChoice.kind === 'BT07_027_DISCARD_TO_5' ||
+                  state.pendingModalChoice.kind === 'CC03_042_SELECT_AVATAR_1' ||
+                  state.pendingModalChoice.kind === 'CC03_042_SELECT_AVATAR_2' ||
+                  state.pendingModalChoice.kind === 'CC03_003_ONLY_DISCARD'
                 ? {
                     options: state.pendingModalChoice.options.map(opt => ({
                       ...opt,
                       label: 'การ์ดบนมือ (ซ่อน)'
+                    }))
+                  }
+              : state.pendingModalChoice.kind === 'CC03_001_SUMMON_NARAI'
+                ? {
+                    options: state.pendingModalChoice.options.map(opt => ({
+                      ...opt,
+                      label: 'ตัวเลือกจากมือ/Deck (ซ่อน)'
                     }))
                   }
               : state.pendingModalChoice.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'

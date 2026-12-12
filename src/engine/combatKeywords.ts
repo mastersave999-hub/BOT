@@ -1526,6 +1526,34 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     return updated;
   };
 
+  const recordBattleKillSymbols = (currentState: GameState, killer: CardInstance, killerControllerId: string): GameState => {
+    const killerPlayer = currentState.players[killerControllerId];
+    if (!killerPlayer) return currentState;
+    const rawSym = calculateEffectiveSymbol(killer) ?? killer.card.symbol ?? '';
+    const tokens = rawSym
+      .split(/[\s,/]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return currentState;
+    const merged = Array.from(new Set([...(killerPlayer.battleDestroyedOpponentAvatarSymbolsThisTurn ?? []), ...tokens]));
+    return {
+      ...currentState,
+      players: {
+        ...currentState.players,
+        [killerControllerId]: {
+          ...killerPlayer,
+          battleDestroyedOpponentAvatarSymbolsThisTurn: merged
+        }
+      }
+    };
+  };
+  if (isAvatarCombat && destroyedDefenders.length > 0) {
+    next = recordBattleKillSymbols(next, currentAttacker, attackerPlayerId);
+  }
+  if (redirected.target.type === 'AVATAR' && resolvedTarget && destroyedAttacker) {
+    next = recordBattleKillSymbols(next, resolvedTarget, targetPlayerId);
+  }
+
   if (
     isAvatarCombat &&
     !attackerWasBlanked &&

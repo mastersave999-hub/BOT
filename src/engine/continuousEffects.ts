@@ -721,7 +721,28 @@ export function recomputeContinuousEffects(state: GameState): GameState {
         condition: { opponentOnly: true }
       });
     }
-    const allNewShields = [...shieldInstances, ...constructProtectionShields, ...mangoAuraShields];
+    // CC03-002 ("พระนารายณ์ ผู้คุ้มครอง"): [Link พระอิศวร ผู้เมตตา] ต่อเนื่อง Avatar ใบนี้ไม่ถูกทำลายจากความสามารถการ์ด
+    const godLinkShields: PreventionShield[] = [];
+    if (
+      onAvatarZone &&
+      !blanked &&
+      (card.card.printId === 'CC03-002' ||
+        card.card.printId.startsWith('CC03-002-') ||
+        (/\[Link\s+พระอิศวร\s+ผู้เมตตา\]/.test(card.card.mainEffect ?? '') &&
+          /ต่อเนื่อง\s+Avatar\s+ใบนี้ไม่ถูกทำลายจากความสามารถการ์ด/.test(card.card.mainEffect ?? '')))
+    ) {
+      const hasLinkedShiva = (legallyEquippedState.players[card.controllerId]?.avatarZone ?? []).some(
+        ally => ally.instanceId !== card.instanceId && cardMatchesName(ally, 'พระอิศวร ผู้เมตตา', false)
+      );
+      if (hasLinkedShiva) {
+        godLinkShields.push({
+          id: `god-link-protection:${card.instanceId}:effect-only`,
+          kind: 'DESTRUCTION',
+          condition: { effectOnly: true }
+        });
+      }
+    }
+    const allNewShields = [...shieldInstances, ...constructProtectionShields, ...mangoAuraShields, ...godLinkShields];
     const attachedControlImmune = onAvatarZone && card.attachedInstances.some(attached =>
       attached.card.type === 'Magic' && attached.card.subtype === 'Modification' && hasControlChangeImmunityText(attached.card));
     const controlImmune = Boolean(card.duoWithInstanceId) || attachedControlImmune ||
@@ -732,6 +753,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
           !shield.id.startsWith('construct-protection:') &&
           !shield.id.startsWith('printed-protection:') &&
           !shield.id.startsWith('mango-aura:') &&
+          !shield.id.startsWith('god-link-protection:') &&
           (!shield.sourceInstanceId || activeSourceIds.has(shield.sourceInstanceId))
         );
 

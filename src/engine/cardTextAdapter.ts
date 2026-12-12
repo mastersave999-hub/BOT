@@ -159,7 +159,14 @@ export type CardTextEffect =
   | { kind: 'bt12_042_juti_equip' }
   | { kind: 'bt07_061_end_show_bounce'; target: 'event_subject' }
   | { kind: 'cc01_046_zero_base_power'; target: 'selected_avatar' }
-  | { kind: 'bt02_043_rps_destroy' };
+  | { kind: 'bt02_043_rps_destroy' }
+  | { kind: 'cc03_001_shiva_juti' }
+  | { kind: 'cc03_001_shiva_destroy_and_buff' }
+  | { kind: 'cc03_003_indra_field_scout' }
+  | { kind: 'cc03_003_indra_hell_end' }
+  | { kind: 'bt10_001_ganesha_negate' }
+  | { kind: 'bt09_001_shiva_wheelchair_summon' }
+  | { kind: 'cc03_042_equivalent_exchange' };
 export type CardTextKeywordSpec = {
   keyword: CardTextKeyword;
   kind: 'COMBAT_KEYWORD' | 'TRIGGER' | 'ACTIVATED' | 'CONTINUOUS' | 'ONCE_PER_TURN' | 'INHERENT_RULE';
@@ -714,7 +721,7 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   const exactBt09020Juti = /^จุติ\s*:\s*เลือก Avatar 1 ใบ\s+บน Avatar Zone ฝ่ายตรงข้าม\s+ที่มี POWER น้อยกว่า Avatar ใบนี้/.test(source);
   const exactBt09061 = /^เลือก Avatar ของเราที่ POWER ตั้งแต่ 8 ขึ้นไปและกำลังต่อสู้อยู่\s+ถ้า Avatar ของเราทำลาย Avatar ฝ่ายตรงข้ามจากการต่อสู้ได้สำเร็จ\s*:\s*หงาย LIFE Card ใบบนสุดของฝ่ายตรงข้าม 1 ใบ$/.test(source);
   const exactBt09062 = /^เมื่อเข้าสู่ Battle Phase\s*:\s*ในเทิร์นนี้ Avatar ทุกใบบนสนามของทั้ง 2 ฝ่ายจะ\s*สูญเสียความสามารถและความสามารถที่ได้รับมาทั้งหมดจนจบเทิร์น$/.test(source);
-  const exactCc01059 = /^เทิร์นละครั้ง\s+สามารถทิ้งการ์ดจากมือ 1 ใบ\s*:\s*เลือกการ์ด Avatar จากในนรก 1 ใบที่ Cost ไม่เกิน 3 ขึ้นมือได้/.test(source);
+  const exactCc01059 = /^เทิร์นละครั้ง\s+(?:สามารถทิ้งการ์ดจากมือ|สั่งใช้\s+ทิ้งการ์ดจากมือ)\s*1\s*ใบ\s*:\s*เลือกการ์ด\s*Avatar\s*จากในนรก\s*1\s*ใบที่\s*Cost\s*ไม่เกิน\s*3\s*ขึ้นมือได้/.test(source);
   const exactCc02042Scout = /^สอดแนม\s*2\s*ใบ\s*:\s*เลือก\s+การ์ด\s+สีฟ้า\s+จากที่\s+สอดแนม\s+1\s*ใบ\s+ขึ้นมือ\s+ที่เหลือนำไปไว้ใต้\s*Deck$/.test(source);
   const exactCc02042Place = /^จากนั้นนำการ์ดใบนี้\s+วางไว้บน Magic Zone$/.test(source);
   const exactCc02042Wait = /^สามารถสั่งใช้ได้หลังจากการ์ดใบนี้ถูกวางไว้ใน Magic Zone แล้ว\s*1\s*เทิร์น$/.test(source);
@@ -961,16 +968,33 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     exactBt11068Transfer || exactBt11068Scale;
   const hoanKrasaeEffectHandled = exactBt10031Header || exactBt07027Header || exactBt12042Juti ||
     exactBt07061React || exactCc01046React || exactBt02043Rps;
+  // God Deck ("# เทพ") Batch — PRMO-063, CC03-002, CC03-001, CC03-003, BT10-001, BT09-001, CC03-042 (+ PRMO-050 via exactCc01059)
+  const exactPrmo063CostOnly = /^การ์ดใบนี้ใช้เป็น\s*Cost\s*การอัญเชิญได้เฉพาะ\s*Avatar\s*\{\s*[Ss]ymbol\s+[^}]+\}\s*เท่านั้น$/u.test(source);
+  const exactPrmo063Buff = /^เมื่อการ์ดใบนี้ถูกใช้เป็น\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*["“]พระนารายณ์["”]\s*:\s*POWER\s*\+\s*3\s*ให้กับ\s*Avatar\s*ที่อัญเชิญ\s*จนจบเทิร์น$/u.test(source);
+  const exactGodLinkHeader = /^\[Link\s+[^\]]+\]$/u.test(source);
+  const exactCc03002Cont = /^ต่อเนื่อง\s+Avatar\s+ใบนี้ไม่ถูกทำลายจากความสามารถการ์ด$/u.test(source);
+  const exactCc03001Juti = /^จุติ\s*:\s*อัญเชิญ\s+พระนารายณ์\s+ผู้คุ้มครอง\s+จากมือ\s+หรือ\s+Deck\s+ถ้าอัญเชิญจาก\s+Deck\s+ให้สับ\s+Deck\s+Avatar\s+ที่อัญเชิญจากความสามารถนี้จะไม่ถูกทำลายจากความสามารถการ์ดจนจบเทิร์น$/u.test(source);
+  const exactCc03001Act = /^เทิร์นละครั้ง\s+สั่งใช้\s*:\s*ทำลายการ์ดบนสนาม\s*1\s*ใบ\s+จากนั้นสามารถเลือก\s+Avatar\s+ใบอื่น\s+บน\s+Avatar\s+Zone\s+เรา\s*1\s*ใบ\s+Avatar\s+ใบที่เลือก\s+Power\s*\+2\s+จนจบเทิร์น$/iu.test(source);
+  const exactCc03003Field = /^เทิร์นละครั้ง\s+สั่งใช้\s+เนรเทศ\s+การ์ด\s*\{\s*[Ss]ymbol\s+เทพ\s*\}\s*ในนรกเรา\s*1\s*ใบ\s*:\s*สอดแนม\s*3\s*ใบ\s+นำ\s+Avatar\s*\{\s*[Ss]ymbol\s+เทพ\s*\}\s*จากที่สอดแนม\s*1\s*ใบ\s+ขึ้นมือ\s+จากนั้นสับ\s+Deck$/u.test(source);
+  const exactCc03003Hell = /^สั่งใช้\s+ในนรก\s+ในช่วง\s+End\s+Phase\s+เรา\s+ถ้าในเทิร์นนี้มี\s+Avatar\s*\{\s*[Ss]ymbol\s+เทพ\s*\}\s*ของเราทำลาย\s+Avatar\s+อีกฝ่ายจากการต่อสู้\s+โดยการเนรเทศ\s+การ์ดใบนี้\s*:\s*เลือก\s+Avatar\s*\{\s*[Ss]ymbol\s+เทพ\s*\}\s*1\s*ใบ\s+ในนรกเรา\s+ที่ไม่ใช่\s+พระอินทร์\s+ผู้ช่วยเหลือ\s+และนำขึ้นมือ\s+หากการ์ดที่เลือกเป็น\s*\{only\}\s*ทิ้งการ์ดบนมือ\s*1\s*ใบ$/u.test(source);
+  const exactBt10001Negate = /^เทิร์นละครั้ง\s+สั่งใช้\s+ในเทิร์นใครก็ได้\s+เมื่อฝ่ายตรงข้ามใช้ความสามารถของ\s+Avatar\s+หรือ\s+Magic\s+เซ่นไหว้\s+Avatar\s*\{\s*[Ss]ymbol\s+เทพ\s*\}\s*ใบอื่น\s*1\s*ใบ\s*:\s*ยกเลิกความสามารถการ์ดใบนั้น$/u.test(source);
+  const exactBt09001Combined = /^สั่งใช้\s+เมื่อ\s+Avatar\s*["“]พระอิศวร["”]\s*บน\s+Avatar\s+Zone\s+ถูกทำลาย\s+และถูกส่งลงนรกเรา\s+อัญเชิญ\s+Avatar\s+ใบนี้จากมือลงบน\s+Avatar\s+Zone\s+ฝ่ายเรา\s+เมื่อ\s+Avatar\s+ใบนี้\s+ถูกอัญเชิญมาด้วยความสามารถของตัวเอง\s*:\s*เลือก\s+Avatar\s*["“]พระอิศวร["”]\s*1\s*ใบ\s+ในนรกเรา\s+Avatar\s+ใบนี้\s+จะมี\s+POWER\s+ตั้งต้นเท่ากับครึ่งหนึ่งของ\s+POWER\s+ของ\s+Avatar\s+ใบที่เลือก\s+หากหารแล้วมีเศษ\s+ให้ป[ิั]ดลง\s+จากนั้น\s+เลือก\s+Avatar\s+ของฝ่ายตรงข้าม\s*1\s*ใบ\s+ลด\s+POWER\s+เท่ากับ\s+POWER\s+ของ\s+Avatar\s+ใบนี้$/u.test(source);
+  const exactBt09001Line1 = /^สั่งใช้\s+เมื่อ\s+Avatar\s*["“]พระอิศวร["”]\s*บน\s+Avatar\s+Zone\s+ถูกทำลาย\s+และถูกส่งลงนรกเรา\s+อัญเชิญ\s+Avatar\s+ใบนี้จากมือลงบน\s+Avatar\s+Zone\s+ฝ่ายเรา$/u.test(source);
+  const exactBt09001Line2 = /^เมื่อ\s+Avatar\s+ใบนี้\s+ถูกอัญเชิญมาด้วยความสามารถของตัวเอง\s*:\s*เลือก\s+Avatar\s*["“]พระอิศวร["”]\s*1\s*ใบ\s+ในนรกเรา\s+Avatar\s+ใบนี้\s+จะมี\s+POWER\s+ตั้งต้นเท่ากับครึ่งหนึ่งของ\s+POWER\s+ของ\s+Avatar\s+ใบที่เลือก\s+หากหารแล้วมีเศษ\s+ให้ป[ิั]ดลง\s+จากนั้น\s+เลือก\s+Avatar\s+ของฝ่ายตรงข้าม\s*1\s*ใบ\s+ลด\s+POWER\s+เท่ากับ\s+POWER\s+ของ\s+Avatar\s+ใบนี้$/u.test(source);
+  const exactCc03042Exchange = /^แสดงการ์ด\s+Avatar\s+จากบนมือ\s*2\s*ใบ\s+นำการ์ดที่แสดง\s+กลับเข้า\s+Deck\s+จากนั้นสับ\s+Deck\s+จั่วการ์ด\s*3\s*ใบ$/u.test(source);
+  const godDeckInherent = exactPrmo063CostOnly || exactPrmo063Buff || exactGodLinkHeader || exactCc03002Cont || exactBt09001Line2;
+  const godDeckEffectHandled = exactCc03001Juti || exactCc03001Act || exactCc03003Field || exactCc03003Hell ||
+    exactBt10001Negate || exactBt09001Combined || exactBt09001Line1 || exactCc03042Exchange;
   const natInherent = exactKd04005 || exactKd04014 || exactKd04015 ||
     exactCc01045Body || exactCc01045ChoiceHeader || exactCc01045Opt1 || exactCc01045Opt2 || exactCc01045Tie ||
     exactKd04001Opt1 || exactKd04001Opt2 || exactKd04012ScoutMill ||
-    exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent || hoanKrasaeInherent;
+    exactBt11064NatGrant || exactBt11064SirNatGrant || exactCc02011Opt1 || exactCc02011Opt2 || exactCc02011RuleText || exactPrmo129 || starterInherent || hoanKrasaeInherent || godDeckInherent;
   const natEffectHandled = exactBt01040 || exactSirNatJuti || exactBt08010BattlePurple || exactBt09026 ||
     exactBt11002 || exactBt11003Negate || exactBt11018 || exactBt11019HellEquip || exactBt11019BattlePurple ||
     exactBt11024 || exactBt11033Scout || exactBt11057 || exactCc02011Header || exactSd06014 ||
     exactRm01011Juti || exactRm01011ModScout || exactCc03049Equip || exactCc03049AttackWake ||
     exactKd04017 || exactKd04004Any || exactKd04004Attack || exactCc03004Hand || exactCc03004Battle ||
-    exactCc01045Header || exactKd04001Header || exactKd04012Cast || exactKd04012HellAct || starterEffectHandled || hoanKrasaeEffectHandled;
+    exactCc01045Header || exactKd04001Header || exactKd04012Cast || exactKd04012HellAct || starterEffectHandled || hoanKrasaeEffectHandled || godDeckEffectHandled;
   const rraiwaInherent = exactBt04001 || exactBt05065NoReact || exactBt05065Wake || exactBt06014Capture ||
     exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || natInherent;
   const rraiwaEffectHandled = Boolean(exactBt04041) || exactBt06014LastWords || exactBt06016 || exactBt06066 ||
@@ -1010,17 +1034,17 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     : (exactBt04001 || exactBt06014Capture || exactBt12042Kill) ? { mode: 'AUTOMATIC' }
     : exactCc03008EndMinus1 ? { mode: 'AUTOMATIC', phase: 'END' }
     : exactBt12042NoAtk ? { mode: 'CONTINUOUS' }
-    : (exactBt05065NoReact || exactBt05065Wake || exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || (natInherent && !exactCc03020Cont && !exactColorAttackProtect && !exactBt09028RedAttack && !exactBt10038Header && !exactBt10038MagicImmune && !exactBt06022Header && !exactBt06022Pow && !exactBt06022Life && !exactBt06022NoReact && !exactBt12014Cont && !exactBt12014Replace && !exactBt12068BattleHell && !exactBt12068ImmuneHell && !exactBt12068ReturnDeck && !exactBt10042Cont && !exactBt11070Header && !exactBt11070Tier1 && !exactBt11070Tier2 && !exactBt11070Tier3 && !exactCc03021Cont && !exactPrmo140Cont) || exactBt11057 || exactBt10021Opt1 || exactBt10021Opt2 || exactBt10021ShuffleTail || exactBt07058Gate || exactCc01050Opt1 || exactCc01050Opt2) ? {}
-    : (exactCc03020Cont || exactColorAttackProtect || exactBt10038Header || exactBt10038MagicImmune || exactBt06022Header || exactBt06022Pow || exactBt12014Cont || exactBt12068ImmuneHell || exactBt10042Cont || exactBt11070Header || exactBt11070Tier1 || exactBt11070Tier2 || exactBt11070Tier3 || exactCc03021Cont || exactPrmo140Cont) ? { mode: 'CONTINUOUS' }
+    : (exactBt05065NoReact || exactBt05065Wake || exactCc02042Place || exactCc02042Wait || exactKd01015Header || exactKd01015Opt1 || exactKd01015Opt2 || (natInherent && !exactCc03020Cont && !exactColorAttackProtect && !exactBt09028RedAttack && !exactBt10038Header && !exactBt10038MagicImmune && !exactBt06022Header && !exactBt06022Pow && !exactBt06022Life && !exactBt06022NoReact && !exactBt12014Cont && !exactBt12014Replace && !exactBt12068BattleHell && !exactBt12068ImmuneHell && !exactBt12068ReturnDeck && !exactBt10042Cont && !exactBt11070Header && !exactBt11070Tier1 && !exactBt11070Tier2 && !exactBt11070Tier3 && !exactCc03021Cont && !exactPrmo140Cont && !exactCc03002Cont) || exactBt11057 || exactBt10021Opt1 || exactBt10021Opt2 || exactBt10021ShuffleTail || exactBt07058Gate || exactCc01050Opt1 || exactCc01050Opt2) ? {}
+    : (exactCc03020Cont || exactColorAttackProtect || exactBt10038Header || exactBt10038MagicImmune || exactBt06022Header || exactBt06022Pow || exactBt12014Cont || exactBt12068ImmuneHell || exactBt10042Cont || exactBt11070Header || exactBt11070Tier1 || exactBt11070Tier2 || exactBt11070Tier3 || exactCc03021Cont || exactPrmo140Cont || exactCc03002Cont) ? { mode: 'CONTINUOUS' }
     : (exactBt09028RedAttack || exactBt06022Life || exactBt06022NoReact || exactBt12014Replace || exactBt12068BattleHell || exactBt12068ReturnDeck) ? { mode: 'AUTOMATIC' }
     : exactBt12065 ? { event: 'AVATAR_TARGETED' }
     : exactBt09032Hand ? { mode: 'ACTIVATED', event: 'AVATAR_SUMMONED', actorRelation: 'OPPONENT' }
     : exactBt09032Wipe ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
-    : (exactRm01021Hand || exactCc03004Hand) ? { mode: 'ACTIVATED', event: 'AVATAR_DESTROYED' }
+    : (exactRm01021Hand || exactCc03004Hand || exactBt09001Combined || exactBt09001Line1) ? { mode: 'ACTIVATED', event: 'AVATAR_DESTROYED' }
     : (exactBt06014LastWords || exactBt09018 || exactBt11020 || exactCc03019LastWords || exactMangoLastWords) ? { event: 'AVATAR_DESTROYED', eventSubject: 'SOURCE' }
     : (exactBt09020Juti || exactSirNatJuti || exactBt11033Scout || exactCc02011Header || exactKd02003 || exactKd02005 || exactBt11021) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE' }
     : exactBt08039Auto ? { mode: 'AUTOMATIC', event: 'AVATAR_SUMMONED' }
-    : (exactBt02012 || exactCc03019Juti || exactCc03020Juti || exactBt12017Header || exactBt10040Juti || exactBt12046Juti || exactPrmo140Juti || exactPrmo153Juti || exactBt10013Juti || exactRm01011Juti || exactBt07027Header || exactBt12042Juti) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true, ...(exactBt07027Header ? { requiresExactGemPaid: true } : {}) }
+    : (exactBt02012 || exactCc03019Juti || exactCc03020Juti || exactBt12017Header || exactBt10040Juti || exactBt12046Juti || exactPrmo140Juti || exactPrmo153Juti || exactBt10013Juti || exactRm01011Juti || exactBt07027Header || exactBt12042Juti || exactCc03001Juti) ? { event: 'AVATAR_SUMMONED', eventSubject: 'SOURCE', requiresPaidCost: true, ...(exactBt07027Header ? { requiresExactGemPaid: true } : {}) }
     : exactRm01011ModScout ? { frequency: 'ONCE_PER_TURN', mode: 'AUTOMATIC', event: 'MAGIC_PLAYED' }
     : exactCc03049Equip ? { mode: 'AUTOMATIC', event: 'MAGIC_PLAYED', eventSubject: 'SOURCE' }
     : (exactBt01040 || exactBt07061React) ? { event: 'AVATAR_WOULD_BE_DESTROYED' }
@@ -1032,16 +1056,17 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
     : (exactBt10003UniteBuff || exactBt10013UniteSummon || exactBt10047UniteWake) ? { mode: 'AUTOMATIC', event: 'UNITE_APPLIED', eventSubject: 'SOURCE' }
     : exactKd02006 ? { mode: 'AUTOMATIC', event: 'ATTACK_DECLARED', eventSubject: 'SOURCE_OR_TARGET' }
     : (exactBt08010Cont || exactBt11003Cont || exactBt11033Name) ? { mode: 'CONTINUOUS' }
-    : (exactBt11003Negate || exactBt02006RichMan) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', event: 'ABILITY_USED', actorRelation: 'OPPONENT' }
+    : (exactBt11003Negate || exactBt02006RichMan || exactBt10001Negate) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED', event: 'ABILITY_USED', actorRelation: 'OPPONENT' }
     : exactBt11024 ? { mode: 'ACTIVATED', event: 'ATTACK_DECLARED', actorRelation: 'OPPONENT' }
+    : exactCc03003Hell ? { mode: 'ACTIVATED', phase: 'END' }
     : (exactBt11019HellEquip || exactKd02001Hand || exactVirusDarkSummon || exactBt09030 || exactBt06022HellSummon || exactPrmo114 || exactBt06023 || exactBt12016 || exactCc03021Hand || exactPrmo140MagicZone || exactBt03057ExpensiveKingdom || exactKd04012HellAct) ? { mode: 'ACTIVATED' }
     : (exactBt09062 || exactCc03004Battle) ? { mode: 'AUTOMATIC', phase: 'BATTLE' }
     : exactBt11056Win ? { mode: 'AUTOMATIC', event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'DRAW' }
     : exactBt10041End ? { mode: 'AUTOMATIC', event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'END' }
     : (exactBt09061 || exactKd03017 || exactKd04020 || exactBt09050Win || exactKd04004Any || exactKd04004Attack) ? { mode: 'AUTOMATIC' }
     : (exactBt09020Hand || exactCc02042Activate) ? { mode: 'ACTIVATED' }
-    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header || exactCc02035 || exactBt11070Tier4 || exactCc01050Header || exactPrmo140Act || exactBt10003ModalHeader || exactBt10032HellSummon || exactCc03049AttackWake || exactKd04017 || exactKd04001Header || exactBt10031Header) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
-    : (exactKd02014 || exactBt11059 || exactBt06049 || exactBt05059 || exactSuperAirPlane || exactCc03044 || exactBt07058Effect || exactBt12056 || exactBt10063React || exactCc01045Header || exactKd04012Cast || exactCc01046React || exactBt02043Rps) ? {}
+    : (exactBt06016 || exactBt06066 || exactCc01059 || exactBt09026 || exactBt11002 || exactBt07028 || exactKd02001Wipe || exactKd02002 || exactKd02020 || exactBt11069 || exactBt09031Act || exactBt08039Act || exactCc01019Act || exactBt07034 || exactCc02002 || exactBt10021Header || exactCc02035 || exactBt11070Tier4 || exactCc01050Header || exactPrmo140Act || exactBt10003ModalHeader || exactBt10032HellSummon || exactCc03049AttackWake || exactKd04017 || exactKd04001Header || exactBt10031Header || exactCc03001Act || exactCc03003Field) ? { frequency: 'ONCE_PER_TURN', mode: 'ACTIVATED' }
+    : (exactKd02014 || exactBt11059 || exactBt06049 || exactBt05059 || exactSuperAirPlane || exactCc03044 || exactBt07058Effect || exactBt12056 || exactBt10063React || exactCc01045Header || exactKd04012Cast || exactCc01046React || exactBt02043Rps || exactCc03042Exchange) ? {}
     : (exactKd02022 || exactKd02023 || exactBt05074 || exactSd07022) ? { event: 'PHASE_STARTED', actorRelation: 'SELF', phase: 'MAIN' }
     : parseTiming(source);
   if (exactBt06066) {
@@ -1250,6 +1275,13 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   if (exactBt07061React) effects.push({ kind: 'bt07_061_end_show_bounce', target: 'event_subject' });
   if (exactCc01046React) effects.push({ kind: 'cc01_046_zero_base_power', target: 'selected_avatar' });
   if (exactBt02043Rps) effects.push({ kind: 'bt02_043_rps_destroy' });
+  if (exactCc03001Juti) effects.push({ kind: 'cc03_001_shiva_juti' });
+  if (exactCc03001Act) effects.push({ kind: 'cc03_001_shiva_destroy_and_buff' });
+  if (exactCc03003Field) effects.push({ kind: 'cc03_003_indra_field_scout' });
+  if (exactCc03003Hell) effects.push({ kind: 'cc03_003_indra_hell_end' });
+  if (exactBt10001Negate) effects.push({ kind: 'bt10_001_ganesha_negate' });
+  if (exactBt09001Combined || exactBt09001Line1) effects.push({ kind: 'bt09_001_shiva_wheelchair_summon' });
+  if (exactCc03042Exchange) effects.push({ kind: 'cc03_042_equivalent_exchange' });
   for (const part of parts) {
     const draw = part.match(/^(?:ใน\s*[Mm]ain\s*[Pp]hase\s*ถัดไป\s*)?(?:จั่วการ์ด(?:จาก\s+Deck(?:\s+เรา)?)?)\s*(\d+)\s*ใบ(?:\s*หลังจากนั้นสับ Deck)?$/i);
     const flip = part.match(/^(?:สุ่ม\s*)?(หงาย|คว่ำ)\s*LIFE Card\s*(?:ใบบนสุด\s*)?(?:ของฝ่ายตรงข้าม|ของอีกฝ่าย|ฝ่ายตรงข้าม|ของเรา|ของฝ่ายเรา|ฝ่ายเรา)?\s*(?:ได้\s*)?(\d+)\s*ใบ/i);
@@ -1437,7 +1469,7 @@ function parseClause(source: string, fullCardText = ''): ParsedCardTextClause {
   // A summon straight from the Deck (e.g. เปลี่ยนเมน's tutor-summon) has no
   // executable primitive; a partial parse that resolved only the surrounding
   // operations must fail closed instead of dropping the summon silently.
-  if (/อัญเชิญ[^:]{0,80}จาก\s*Deck/.test(effectText) && !recognizedInherentRule && !exactBt06049 && !exactBt06023) unresolved.push('Deck summon has no executable plan');
+  if (/อัญเชิญ[^:]{0,80}จาก\s*Deck/.test(effectText) && !recognizedInherentRule && !exactBt06049 && !exactBt06023 && !exactCc03001Juti) unresolved.push('Deck summon has no executable plan');
   return {
     source, ...(split.costText ? { costText: split.costText } : {}), effectText: split.effectText,
     costEffectSeparator: split.separator, keywords, keywordSpecs, timing, ...(cost ? { cost } : {}), conditions,
@@ -2335,6 +2367,65 @@ export function toEffectDefinitions(
         ...(sourceInstanceId ? { sourceInstanceId } : {})
       };
     }
+    if (effect.kind === 'cc03_001_shiva_juti') {
+      return {
+        kind: 'cc03_001_shiva_juti',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        ...(targetInstanceIds[targetIndex] ? { summonTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc03_001_shiva_destroy_and_buff') {
+      return {
+        kind: 'cc03_001_shiva_destroy_and_buff',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { destroyTargetId: targetInstanceIds[targetIndex++] } : {}),
+        ...(targetInstanceIds[targetIndex] ? { buffTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc03_003_indra_field_scout') {
+      return {
+        kind: 'cc03_003_indra_field_scout',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        ...(costInstanceIds[0] ? { banishId: costInstanceIds[0] } : {})
+      };
+    }
+    if (effect.kind === 'cc03_003_indra_hell_end') {
+      return {
+        kind: 'cc03_003_indra_hell_end',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { recoverTargetId: targetInstanceIds[targetIndex++] } : {}),
+        ...(targetInstanceIds[targetIndex] ? { discardTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'bt10_001_ganesha_negate') {
+      return {
+        kind: 'bt10_001_ganesha_negate',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(costInstanceIds[0] ? { sacrificeAvatarId: costInstanceIds[0] } : {})
+      };
+    }
+    if (effect.kind === 'bt09_001_shiva_wheelchair_summon') {
+      return {
+        kind: 'bt09_001_shiva_wheelchair_summon',
+        playerId: actorId,
+        sourceInstanceId: sourceInstanceId ?? '',
+        ...(targetInstanceIds[targetIndex] ? { hellShivaId: targetInstanceIds[targetIndex++] } : {}),
+        ...(targetInstanceIds[targetIndex] ? { debuffTargetId: targetInstanceIds[targetIndex++] } : {})
+      };
+    }
+    if (effect.kind === 'cc03_042_equivalent_exchange') {
+      return {
+        kind: 'cc03_042_equivalent_exchange',
+        playerId: actorId,
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        ...(targetInstanceIds.length >= 2 ? { selectedIds: targetInstanceIds.slice(0, 2) } : {})
+      };
+    }
     if (effect.kind === 'guess_top_deck_police') {
       const opponentId = state?.playerOrder.find(id => id !== actorId && !(state.eliminatedPlayerIds ?? []).includes(id)) ?? actorId;
       const isBt07034 = effect.variant === 'BT07_034';
@@ -2525,6 +2616,13 @@ export function toEffectPlan(
     effect.kind === 'bt07_027_bgn_juti' ||
     effect.kind === 'bt12_042_juti_equip' ||
     effect.kind === 'bt02_043_rps_destroy' ||
+    effect.kind === 'cc03_001_shiva_juti' ||
+    effect.kind === 'cc03_001_shiva_destroy_and_buff' ||
+    effect.kind === 'cc03_003_indra_field_scout' ||
+    effect.kind === 'cc03_003_indra_hell_end' ||
+    effect.kind === 'bt10_001_ganesha_negate' ||
+    effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
+    effect.kind === 'cc03_042_equivalent_exchange' ||
     ((effect.kind === 'prevent_avatar_destruction' || effect.kind === 'sd06_014_go_monty' || effect.kind === 'bt11_060_hijack_react' || effect.kind === 'bt01_042_ricky_counterfeiter' || effect.kind === 'bt07_061_end_show_bounce') && targetInstanceIds.length === 0);
   const requiredBindings = clause.effects.reduce((total, effect) => total +
     (effect.kind === 'return_to_deck' || effect.kind === 'search_deck_to_hand' || effect.kind === 'recover_from_hell' ? effect.count :
@@ -2575,7 +2673,14 @@ export function toEffectPlan(
     effect.kind === 'bt12_042_juti_equip' ||
     effect.kind === 'bt07_061_end_show_bounce' ||
     effect.kind === 'cc01_046_zero_base_power' ||
-    effect.kind === 'bt02_043_rps_destroy'
+    effect.kind === 'bt02_043_rps_destroy' ||
+    effect.kind === 'cc03_001_shiva_juti' ||
+    effect.kind === 'cc03_001_shiva_destroy_and_buff' ||
+    effect.kind === 'cc03_003_indra_field_scout' ||
+    effect.kind === 'cc03_003_indra_hell_end' ||
+    effect.kind === 'bt10_001_ganesha_negate' ||
+    effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
+    effect.kind === 'cc03_042_equivalent_exchange'
   );
   if ((!supportsPendingHellChoice && !allowFlexibleTargets && targetInstanceIds.length !== requiredBindings) || new Set(targetInstanceIds).size !== targetInstanceIds.length) return null;
   if (requiredBindings > 0 && !supportsPendingHellChoice) {
@@ -2769,11 +2874,15 @@ export function activateRegisteredCardTextAbility(
     clause.effects.some(effect =>
       effect.kind === 'rm01_021_manao_hand_summon' ||
       effect.kind === 'bt09_032_wendigo_hand_summon' ||
-      effect.kind === 'cc03_004_hand_summon_attach_mod'
+      effect.kind === 'cc03_004_hand_summon_attach_mod' ||
+      effect.kind === 'bt09_001_shiva_wheelchair_summon'
     );
   const isHellActivation = /(?:^|\s)สั่งใช้\s+จาก(?:ใน)?นรก/.test(clause.source) ||
     /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source) ||
-    clause.effects.some(effect => effect.kind === 'kd04_012_hell_exile_attach_mods');
+    clause.effects.some(effect =>
+      effect.kind === 'kd04_012_hell_exile_attach_mods' ||
+      effect.kind === 'cc03_003_indra_hell_end'
+    );
   const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
   const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?\s*Magic Zone/.test(clause.source);
   if (fromHand && !isHandActivation) return { ok: false, state, logs: [], reason: 'Activated ability requires card on the field' };
@@ -2794,11 +2903,14 @@ export function activateRegisteredCardTextAbility(
     return { ok: false, state, logs: [], reason: 'Card recovered by โรงบาล cannot use abilities this turn' };
   }
   const explicitlyAnyTurn = /ในเทิร์นใครก็ได้/.test(clause.source);
+  const explicitlyEndPhase = clause.timing.phase === 'END';
   const isCc03004HandSummon = clause.effects.some(effect => effect.kind === 'cc03_004_hand_summon_attach_mod');
+  const isBt09001Wheelchair = clause.effects.some(effect => effect.kind === 'bt09_001_shiva_wheelchair_summon');
   const isReactiveHandWindowAbility = clause.effects.some(effect =>
     effect.kind === 'bt09_032_wendigo_hand_summon' ||
     effect.kind === 'rm01_021_manao_hand_summon' ||
-    effect.kind === 'cc03_004_hand_summon_attach_mod'
+    effect.kind === 'cc03_004_hand_summon_attach_mod' ||
+    effect.kind === 'bt09_001_shiva_wheelchair_summon'
   );
   const explicitlyLifeAttacked = /เมื่อเราถูกโจมตี LIFE Card Zone/.test(clause.source);
   const isCc03049AttackWake = clause.effects.some(effect => effect.kind === 'cc03_049_attack_discard2_wake');
@@ -2816,30 +2928,43 @@ export function activateRegisteredCardTextAbility(
       return itemNorm !== sourceNorm;
     })
   );
+  const bt09001TriggerMatches = Boolean(
+    isBt09001Wheelchair &&
+    state.reactionWindow &&
+    (state.reactionWindow.trigger.type === 'AVATAR_DESTROYED' || state.reactionWindow.trigger.type === 'AVATAR_DESTROYED_IN_BATTLE') &&
+    state.reactionWindow.trigger.destroyedAvatars?.some(item =>
+      item.name.includes('พระอิศวร') &&
+      (state.players[actorId]?.hell ?? []).some(h => h.instanceId === item.instanceId)
+    )
+  );
   const timingAllowed = isCc03004HandSummon
     ? cc03004TriggerMatches
-    : (explicitlyAnyTurn || isReactiveHandWindowAbility)
-    ? Boolean(state.reactionWindow)
-    : isCc03049AttackWake
-      ? Boolean(
-          attachedHostAvatar &&
-          state.currentPhase === 'BATTLE' &&
-          activePlayerId === actorId &&
-          state.battleContext?.attackerInstanceId === attachedHostAvatar.instanceId
-        )
-      : explicitlyLifeAttacked
-      ? Boolean(
-          (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === actorId) ||
-          (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
-            state.reactionWindow.trigger.actorId !== actorId &&
-            (!state.battleContext ||
-              (state.battleContext.targetType === 'LIFE' &&
-                (!state.battleContext.targetPlayerId || state.battleContext.targetPlayerId === actorId))))
-        )
-      : explicitlyOpponentTurn
-        ? activePlayerId !== actorId
-        : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === actorId
-          : state.currentPhase === 'MAIN' && activePlayerId === actorId;
+    : isBt09001Wheelchair
+      ? bt09001TriggerMatches
+      : (explicitlyAnyTurn || isReactiveHandWindowAbility)
+        ? Boolean(state.reactionWindow)
+        : explicitlyEndPhase
+          ? state.currentPhase === 'END' && activePlayerId === actorId
+          : isCc03049AttackWake
+            ? Boolean(
+                attachedHostAvatar &&
+                state.currentPhase === 'BATTLE' &&
+                activePlayerId === actorId &&
+                state.battleContext?.attackerInstanceId === attachedHostAvatar.instanceId
+              )
+            : explicitlyLifeAttacked
+              ? Boolean(
+                  (state.battleContext?.targetType === 'LIFE' && state.battleContext.targetPlayerId === actorId) ||
+                  (state.reactionWindow?.trigger.type === 'LIFE_ATTACK' &&
+                    state.reactionWindow.trigger.actorId !== actorId &&
+                    (!state.battleContext ||
+                      (state.battleContext.targetType === 'LIFE' &&
+                        (!state.battleContext.targetPlayerId || state.battleContext.targetPlayerId === actorId))))
+                )
+              : explicitlyOpponentTurn
+                ? activePlayerId !== actorId
+                : explicitlyBattle ? state.currentPhase === 'BATTLE' && activePlayerId === actorId
+                  : state.currentPhase === 'MAIN' && activePlayerId === actorId;
   if (!timingAllowed) return { ok: false, state, logs: [], reason: 'Activated ability timing is not currently permitted' };
   if (
     clause.effects.some(effect => effect.kind === 'bt11_024_penguin_hut_end_turn') &&

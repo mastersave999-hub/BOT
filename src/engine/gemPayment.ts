@@ -136,6 +136,20 @@ export function getGemPaymentCardUnavailableReason(
     }
   }
 
+  // "นางลักษมี" (PRMO-063): "การ์ดใบนี้ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {symbol เทพ} เท่านั้น"
+  const costSymbolOnly = (paymentCard.card.mainEffect ?? '').match(
+    /การ์ดใบนี้ใช้เป็น\s*Cost\s*การอัญเชิญได้เฉพาะ\s*Avatar\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*เท่านั้น/u
+  );
+  if (costSymbolOnly) {
+    const requiredSymbol = costSymbolOnly[1].trim();
+    if (
+      targetCard.card.type !== 'Avatar' ||
+      !(targetCard.symbolOverride ?? targetCard.card.symbol ?? '').includes(requiredSymbol)
+    ) {
+      return `${paymentCard.card.name} ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {Symbol ${requiredSymbol}} เท่านั้น`;
+    }
+  }
+
   const gem = getEffectiveGemValue(paymentCard, targetCard);
   if (!Number.isFinite(gem) || gem < 1) return 'GEM 0 ไม่สามารถใช้จ่าย Cost ได้';
 

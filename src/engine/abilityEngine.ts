@@ -521,6 +521,13 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'bt07_061_end_show_bounce': return `${source.name}: ส่ง "ยานรายการ เถียงทันหน่วง" ลงนรก → นำ Avatar "พี่หน่วง" ขึ้นมือแทนการถูกทำลาย`;
     case 'cc01_046_zero_base_power': return `${source.name}: ปรับ POWER ตั้งต้นของ Avatar ที่กำลังต่อสู้ให้กลายเป็น 0 จนจบ Battle Phase`;
     case 'bt02_043_rps_destroy': return `${source.name}: เป่ายิ้งฉุบกับฝ่ายตรงข้าม → ผู้ชนะเลือกทำลาย Avatar บนสนาม 1 ใบ`;
+    case 'cc03_001_shiva_juti': return `${source.name}: จุติ อัญเชิญ "พระนารายณ์ ผู้คุ้มครอง" จากมือหรือ Deck (ไม่ถูกทำลายจากความสามารถการ์ดจนจบเทิร์น)`;
+    case 'cc03_001_shiva_destroy_and_buff': return `${source.name}: ทำลายการ์ดบนสนาม 1 ใบ และเลือก Avatar ใบอื่นฝ่ายเรา POWER +2 จนจบเทิร์น`;
+    case 'cc03_003_indra_field_scout': return `${source.name}: เนรเทศการ์ด {Symbol เทพ} ในนรกเรา 1 ใบ → สอดแนม 3 ใบ นำ Avatar {Symbol เทพ} 1 ใบขึ้นมือแล้วสับ Deck`;
+    case 'cc03_003_indra_hell_end': return `${source.name}: เนรเทศตัวเองจากนรกช่วง End Phase → นำ Avatar {Symbol เทพ} 1 ใบ (ไม่ใช่พระอินทร์ ผู้ช่วยเหลือ) จากนรกขึ้นมือ`;
+    case 'bt10_001_ganesha_negate': return `${source.name}: เซ่นไหว้ Avatar {Symbol เทพ} ใบอื่น 1 ใบ → ยกเลิกความสามารถ Avatar หรือ Magic ของฝ่ายตรงข้าม`;
+    case 'bt09_001_shiva_wheelchair_summon': return `${source.name}: อัญเชิญจากมือเมื่อ "พระอิศวร" ถูกทำลายลงนรก → ตั้ง POWER ตั้งต้นครึ่งหนึ่งและลด POWER ฝ่ายตรงข้าม`;
+    case 'cc03_042_equivalent_exchange': return `${source.name}: แสดง Avatar บนมือ 2 ใบ นำกลับเข้า Deck สับ Deck แล้วจั่ว 3 ใบ`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -895,7 +902,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
-      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal' || effect.kind === 'rm01_011_mod_scout_mill' || effect.kind === 'bt12_042_juti_equip')) &&
+      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal' || effect.kind === 'rm01_011_mod_scout_mill' || effect.kind === 'bt12_042_juti_equip' || effect.kind === 'cc03_003_indra_field_scout')) &&
       !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza' || effect.kind === 'bt10_003_modal_search' || effect.kind === 'cc01_045_shop_rule' || effect.kind === 'kd04_001_critical_migraine_modal' || effect.kind === 'bt10_031_modal' || effect.kind === 'bt07_027_bgn_juti')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
@@ -921,7 +928,9 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'rm01_011_juti' ||
         effect.kind === 'kd04_001_critical_migraine_modal' ||
         effect.kind === 'kd04_012_hell_exile_attach_mods' ||
-        effect.kind === 'bt10_031_modal'))) ||
+        effect.kind === 'bt10_031_modal' ||
+        effect.kind === 'cc03_003_indra_field_scout' ||
+        effect.kind === 'cc03_003_indra_hell_end'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword) &&
         !(spec.keyword === 'สั่งใช้' && clause.effects.some(effect => effect.kind === 'kd04_004_proto_migraine_evolve'))))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&

@@ -2149,6 +2149,711 @@ export function resolveModalChoice(
         return recomputeContinuousEffects(next);
       }
 
+      if (pending.kind === 'CC03_001_SUMMON_NARAI') {
+        const player = next.players[pending.playerId];
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        if (!player || !chosenId || getRemainingAvatarSlots(player) <= 0) return null;
+        const fromHand = player.hand.find(c => c.instanceId === chosenId);
+        const fromDeck = !fromHand ? player.deck.find(c => c.instanceId === chosenId) : undefined;
+        const target = fromHand ?? fromDeck;
+        if (!target) return null;
+        const fromZone: 'hand' | 'deck' = fromHand ? 'hand' : 'deck';
+
+        const moved = moveCardBetweenZones(next, {
+          instanceId: target.instanceId,
+          actorId: pending.actorId,
+          destination: 'avatarZone',
+          destinationPlayerId: pending.playerId,
+          effectMove: true
+        });
+        if (!moved.ok) return null;
+        next = moved.state;
+        const pAfter = next.players[pending.playerId];
+        let nextDeck = pAfter.deck;
+        events.push({
+          type: 'AVATAR_SUMMONED',
+          instanceId: target.instanceId,
+          playerId: pending.playerId,
+          paidCost: false,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-001-juti-summon:${target.instanceId}`
+        });
+        if (fromZone === 'deck' && nextDeck.length > 0) {
+          nextDeck = shuffleCardsDeterministic(
+            nextDeck,
+            `${next.id}:${next.turnNumber}:${nextRevision}:cc03-001-juti:${target.instanceId}`
+          );
+          events.push({
+            type: 'DECK_SHUFFLED',
+            playerId: pending.playerId,
+            cardCount: nextDeck.length,
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-001-juti-shuffle:${target.instanceId}`
+          });
+        }
+        const shieldId = `cc03-001-juti-shield:${target.instanceId}:t${next.turnNumber}`;
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [pending.playerId]: {
+              ...pAfter,
+              deck: nextDeck,
+              avatarZone: pAfter.avatarZone.map(av =>
+                av.instanceId === target.instanceId
+                  ? {
+                      ...av,
+                      isFaceUp: true,
+                      isRested: false,
+                      summonedByCardName: 'พระอิศวร ผู้เมตตา',
+                      preventionShields: [
+                        ...(av.preventionShields ?? []).filter(s => s.id !== shieldId),
+                        {
+                          id: shieldId,
+                          kind: 'DESTRUCTION' as const,
+                          condition: { effectOnly: true },
+                          expiresAt: 'END_OF_TURN' as const
+                        }
+                      ]
+                    }
+                  : av
+              )
+            }
+          },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พระอิศวร ผู้เมตตา (จุติ): อัญเชิญ "${target.card.name}" จาก${fromZone === 'hand' ? 'มือ' : ' Deck และสับ Deck'} — ไม่ถูกทำลายจากความสามารถการ์ดจนจบเทิร์น`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_001_shiva_juti',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-001-juti:${target.instanceId}`
+        });
+        return recomputeContinuousEffects(next);
+      }
+
+      if (pending.kind === 'CC03_001_DESTROY_TARGET') {
+        const chosenCardId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenCardId) return null;
+        const sourceCard = next.players[pending.playerId]?.avatarZone.find(
+          av => av.instanceId === pending.sourceCardInstanceId
+        );
+        const sourceSymbol = sourceCard ? (calculateEffectiveSymbol(sourceCard) ?? sourceCard.card.symbol ?? undefined) : 'เทพ';
+        let targetCard: CardInstance | undefined;
+        if (next.landMagicZone?.instanceId === chosenCardId) {
+          targetCard = next.landMagicZone;
+        } else {
+          for (const pid of next.playerOrder) {
+            const p = next.players[pid];
+            if (!p) continue;
+            const found = [...p.avatarZone, ...p.constructZone, ...p.magicZone].find(c => c.instanceId === chosenCardId);
+            if (found) {
+              targetCard = found;
+              break;
+            }
+          }
+        }
+        if (!targetCard) return null;
+
+        const destroyed = moveCardBetweenZones(next, {
+          instanceId: targetCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(targetCard),
+          effectMove: true,
+          cause: 'EFFECT',
+          sourceCardName: 'พระอิศวร ผู้เมตตา',
+          preventionContext: { sourceCardType: 'Avatar', ...(sourceSymbol ? { sourceCardSymbol: sourceSymbol } : {}) }
+        });
+        if (!destroyed.ok) return null;
+        next = recomputeContinuousEffects(destroyed.state);
+
+        const otherOwnAvatars = (next.players[pending.playerId]?.avatarZone ?? []).filter(
+          av =>
+            av.instanceId !== pending.sourceCardInstanceId &&
+            !preventTargeting(next, pending.playerId, av.instanceId, 'Avatar', sourceSymbol).prevented
+        );
+        if (otherOwnAvatars.length === 0) {
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'cc03_001_shiva_destroy_and_buff',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-001-act:${targetCard.instanceId}`
+          });
+          return {
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `พระอิศวร ผู้เมตตา: ทำลาย "${targetCard.nameOverride ?? targetCard.card.name}"`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+        }
+
+        const optionCardIds: Record<number, string> = {};
+        const options = otherOwnAvatars.map((av, idx) => {
+          const index = idx + 1;
+          optionCardIds[index] = av.instanceId;
+          return {
+            index,
+            label: `เพิ่ม POWER +2 ให้ "${av.nameOverride ?? av.card.name}" (POWER ${calculateNetPower(av)}) จนจบเทิร์น`,
+            legal: true
+          };
+        });
+        options.push({ index: otherOwnAvatars.length + 1, label: 'ไม่เลือก (ข้าม)', legal: true });
+        return {
+          ...next,
+          pendingModalChoice: {
+            kind: 'CC03_001_BUFF_ALLY',
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            authorizedViewerId: pending.authorizedViewerId,
+            sourceCardInstanceId: pending.sourceCardInstanceId,
+            sourceCardName: 'พระอิศวร ผู้เมตตา',
+            promptLabel: 'พระอิศวร ผู้เมตตา: สามารถเลือก Avatar ใบอื่นบน Avatar Zone เรา 1 ใบ (POWER +2 จนจบเทิร์น)',
+            options,
+            optionCardIds,
+            expectedRevision: nextRevision
+          },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พระอิศวร ผู้เมตตา: ทำลาย "${targetCard.nameOverride ?? targetCard.card.name}" — เลือก Avatar ใบอื่นฝ่ายเราเพิ่ม POWER +2`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
+      if (pending.kind === 'CC03_001_BUFF_ALLY') {
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenId) {
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'cc03_001_shiva_destroy_and_buff',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-001-buff-skip`
+          });
+          return {
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: 'พระอิศวร ผู้เมตตา: ไม่เลือกเพิ่ม POWER ให้ Avatar อื่น',
+                actorId: pending.actorId
+              }
+            ]
+          };
+        }
+        const player = next.players[pending.playerId];
+        const targetAv = player?.avatarZone.find(
+          av => av.instanceId === chosenId && av.instanceId !== pending.sourceCardInstanceId
+        );
+        if (!player || !targetAv) return null;
+        next = recomputeContinuousEffects({
+          ...next,
+          players: {
+            ...next.players,
+            [pending.playerId]: {
+              ...player,
+              avatarZone: player.avatarZone.map(av =>
+                av.instanceId === targetAv.instanceId
+                  ? {
+                      ...av,
+                      layerModifiers: [
+                        ...av.layerModifiers,
+                        {
+                          layer: 2 as const,
+                          powerMod: 2,
+                          sourceCardId: `cc03-001-buff:${pending.sourceCardInstanceId ?? 'cc03-001'}:t${next.turnNumber}`,
+                          expiresAt: 'END_OF_TURN' as const
+                        }
+                      ]
+                    }
+                  : av
+              )
+            }
+          },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พระอิศวร ผู้เมตตา: เพิ่ม POWER +2 ให้ "${targetAv.nameOverride ?? targetAv.card.name}" จนจบเทิร์น`,
+              actorId: pending.actorId
+            }
+          ]
+        });
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_001_shiva_destroy_and_buff',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-001-buff:${targetAv.instanceId}`
+        });
+        return next;
+      }
+
+      if (pending.kind === 'CC03_003_HELL_RECOVER') {
+        const player = next.players[pending.playerId];
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        const chosen = chosenId ? player?.hell.find(c => c.instanceId === chosenId) : undefined;
+        if (!player || !chosen) return null;
+        const moved = moveCardBetweenZones(next, {
+          instanceId: chosen.instanceId,
+          actorId: pending.actorId,
+          destination: 'hand',
+          destinationPlayerId: pending.playerId,
+          effectMove: true,
+          cause: 'EFFECT'
+        });
+        if (!moved.ok) return null;
+        next = moved.state;
+
+        if (chosen.card.isOnlyOne && next.players[pending.playerId].hand.length > 0) {
+          const handAfter = next.players[pending.playerId].hand;
+          const optionCardIds: Record<number, string> = {};
+          const options = handAfter.map((c, idx) => {
+            const index = idx + 1;
+            optionCardIds[index] = c.instanceId;
+            return {
+              index,
+              label: `ทิ้ง "${c.card.name}" (Cost ${c.card.cost} / GEM ${c.card.gem})`,
+              legal: true
+            };
+          });
+          return {
+            ...next,
+            pendingModalChoice: {
+              kind: 'CC03_003_ONLY_DISCARD',
+              playerId: pending.playerId,
+              actorId: pending.actorId,
+              authorizedViewerId: pending.authorizedViewerId,
+              sourceCardInstanceId: pending.sourceCardInstanceId,
+              sourceCardName: 'พระอินทร์ ผู้ช่วยเหลือ',
+              promptLabel: `พระอินทร์ ผู้ช่วยเหลือ: การ์ดที่นำขึ้นมือ ("${chosen.card.name}") เป็น {only} — เลือกทิ้งการ์ดบนมือ 1 ใบ`,
+              options,
+              optionCardIds,
+              expectedRevision: nextRevision
+            },
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `พระอินทร์ ผู้ช่วยเหลือ (ในนรก): นำ "${chosen.card.name}" ({only}) ขึ้นมือ — รอเลือกทิ้งการ์ดบนมือ 1 ใบ`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+        }
+
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_003_indra_hell_end',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-003-hell:${chosen.instanceId}`
+        });
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พระอินทร์ ผู้ช่วยเหลือ (ในนรก): นำ "${chosen.card.name}" จากนรกขึ้นมือ`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
+      if (pending.kind === 'CC03_003_ONLY_DISCARD') {
+        const player = next.players[pending.playerId];
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        const discardCard = chosenId ? player?.hand.find(c => c.instanceId === chosenId) : undefined;
+        if (!player || !discardCard) return null;
+        const discarded = moveCardBetweenZones(next, {
+          instanceId: discardCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(discardCard),
+          effectMove: true,
+          cause: 'EFFECT'
+        });
+        if (!discarded.ok) return null;
+        next = discarded.state;
+        events.push(
+          {
+            type: 'CARD_DISCARDED',
+            instanceId: discardCard.instanceId,
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-003-only-discard:${discardCard.instanceId}`
+          },
+          {
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'cc03_003_indra_hell_end',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length + 1}:cc03-003-only-done`
+          }
+        );
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พระอินทร์ ผู้ช่วยเหลือ (ในนรก): ทิ้ง "${discardCard.card.name}" 1 ใบ (เงื่อนไข {only})`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
+      if (pending.kind === 'BT09_001_PICK_HELL_SHIVA') {
+        const player = next.players[pending.playerId];
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        const chosenShiva = chosenId ? player?.hell.find(c => c.instanceId === chosenId) : undefined;
+        const sourceId = pending.sourceCardInstanceId;
+        if (!player || !chosenShiva || !sourceId) return null;
+        const halfBase = Math.floor((chosenShiva.card.power ?? 0) / 2);
+        next = recomputeContinuousEffects({
+          ...next,
+          players: {
+            ...next.players,
+            [pending.playerId]: {
+              ...player,
+              avatarZone: player.avatarZone.map(av =>
+                av.instanceId === sourceId
+                  ? {
+                      ...av,
+                      layerModifiers: [
+                        ...av.layerModifiers.filter(m => !m.sourceCardId.startsWith('bt09-001-base-power:')),
+                        {
+                          layer: 1 as const,
+                          powerMod: 0,
+                          basePowerSet: halfBase,
+                          sourceCardId: `bt09-001-base-power:${sourceId}`
+                        }
+                      ]
+                    }
+                  : av
+              )
+            }
+          }
+        });
+        const liveWheelchair = next.players[pending.playerId]?.avatarZone.find(av => av.instanceId === sourceId);
+        const currentPower = liveWheelchair ? calculateNetPower(liveWheelchair) : halfBase;
+        const sourceSymbol = liveWheelchair ? (calculateEffectiveSymbol(liveWheelchair) ?? liveWheelchair.card.symbol ?? undefined) : undefined;
+        const eliminated = new Set(next.eliminatedPlayerIds ?? []);
+        const oppAvatars: Array<{ controllerId: string; avatar: CardInstance }> = [];
+        for (const pid of next.playerOrder) {
+          if (pid === pending.playerId || eliminated.has(pid)) continue;
+          for (const av of next.players[pid]?.avatarZone ?? []) {
+            if (!preventTargeting(next, pending.playerId, av.instanceId, 'Avatar', sourceSymbol).prevented) {
+              oppAvatars.push({ controllerId: pid, avatar: av });
+            }
+          }
+        }
+        if (oppAvatars.length === 0) {
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'bt09_001_shiva_wheelchair_summon',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt09-001-done`
+          });
+          return {
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `พระอิศวร วีลแชร์: ตั้ง POWER ตั้งต้นเป็น ${halfBase} (จาก "${chosenShiva.card.name}") — ไม่มี Avatar ฝ่ายตรงข้ามให้ลด POWER`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+        }
+        if (oppAvatars.length === 1) {
+          const only = oppAvatars[0];
+          const oppPlayer = next.players[only.controllerId];
+          next = recomputeContinuousEffects({
+            ...next,
+            players: {
+              ...next.players,
+              [only.controllerId]: {
+                ...oppPlayer,
+                avatarZone: oppPlayer.avatarZone.map(av =>
+                  av.instanceId === only.avatar.instanceId
+                    ? {
+                        ...av,
+                        layerModifiers: [
+                          ...av.layerModifiers,
+                          {
+                            layer: 2 as const,
+                            powerMod: -currentPower,
+                            sourceCardId: `bt09-001-debuff:${sourceId}`
+                          }
+                        ]
+                      }
+                    : av
+                )
+              }
+            },
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `พระอิศวร วีลแชร์: ตั้ง POWER ตั้งต้นเป็น ${halfBase} (จาก "${chosenShiva.card.name}") และลด POWER "${only.avatar.nameOverride ?? only.avatar.card.name}" -${currentPower}`,
+                actorId: pending.actorId
+              }
+            ]
+          });
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'bt09_001_shiva_wheelchair_summon',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt09-001-debuff:${only.avatar.instanceId}`
+          });
+          return next;
+        }
+        const optionCardIds: Record<number, string> = {};
+        const options = oppAvatars.map((entry, idx) => {
+          const index = idx + 1;
+          optionCardIds[index] = entry.avatar.instanceId;
+          return {
+            index,
+            label: `ลด POWER "${entry.avatar.nameOverride ?? entry.avatar.card.name}" (POWER ${calculateNetPower(entry.avatar)}) -${currentPower}`,
+            legal: true
+          };
+        });
+        return {
+          ...next,
+          pendingModalChoice: {
+            kind: 'BT09_001_DEBUFF_TARGET',
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            authorizedViewerId: pending.authorizedViewerId,
+            sourceCardInstanceId: sourceId,
+            sourceCardName: 'พระอิศวร วีลแชร์',
+            promptLabel: `พระอิศวร วีลแชร์ (POWER ${currentPower}): เลือก Avatar ฝ่ายตรงข้าม 1 ใบ ลด POWER -${currentPower}`,
+            options,
+            optionCardIds,
+            expectedRevision: nextRevision
+          }
+        };
+      }
+
+      if (pending.kind === 'BT09_001_DEBUFF_TARGET') {
+        const chosenOppId = pending.optionCardIds?.[chosenOption.index];
+        const sourceId = pending.sourceCardInstanceId;
+        if (!chosenOppId || !sourceId) return null;
+        const liveWheelchair = next.players[pending.playerId]?.avatarZone.find(av => av.instanceId === sourceId);
+        const currentPower = liveWheelchair ? calculateNetPower(liveWheelchair) : 0;
+        let targetControllerId: string | undefined;
+        let targetAvatar: CardInstance | undefined;
+        for (const pid of next.playerOrder) {
+          if (pid === pending.playerId) continue;
+          const found = next.players[pid]?.avatarZone.find(av => av.instanceId === chosenOppId);
+          if (found) {
+            targetControllerId = pid;
+            targetAvatar = found;
+            break;
+          }
+        }
+        if (!targetControllerId || !targetAvatar) return null;
+        const oppPlayer = next.players[targetControllerId];
+        next = recomputeContinuousEffects({
+          ...next,
+          players: {
+            ...next.players,
+            [targetControllerId]: {
+              ...oppPlayer,
+              avatarZone: oppPlayer.avatarZone.map(av =>
+                av.instanceId === targetAvatar!.instanceId
+                  ? {
+                      ...av,
+                      layerModifiers: [
+                        ...av.layerModifiers,
+                        {
+                          layer: 2 as const,
+                          powerMod: -currentPower,
+                          sourceCardId: `bt09-001-debuff:${sourceId}`
+                        }
+                      ]
+                    }
+                  : av
+              )
+            }
+          },
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `พระอิศวร วีลแชร์: ลด POWER "${targetAvatar.nameOverride ?? targetAvatar.card.name}" -${currentPower}`,
+              actorId: pending.actorId
+            }
+          ]
+        });
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'bt09_001_shiva_wheelchair_summon',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt09-001-debuff:${targetAvatar.instanceId}`
+        });
+        return next;
+      }
+
+      if (pending.kind === 'CC03_042_SELECT_AVATAR_1') {
+        const player = next.players[pending.playerId];
+        const firstId = pending.optionCardIds?.[chosenOption.index];
+        const firstCard = firstId ? player?.hand.find(c => c.instanceId === firstId && c.card.type === 'Avatar') : undefined;
+        if (!player || !firstCard) return null;
+        const remainingAvatars = player.hand.filter(c => c.card.type === 'Avatar' && c.instanceId !== firstCard.instanceId);
+        if (remainingAvatars.length === 0) return null;
+        const optionCardIds: Record<number, string> = {};
+        const options = remainingAvatars.map((c, idx) => {
+          const index = idx + 1;
+          optionCardIds[index] = c.instanceId;
+          return {
+            index,
+            label: `แสดง Avatar "${c.card.name}" (Cost ${c.card.cost} / POWER ${c.card.power})`,
+            legal: true
+          };
+        });
+        return {
+          ...next,
+          pendingModalChoice: {
+            kind: 'CC03_042_SELECT_AVATAR_2',
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            authorizedViewerId: pending.authorizedViewerId,
+            sourceCardInstanceId: pending.sourceCardInstanceId,
+            sourceCardName: pending.sourceCardName,
+            cleanupMagicToHell: pending.cleanupMagicToHell,
+            deckTargetId: firstCard.instanceId,
+            promptLabel: `กฎการแลกเปลี่ยนที่เท่าเทียม (2/2): เลือกแสดงการ์ด Avatar บนมือใบที่ 2 (เลือกใบที่ 1 แล้ว: "${firstCard.card.name}")`,
+            options,
+            optionCardIds,
+            expectedRevision: nextRevision
+          }
+        };
+      }
+
+      if (pending.kind === 'CC03_042_SELECT_AVATAR_2') {
+        const player = next.players[pending.playerId];
+        const firstId = pending.deckTargetId;
+        const secondId = pending.optionCardIds?.[chosenOption.index];
+        if (!player || !firstId || !secondId || firstId === secondId) return null;
+        const firstCard = player.hand.find(c => c.instanceId === firstId && c.card.type === 'Avatar');
+        const secondCard = player.hand.find(c => c.instanceId === secondId && c.card.type === 'Avatar');
+        if (!firstCard || !secondCard) return null;
+
+        for (const av of [firstCard, secondCard]) {
+          const moved = moveCardBetweenZones(next, {
+            instanceId: av.instanceId,
+            actorId: pending.actorId,
+            destination: 'deck',
+            destinationPlayerId: getOriginalOwnerId(av),
+            effectMove: true,
+            cause: 'EFFECT'
+          });
+          if (!moved.ok) return null;
+          next = moved.state;
+        }
+        const pAfterReturn = next.players[pending.playerId];
+        const shuffledDeck = shuffleCardsDeterministic(
+          pAfterReturn.deck,
+          `${next.id}:${next.turnNumber}:${nextRevision}:cc03-042:${firstCard.instanceId}:${secondCard.instanceId}`
+        );
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [pending.playerId]: {
+              ...pAfterReturn,
+              deck: shuffledDeck
+            }
+          }
+        };
+        events.push({
+          type: 'DECK_SHUFFLED',
+          playerId: pending.playerId,
+          cardCount: shuffledDeck.length,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-042-shuffle`
+        });
+
+        let drawnCount = 0;
+        for (let i = 0; i < 3; i += 1) {
+          const topCard = next.players[pending.playerId]?.deck[0];
+          if (!topCard) break;
+          const drawn = moveCardBetweenZones(next, {
+            instanceId: topCard.instanceId,
+            actorId: pending.actorId,
+            destination: 'hand',
+            destinationPlayerId: pending.playerId,
+            effectMove: true
+          });
+          if (!drawn.ok) return null;
+          next = drawn.state;
+          drawnCount += 1;
+          events.push({
+            type: 'CARD_DRAWN',
+            instanceId: topCard.instanceId,
+            playerId: pending.playerId,
+            actorId: pending.actorId,
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-042-draw:${i}:${topCard.instanceId}`
+          });
+          if (next.players[pending.playerId].deck.length === 0) {
+            events.push({
+              type: 'PLAYER_DECKED_OUT',
+              playerId: pending.playerId,
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-042-deckout`
+            });
+            break;
+          }
+        }
+
+        if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+          next = cleanupResolvingMagicToHell(next, pending.playerId, pending.sourceCardInstanceId);
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'cc03_042_equivalent_exchange',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc03-042-done`
+        });
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `กฎการแลกเปลี่ยนที่เท่าเทียม: แสดง Avatar "${firstCard.card.name}" และ "${secondCard.card.name}" นำกลับเข้า Deck สับ Deck แล้วจั่ว ${drawnCount} ใบ`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
       return null;
     },
     events,

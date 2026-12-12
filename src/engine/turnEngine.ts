@@ -157,7 +157,8 @@ export function executeDrawPhase(inputState: GameState): GameState {
         superAirOnlySummonUntilTurn: undefined,
         extraNormalMagicUsesThisTurn: undefined,
         handCostModifiersThisTurn: [],
-        reactMagicLockedTurn: undefined
+        reactMagicLockedTurn: undefined,
+        battleDestroyedOpponentAvatarSymbolsThisTurn: undefined
       }]))
     };
     const player = state.players[currentTurnPlayerId];
@@ -796,13 +797,22 @@ export function finishEndPhaseTurn(state: GameState): GameState {
       }
     }
     const clearedActivatedState = clearAiActivatedClausesForTurn(nextState);
-    const nextPlayer = clearedActivatedState.players[nextPlayerId];
+    const clearedBattleKillPlayers = Object.fromEntries(
+      Object.entries(clearedActivatedState.players).map(([pid, p]) => [
+        pid,
+        p.battleDestroyedOpponentAvatarSymbolsThisTurn
+          ? { ...p, battleDestroyedOpponentAvatarSymbolsThisTurn: undefined }
+          : p
+      ])
+    );
+    const nextPlayer = clearedBattleKillPlayers[nextPlayerId];
     // A round completes when the turn rotation returns to the player who opened
     // it (Ad-Mua: the round counter drives the Global Round 1 no-battle window).
     const roundStartId = state.roundStartPlayerId ?? state.playerOrder[0];
     const wrapsRound = nextPlayerId === roundStartId;
     return {
       ...clearedActivatedState,
+      players: clearedBattleKillPlayers,
       currentTurnPlayerIndex: nextIndex,
       currentPhase: 'DRAW',
       turnNumber,

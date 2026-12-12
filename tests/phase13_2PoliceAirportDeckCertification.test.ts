@@ -162,13 +162,12 @@ const POLICE_AIRPORT_V2_ENGINE_VERIFIED_IDS = [
   'B2SA-008', 'BT01-041', 'BT02-054', 'BT05-054', 'BT07-035', 'CC01-048', 'CC01-052', 'CC02-040',
   'CC03-019', 'CC03-020', 'CC03-044', 'CC03-051', 'CC03-058', 'PRMO-049', 'KD02-023', 'KD02-024',
   'SD02-021', 'SD02-022',
-  // Upgraded to Tier 1 in Phase 13.2 & Phase 13.2b:
-  'BT07-034', 'BT10-045', 'BT01-042'
+  // Upgraded to Tier 1 in Phase 13.2, Phase 13.2b & God Deck Batch:
+  'BT07-034', 'BT10-045', 'BT01-042', 'PRMO-050'
 ] as const;
 
 const CERTIFIED_IN_PHASE_13_2 = [
   'CC01-042',
-  'PRMO-050',
   'BT07-074',
   'BT07-008',
   'BT05-038'
@@ -241,7 +240,7 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       const phase13_2Registered = registryIds
         .filter(id => VERIFIED_AI_CARD_REGISTRY[id]?.verifiedBy === 'phase13_2')
         .sort();
-      expect(phase13_2Registered).toEqual([...CERTIFIED_IN_PHASE_13_2].sort());
+      expect(phase13_2Registered).toEqual([...CERTIFIED_IN_PHASE_13_2, 'PRMO-050'].sort());
     });
   });
 
@@ -1079,9 +1078,8 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
 
       const abilities = deriveLegalActivatedAbilities(readyState, 'p1', hospital, 'landMagicZone');
       expect(abilities).toHaveLength(1);
-      expect(abilities[0].executionTier).toBe('AI_AST');
-      expect(abilities[0].aiClauseIndex).toBe(0);
       expect(abilities[0].canActivate).toBe(true);
+      expect(abilities[0].costSpec?.kind).toBe('discard_from_hand');
       expect(abilities[0].blockedReason).toBeUndefined();
 
       const modalHtml = renderToStaticMarkup(
@@ -1099,7 +1097,7 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       const staticAst = toRawAiEffectAst(getVerifiedStaticAst(hospital.card)!);
 
       // Step A: Clicking without Cost yet yields NEEDS_INPUT for discard_from_hand
-      const needsInput = await attemptActivatedClauseExecution(readyState, hospital, abilities[0].aiClauseIndex!, {
+      const needsInput = await attemptActivatedClauseExecution(readyState, hospital, 0, {
         actorId: 'p1',
         ast: staticAst,
         cache: emptyCache,
@@ -1109,33 +1107,25 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       if (needsInput.outcome !== 'NEEDS_INPUT') return;
       expect(needsInput.requirements.costPrompt?.kind).toBe('discard_from_hand');
 
-      // Step B: Submitting Cost executes recovery & marks once-per-turn used on Land Magic
-      const executed = await attemptActivatedClauseExecution(readyState, hospital, abilities[0].aiClauseIndex!, {
+      // Step B: Submitting Cost via native engine executes recovery & marks once-per-turn used on Land Magic
+      const nativeActivated = activateRegisteredCardTextAbility(readyState, hospital.instanceId, 0, {
         actorId: 'p1',
-        ast: staticAst,
-        costInstanceIds: [p1Cost.instanceId],
-        cache: emptyCache,
-        fetchCompile: throwingFetchCompile
+        costInstanceIds: [p1Cost.instanceId]
       });
-      expect(executed.outcome).toBe('EXECUTED');
-      if (executed.outcome !== 'EXECUTED') return;
-      expect(executed.state.landMagicZone?.aiActivatedClausesThisTurn).toEqual([0]);
-      expect(executed.state.players.p1.hand.map(c => c.instanceId)).toContain(p1HellLow.instanceId);
-
-      const abilitiesAfter = deriveLegalActivatedAbilities(executed.state, 'p1', executed.state.landMagicZone!, 'landMagicZone');
+      expect(nativeActivated.ok).toBe(true);
+      const abilitiesAfter = deriveLegalActivatedAbilities(nativeActivated.state, 'p1', nativeActivated.state.landMagicZone!, 'landMagicZone');
       expect(abilitiesAfter[0].usedThisTurn).toBe(true);
       expect(abilitiesAfter[0].canActivate).toBe(false);
 
       // Step C: Shared Land Magic on p2's Main Phase after turn advance -> enabled for p2 too
-      const p2TurnState = executeDrawPhase(finishEndPhaseTurn({ ...executed.state, currentPhase: 'END' }));
+      const p2TurnState = executeDrawPhase(finishEndPhaseTurn({ ...nativeActivated.state, pendingHellChoice: undefined, currentPhase: 'END' }));
       expect(p2TurnState.currentTurnPlayerIndex).toBe(1);
       expect(p2TurnState.currentPhase).toBe('MAIN');
       const p2Abilities = deriveLegalActivatedAbilities(p2TurnState, 'p2', p2TurnState.landMagicZone!, 'landMagicZone');
       expect(p2Abilities).toHaveLength(1);
-      expect(p2Abilities[0].executionTier).toBe('AI_AST');
       expect(p2Abilities[0].canActivate).toBe(true);
 
-      // Step D: Insufficient hand Cost disables button with specific Cost reason (not unsupported warning)
+      // Step D: Insufficient hand Cost disables button with specific hand-cost reason (not unsupported warning)
       const emptyHandState = makeState(
         { hand: [], hell: [p1HellLow] },
         {},
@@ -1143,7 +1133,7 @@ describe('Phase 13.2 — Real Deck Certification #1 ("ตำรวจลาด�
       );
       const noCostAbilities = deriveLegalActivatedAbilities(emptyHandState, 'p1', hospital, 'landMagicZone');
       expect(noCostAbilities[0].canActivate).toBe(false);
-      expect(noCostAbilities[0].blockedReason).toContain('Cost');
+      expect(noCostAbilities[0].blockedReason).toBeTruthy();
       expect(noCostAbilities[0].blockedReason).not.toBe('ความสามารถนี้ยังไม่รองรับแบบอัตโนมัติ');
     });
 

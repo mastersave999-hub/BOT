@@ -176,6 +176,89 @@ export function hasEligibleDestroyedMigraineForPostdrome(
   );
 }
 
+/**
+ * BT09-001 พระอิศวร วีลแชร์:
+ * True when an Avatar named "พระอิศวร" on Avatar Zone was destroyed and sent to playerId's Hell.
+ */
+export function hasEligibleDestroyedShivaForWheelchair(
+  state: GameState,
+  trigger: ReactionTrigger | undefined,
+  playerId: string
+): boolean {
+  if (!trigger || (trigger.type !== 'AVATAR_DESTROYED_IN_BATTLE' && trigger.type !== 'AVATAR_DESTROYED')) {
+    return false;
+  }
+  const hell = state.players[playerId]?.hell ?? [];
+  return Boolean(
+    trigger.destroyedAvatars?.some(item =>
+      item.name.includes('พระอิศวร') &&
+      hell.some(h => h.instanceId === item.instanceId)
+    )
+  );
+}
+
+function findCardInStateByInstanceId(state: GameState, instanceId?: string): CardInstance | undefined {
+  if (!instanceId) return undefined;
+  if (state.landMagicZone?.instanceId === instanceId) return state.landMagicZone;
+  for (const pid of state.playerOrder) {
+    const p = state.players[pid];
+    if (!p) continue;
+    const zones = [p.avatarZone, p.constructZone, p.magicZone, p.hand, p.hell, p.darkDimension, p.lifeDeck, p.deck];
+    for (const z of zones) {
+      for (const card of z) {
+        if (card.instanceId === instanceId) return card;
+        const att = card.attachedInstances.find(a => a.instanceId === instanceId);
+        if (att) return att;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * BT10-001 พระพิฆเนศ:
+ * True when the active reaction window contains an opponent's Avatar or Magic ability / Magic play
+ * (excludes Construct and Life abilities).
+ */
+export function hasOpponentAvatarOrMagicActionForGanesha(
+  state: GameState,
+  playerId: string,
+  window: ReactionWindow | undefined = state.reactionWindow
+): boolean {
+  if (!window) return false;
+  const isAvatarOrMagicCard = (card?: CardInstance) =>
+    !card || card.card.type === 'Avatar' || card.card.type === 'Magic';
+
+  for (let i = (window.chain?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const entry = window.chain![i];
+    if (entry.entryType === 'REACT_MAGIC') {
+      if (entry.playerId !== playerId) return true;
+    } else if (!entry.cancelled && entry.controllerId !== playerId) {
+      const entryCard = findCardInStateByInstanceId(state, entry.sourceCardId);
+      if (isAvatarOrMagicCard(entryCard)) return true;
+    }
+  }
+  if (window.pendingReaction && window.pendingReaction.playerId !== playerId) {
+    return true;
+  }
+  if (window.pendingAction && window.pendingAction.actorId !== playerId) {
+    const pa = window.pendingAction;
+    if (pa.type === 'RESOLVE_MAGIC') return true;
+    if ((pa.type === 'SUMMON_JUTI' || pa.type === 'RESOLVE_ABILITY') && isAvatarOrMagicCard(pa.sourceCard)) {
+      return true;
+    }
+  }
+  if (
+    (window.trigger.type === 'MAGIC_PLAYED' || window.trigger.type === 'ABILITY_USED') &&
+    window.trigger.actorId !== playerId
+  ) {
+    if (window.trigger.type === 'MAGIC_PLAYED') return true;
+    const trigCard = findCardInStateByInstanceId(state, window.trigger.sourceInstanceId);
+    if (isAvatarOrMagicCard(trigCard)) return true;
+  }
+  return false;
+}
+
 function getReactionTargetRequirement(card: Card): {
   requiresAvatarTarget: boolean;
   targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'NONE';
@@ -1018,6 +1101,22 @@ function hasEligibleReactiveFieldOrHandAbility(
     if (hasPostdromeHandSummon) return true;
   }
 
+  // 2e) BT09-001 พระอิศวร วีลแชร์: hand summon when an Avatar "พระอิศวร" on Avatar Zone is destroyed and sent to our Hell.
+  if (hasEligibleDestroyedShivaForWheelchair(state, trigger, playerId) && getRemainingAvatarSlots(player) > 0) {
+    const hasShivaWheelchair = player.hand.some(card => {
+      if (card.card.type !== 'Avatar') return false;
+      if (isHospitalRestrictedThisTurn(state, playerId, card.card.name)) return false;
+      if (validateAvatarZone({ avatarZone: [...player.avatarZone, card] }) !== null) return false;
+      if (validateAvatarSummonRules(state, playerId, card, { fromZone: 'hand', viaSourceCardId: card.instanceId }) !== null) return false;
+      const parsed = parseCardText(card.card);
+      return parsed.status === 'PARSED_READY' && parsed.clauses.some(clause =>
+        clause.timing.mode === 'ACTIVATED' &&
+        clause.effects.some(effect => effect.kind === 'bt09_001_shiva_wheelchair_summon')
+      );
+    });
+    if (hasShivaWheelchair) return true;
+  }
+
   // 3) Any-turn field ability negation (e.g. BT11-003 เซอร์นัท ผู้นำแห่งอัศวินตลิ่งชัน)
   if (
     (trigger.type === 'MAGIC_PLAYED' || trigger.type === 'ABILITY_USED') &&
@@ -1066,6 +1165,36 @@ function hasEligibleReactiveFieldOrHandAbility(
       });
       if (hasRichManNegate) return true;
     }
+  }
+
+  // 3c) BT10-001 พระพิฆเนศ: any-turn OPT negate opponent's Avatar or Magic ability by sacrificing 1 OTHER {เทพ} Avatar.
+  if (hasOpponentAvatarOrMagicActionForGanesha(state, playerId, window)) {
+    const hasGaneshaNegate = player.avatarZone.some(avatar => {
+      if (avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+        return false;
+      }
+      const parsed = parseCardText(avatar.card);
+      const activatedClauses = parsed.clauses.filter(clause => clause.timing.mode === 'ACTIVATED');
+      const actIndex = activatedClauses.findIndex(clause =>
+        clause.effects.some(effect => effect.kind === 'bt10_001_ganesha_negate')
+      );
+      if (actIndex === -1) return false;
+      const clauseIndex = parsed.clauses.findIndex(clause =>
+        clause.timing.mode === 'ACTIVATED' &&
+        clause.effects.some(effect => effect.kind === 'bt10_001_ganesha_negate')
+      );
+      const cardTextKey = `${state.turnNumber}:${playerId}:${avatar.instanceId}:card-text:${actIndex}`;
+      const legacyKey = `${state.turnNumber}:${playerId}:${avatar.instanceId}:text-activate:${clauseIndex}`;
+      if ((state.triggerUsage ?? []).includes(cardTextKey) || (state.triggerUsage ?? []).includes(legacyKey)) {
+        return false;
+      }
+      return player.avatarZone.some(other =>
+        other.instanceId !== avatar.instanceId &&
+        other.card.type === 'Avatar' &&
+        (calculateEffectiveSymbol(other) ?? other.card.symbol ?? '').includes('เทพ')
+      );
+    });
+    if (hasGaneshaNegate) return true;
   }
 
   return false;

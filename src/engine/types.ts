@@ -482,6 +482,8 @@ export interface PlayerState {
     delta: number;
     expiresTurnNumber: number;
   }>;
+  /** Effective Symbols of this player's Avatars that destroyed an opponent Avatar in battle this turn (e.g. CC03-003 พระอินทร์). */
+  battleDestroyedOpponentAvatarSymbolsThisTurn?: string[];
 }
 
 export interface PendingExitPrevention {
@@ -702,7 +704,16 @@ export interface PendingModalChoice {
     | 'BT02_043_RPS_CASTER'
     | 'BT02_043_RPS_OPPONENT'
     | 'BT02_043_DESTROY_TARGET'
-    | 'BT11_068_TRANSFER_TARGET';
+    | 'BT11_068_TRANSFER_TARGET'
+    | 'CC03_001_SUMMON_NARAI'
+    | 'CC03_001_DESTROY_TARGET'
+    | 'CC03_001_BUFF_ALLY'
+    | 'CC03_003_HELL_RECOVER'
+    | 'CC03_003_ONLY_DISCARD'
+    | 'BT09_001_PICK_HELL_SHIVA'
+    | 'BT09_001_DEBUFF_TARGET'
+    | 'CC03_042_SELECT_AVATAR_1'
+    | 'CC03_042_SELECT_AVATAR_2';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
