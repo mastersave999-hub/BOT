@@ -1281,15 +1281,291 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .bot-comic-btn,
-  .bot-comic-btn-sm {
+  .bot-comic-btn-sm,
+  .bot-comic-btn-dark,
+  .bot-comic-btn-sm-dark {
     transition: none;
   }
   .bot-comic-btn:hover:not(:disabled),
   .bot-comic-btn:active:not(:disabled),
-  .bot-comic-btn-sm:active:not(:disabled) {
+  .bot-comic-btn-sm:active:not(:disabled),
+  .bot-comic-btn-dark:hover:not(:disabled),
+  .bot-comic-btn-dark:active:not(:disabled),
+  .bot-comic-btn-sm-dark:active:not(:disabled) {
     transform: none;
   }
 }
+
+/* ============================================================================
+   LOBBY RULED NOTEBOOK PAPER — DARK MODE (Deep Slate Charcoal + Ink Borders)
+   ============================================================================ */
+
+.bot-notebook-paper-dark {
+  --notebook-margin-x: 18%;
+  background-color: #0f172a;
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent calc(var(--notebook-margin-x) - 1px),
+      rgba(248, 113, 113, 0.22) calc(var(--notebook-margin-x) - 1px),
+      rgba(248, 113, 113, 0.22) var(--notebook-margin-x),
+      transparent var(--notebook-margin-x)
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 29px,
+      rgba(148, 163, 184, 0.12) 29px,
+      rgba(148, 163, 184, 0.12) 30px
+    );
+  background-position: 0 0, 0 12px;
+  color: #f8fafc;
+}
+
+@media (min-width: 640px) {
+  .bot-notebook-paper-dark {
+    --notebook-margin-x: 64px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .bot-notebook-paper-dark {
+    --notebook-margin-x: 96px;
+  }
+}
+
+.bot-comic-card-dark {
+  background-color: #1e293b;
+  border: 2px solid #475569;
+  box-shadow: 0 4px 0 #020617;
+  color: #f8fafc;
+}
+
+.bot-comic-btn-dark {
+  border: 2px solid #475569;
+  box-shadow: 0 4px 0 #020617;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.bot-comic-btn-dark:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 0 #020617;
+}
+
+.bot-comic-btn-dark:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #020617;
+}
+
+.bot-comic-btn-sm-dark {
+  border: 2px solid #475569;
+  box-shadow: 0 3px 0 #020617;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.bot-comic-btn-sm-dark:active:not(:disabled) {
+  transform: translateY(1.5px);
+  box-shadow: 0 1.5px 0 #020617;
+}
+
+/* ============================================================================
+   NOTEBOOK PAPER PLAYMAT THEME (Pure CSS Ruled Paper + Pastel Highlighter Zones)
+   Shared by Portrait/Desktop Playmat & Mobile Landscape Playmat
+   ============================================================================ */
+
+.bot-playmat-paper {
+  --playmat-margin-x: 42px;
+  background-color: #fcfcfa;
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent calc(var(--playmat-margin-x) - 1px),
+      rgba(248, 113, 113, 0.32) calc(var(--playmat-margin-x) - 1px),
+      rgba(248, 113, 113, 0.32) var(--playmat-margin-x),
+      transparent var(--playmat-margin-x)
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 27px,
+      rgba(147, 197, 253, 0.34) 27px,
+      rgba(147, 197, 253, 0.34) 28px
+    );
+  background-position: 0 0, 0 8px;
+  color: #0f172a;
+}
+
+.paper-board-shell {
+  background-color: rgba(255, 255, 255, 0.72);
+  border: 2px solid #1e293b;
+  box-shadow: 0 3px 0 rgba(15, 23, 42, 0.22);
+}
+
+.paper-panel {
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 2px solid #1e293b;
+  border-radius: 14px 11px 15px 12px / 11px 14px 12px 15px;
+  box-shadow: 0 3px 0 rgba(15, 23, 42, 0.22);
+  color: #0f172a;
+}
+
+.paper-btn {
+  border-width: 2px;
+  border-radius: 10px 8px 11px 9px / 8px 10px 9px 11px;
+  box-shadow: 1.5px 2px 0 rgba(15, 23, 42, 0.35);
+}
+
+.paper-btn:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 0.5px 1px 0 rgba(15, 23, 42, 0.35);
+}
+
+.paper-zone-construct {
+  position: relative;
+  background-color: rgba(254, 240, 138, 0.52);
+  background-image:
+    repeating-linear-gradient(-22deg, rgba(217, 119, 6, 0.08) 0 2px, transparent 2px 6px);
+  border: 2px solid #b45309;
+  border-radius: 13px 9px 15px 11px / 10px 14px 9px 13px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.22);
+}
+
+.paper-opp-construct {
+  position: relative;
+  background-color: rgba(254, 249, 195, 0.62);
+  border: 1.5px solid #d97706;
+  border-radius: 9px 7px 10px 8px / 7px 9px 8px 10px;
+  box-shadow: 0 1.5px 0 rgba(15, 23, 42, 0.16);
+}
+
+.paper-zone-land {
+  position: relative;
+  background-color: rgba(191, 219, 254, 0.52);
+  background-image:
+    repeating-linear-gradient(-28deg, rgba(2, 132, 199, 0.08) 0 2px, transparent 2px 6px);
+  border: 2px solid #0369a1;
+  border-radius: 11px 14px 10px 13px / 13px 10px 14px 11px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.22);
+}
+
+.paper-opp-land {
+  position: relative;
+  background-color: rgba(224, 242, 254, 0.62);
+  border: 1.5px solid #0284c7;
+  border-radius: 10px 12px 9px 11px / 11px 9px 12px 10px;
+  box-shadow: 0 1.5px 0 rgba(15, 23, 42, 0.16);
+}
+
+.paper-zone-void {
+  position: relative;
+  background-color: rgba(233, 213, 255, 0.52);
+  background-image:
+    radial-gradient(ellipse 85% 75% at 50% 50%, rgba(168, 85, 247, 0.16) 0%, transparent 78%);
+  border: 2px dashed #7c3aed;
+  border-radius: 22px 16px 24px 18px / 16px 22px 18px 24px;
+}
+
+.paper-opp-void {
+  position: relative;
+  background-color: rgba(243, 232, 255, 0.62);
+  border: 1.5px dashed #7c3aed;
+  border-radius: 12px;
+}
+
+.paper-zone-life {
+  position: relative;
+  background-color: rgba(219, 234, 254, 0.64);
+  background-image:
+    repeating-linear-gradient(-30deg, rgba(30, 58, 138, 0.06) 0 2px, transparent 2px 6px);
+  border: 2px solid #1e293b;
+  border-radius: 12px 10px 13px 11px / 10px 13px 11px 12px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.24);
+}
+
+.paper-opp-life {
+  position: relative;
+  background-color: rgba(239, 246, 255, 0.72);
+  border: 1.5px solid #334155;
+  border-radius: 11px 9px 10px 12px / 9px 11px 12px 10px;
+  box-shadow: 0 1.5px 0 rgba(15, 23, 42, 0.18);
+}
+
+.paper-zone-avatar {
+  position: relative;
+  background-color: rgba(254, 205, 211, 0.48);
+  background-image:
+    repeating-linear-gradient(-26deg, rgba(220, 38, 38, 0.08) 0 2px, transparent 2px 6px);
+  border: 2px solid #dc2626;
+  border-radius: 15px 11px 14px 12px / 11px 15px 12px 14px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.22);
+}
+
+.paper-opp-avatar {
+  position: relative;
+  background-color: rgba(254, 226, 226, 0.56);
+  border: 1.5px solid #e11d48;
+  border-radius: 11px 9px 12px 10px / 9px 11px 10px 12px;
+  box-shadow: 0 1.5px 0 rgba(15, 23, 42, 0.16);
+}
+
+.paper-avatar-slot {
+  border-radius: 11px 8px 10px 9px / 9px 11px 8px 10px;
+  border: 2px dashed rgba(190, 18, 60, 0.42);
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.paper-zone-magic {
+  position: relative;
+  background-color: rgba(186, 230, 253, 0.5);
+  background-image:
+    repeating-linear-gradient(-25deg, rgba(37, 99, 235, 0.08) 0 2px, transparent 2px 6px);
+  border: 2px solid #1d4ed8;
+  border-radius: 13px 10px 14px 11px / 10px 13px 11px 14px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.22);
+}
+
+.paper-opp-magic {
+  position: relative;
+  background-color: rgba(224, 242, 254, 0.6);
+  border: 1.5px solid #2563eb;
+  border-radius: 9px 11px 8px 10px / 10px 8px 11px 9px;
+  box-shadow: 0 1.5px 0 rgba(15, 23, 42, 0.16);
+}
+
+.paper-zone-hell {
+  position: relative;
+  background-color: rgba(254, 215, 170, 0.58);
+  background-image:
+    radial-gradient(ellipse 80% 80% at 50% 50%, rgba(234, 88, 12, 0.16) 0%, transparent 78%);
+  border: 2px solid #c2410c;
+  border-radius: 14px 11px 15px 12px / 12px 15px 11px 14px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.24);
+}
+
+.paper-opp-hell {
+  position: relative;
+  background-color: rgba(255, 237, 213, 0.68);
+  border: 1.5px solid #ea580c;
+  border-radius: 9px 10px 8px 11px / 10px 8px 11px 9px;
+  box-shadow: 0 1.5px 0 rgba(15, 23, 42, 0.18);
+}
+
+.paper-zone-deck {
+  position: relative;
+  background-color: rgba(241, 245, 249, 0.85);
+  border: 2px solid #1e293b;
+  border-radius: 11px 13px 10px 14px / 13px 10px 14px 11px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.26);
+}
+
+.paper-opp-deck {
+  position: relative;
+  background-color: rgba(248, 250, 252, 0.9);
+  border: 1.5px solid #334155;
+  border-radius: 8px 10px 9px 11px / 10px 8px 11px 9px;
+  box-shadow: 0 1.5px 0 rgba(15, 23, 42, 0.2);
+}
+
 
 
 

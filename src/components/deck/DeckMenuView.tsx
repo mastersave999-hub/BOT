@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { SavedDeck } from '../../engine/authTypes';
 import type { Card } from '../../engine/types';
+import type { LobbyThemeId } from '../../hooks/useLobbyTheme';
 import { validateDeck } from '../../engine/deckValidator';
 import packageJson from '../../../package.json';
 
@@ -25,6 +26,7 @@ export interface DeckMenuViewProps {
   starterLifeDeck: Card[];
   accountMessage?: string | null;
   isSignedIn: boolean;
+  lobbyTheme?: LobbyThemeId;
   onBack: () => void;
   onEquipDeck: (deck: SavedDeck) => void;
   onEquipStarterDeck: () => void;
@@ -42,6 +44,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
   starterLifeDeck,
   accountMessage = null,
   isSignedIn,
+  lobbyTheme = 'notebookLight',
   onBack,
   onEquipDeck,
   onEquipStarterDeck,
@@ -52,6 +55,17 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
 }) => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyDeckId, setBusyDeckId] = useState<string | null>(null);
+
+  const isDark = lobbyTheme === 'notebookDark';
+  const cardCls = isDark ? 'bot-comic-card-dark' : 'bot-comic-card';
+  const btnCls = isDark ? 'bot-comic-btn-dark' : 'bot-comic-btn';
+  const btnSmCls = isDark ? 'bot-comic-btn-sm-dark' : 'bot-comic-btn-sm';
+  const primaryText = isDark ? 'text-white' : 'text-black';
+  const secondaryText = isDark ? 'text-slate-300' : 'text-neutral-700';
+  const mutedText = isDark ? 'text-slate-400' : 'text-neutral-600';
+  const neutralBtnSurface = isDark
+    ? 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+    : 'bg-white text-black hover:bg-neutral-100';
 
   const isStarterActive = activeDeckId === null;
   const starterValidation = validateDeck(starterMainDeck, starterLifeDeck);
@@ -78,7 +92,8 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
   return (
     <div
       data-testid="deck-menu-view"
-      className="bot-notebook-paper flex min-h-[100dvh] w-full flex-col font-kanit text-neutral-950"
+      data-lobby-theme={lobbyTheme}
+      className={`${isDark ? 'bot-notebook-paper-dark text-slate-100' : 'bot-notebook-paper text-neutral-950'} flex min-h-[100dvh] w-full flex-col font-kanit`}
     >
       {/* Solid Black Top Header Bar (BotTCG aesthetic) */}
       <header className="safe-top sticky top-0 z-20 flex w-full items-center justify-between gap-2 border-b-2 border-black bg-black px-3 pb-2.5 text-white sm:px-6">
@@ -113,24 +128,24 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
       {/* Main Content */}
       <main className="safe-x mx-auto flex w-full max-w-5xl flex-1 flex-col gap-5 py-6">
         {/* Summary Bar */}
-        <section className="bot-comic-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3.5 sm:px-5">
+        <section className={`${cardCls} flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3.5 sm:px-5`}>
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-2 border-black bg-amber-300 text-black">
               <Layers className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-neutral-600">
+              <p className={`text-xs font-semibold ${mutedText}`}>
                 เด็คที่กำลังใช้งานอยู่ (Quick Match &amp; ห้องออนไลน์)
               </p>
               <p
                 data-testid="deck-menu-active-name"
-                className="truncate text-base font-black text-black sm:text-lg"
+                className={`truncate text-base font-black sm:text-lg ${primaryText}`}
               >
                 {activeDeckName}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-neutral-700">
+          <div className={`flex items-center gap-2 text-xs font-semibold ${secondaryText}`}>
             <span className="tabular-nums">
               บันทึกไว้ {decks.length} เด็ค
             </span>
@@ -142,7 +157,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
         {accountMessage && (
           <div
             role="alert"
-            className="bot-comic-card rounded-2xl bg-red-50 px-4 py-3 text-xs font-bold text-red-800"
+            className={`${cardCls} rounded-2xl px-4 py-3 text-xs font-bold ${isDark ? 'bg-red-950/90 text-red-200' : 'bg-red-50 text-red-800'}`}
           >
             {accountMessage}
           </div>
@@ -151,10 +166,10 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
         {/* Saved Decks Grid */}
         <section aria-labelledby="saved-decks-heading" className="space-y-3">
           <div className="flex items-baseline justify-between gap-2">
-            <h2 id="saved-decks-heading" className="text-lg font-black text-black sm:text-xl">
+            <h2 id="saved-decks-heading" className={`text-lg font-black sm:text-xl ${primaryText}`}>
               รายการเด็คทั้งหมด
             </h2>
-            <span className="text-xs font-semibold text-neutral-600">
+            <span className={`text-xs font-semibold ${mutedText}`}>
               กติกา Ver. 3.2 · Main 50 + LIFE 5
             </span>
           </div>
@@ -171,18 +186,26 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                 <article
                   key={deck.id}
                   data-testid={`deck-card-${deck.id}`}
-                  className={`bot-comic-card flex flex-col justify-between gap-3.5 rounded-2xl p-4 transition ${
-                    isActive ? 'bg-amber-50/95' : 'bg-white'
+                  className={`${cardCls} flex flex-col justify-between gap-3.5 rounded-2xl p-4 transition ${
+                    isActive
+                      ? isDark
+                        ? 'bg-slate-800 ring-2 ring-amber-400/60'
+                        : 'bg-amber-50/95'
+                      : isDark
+                        ? 'bg-slate-800/95'
+                        : 'bg-white'
                   }`}
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="min-w-0 truncate text-base font-black text-black">
+                      <h3 className={`min-w-0 truncate text-base font-black ${primaryText}`}>
                         {deck.name}
                       </h3>
                       <span
                         className={`inline-flex shrink-0 items-center gap-1 text-xs font-bold ${
-                          validation.isValid ? 'text-emerald-700' : 'text-red-700'
+                          validation.isValid
+                            ? isDark ? 'text-emerald-400' : 'text-emerald-700'
+                            : isDark ? 'text-red-400' : 'text-red-700'
                         }`}
                       >
                         {validation.isValid ? (
@@ -194,7 +217,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-neutral-700 tabular-nums">
+                    <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold tabular-nums ${secondaryText}`}>
                       <span>Main {deck.mainDeck.length}/50</span>
                       <span aria-hidden="true">·</span>
                       <span>LIFE {deck.lifeDeck.length}/5</span>
@@ -203,7 +226,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                     </div>
 
                     {!validation.isValid && validation.errors[0] && (
-                      <p className="text-[11px] font-medium text-red-700 line-clamp-1">
+                      <p className={`text-[11px] font-medium line-clamp-1 ${isDark ? 'text-red-300' : 'text-red-700'}`}>
                         {validation.errors[0]}
                       </p>
                     )}
@@ -223,7 +246,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onEquipDeck(deck)}
-                        className="bot-comic-btn-sm flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-300 px-3 py-2 text-xs font-black text-black hover:bg-amber-200"
+                        className={`${btnSmCls} flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-300 px-3 py-2 text-xs font-black text-black hover:bg-amber-200`}
                       >
                         <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span>เลือกใช้เด็คนี้</span>
@@ -237,7 +260,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleDelete(deck.id)}
-                          className="bot-comic-btn-sm flex min-h-9 flex-1 items-center justify-center gap-1 rounded-xl bg-red-600 px-2.5 py-1.5 text-xs font-black text-white hover:bg-red-500 disabled:opacity-60"
+                          className={`${btnSmCls} flex min-h-9 flex-1 items-center justify-center gap-1 rounded-xl bg-red-600 px-2.5 py-1.5 text-xs font-black text-white hover:bg-red-500 disabled:opacity-60`}
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>ยืนยันลบ</span>
@@ -246,7 +269,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => setConfirmDeleteId(null)}
-                          className="bot-comic-btn-sm flex min-h-9 flex-1 items-center justify-center rounded-xl bg-white px-2.5 py-1.5 text-xs font-bold text-black hover:bg-neutral-100 disabled:opacity-60"
+                          className={`${btnSmCls} flex min-h-9 flex-1 items-center justify-center rounded-xl px-2.5 py-1.5 text-xs font-bold disabled:opacity-60 ${neutralBtnSurface}`}
                         >
                           ยกเลิก
                         </button>
@@ -257,7 +280,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                           type="button"
                           onClick={() => onEditDeck(deck)}
                           aria-label={`แก้ไขเด็ค ${deck.name}`}
-                          className="bot-comic-btn-sm flex min-h-9 items-center justify-center gap-1 rounded-xl bg-white px-2 py-1.5 text-xs font-bold text-black hover:bg-sky-50"
+                          className={`${btnSmCls} flex min-h-9 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold ${neutralBtnSurface}`}
                         >
                           <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>แก้ไข</span>
@@ -267,7 +290,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                           disabled={isBusy}
                           onClick={() => void handleDuplicate(deck)}
                           aria-label={`คัดลอกเด็ค ${deck.name}`}
-                          className="bot-comic-btn-sm flex min-h-9 items-center justify-center gap-1 rounded-xl bg-white px-2 py-1.5 text-xs font-bold text-black hover:bg-amber-50 disabled:opacity-60"
+                          className={`${btnSmCls} flex min-h-9 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold disabled:opacity-60 ${neutralBtnSurface}`}
                         >
                           <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>คัดลอก</span>
@@ -277,7 +300,11 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                           disabled={isBusy}
                           onClick={() => setConfirmDeleteId(deck.id)}
                           aria-label={`ลบเด็ค ${deck.name}`}
-                          className="bot-comic-btn-sm flex min-h-9 items-center justify-center gap-1 rounded-xl bg-white px-2 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                          className={`${btnSmCls} flex min-h-9 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold disabled:opacity-60 ${
+                            isDark
+                              ? 'bg-slate-800 text-red-400 hover:bg-red-950/60'
+                              : 'bg-white text-red-700 hover:bg-red-50'
+                          }`}
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>ลบ</span>
@@ -292,23 +319,31 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
             {/* Built-in Starter Deck Card (Always available fallback) */}
             <article
               data-testid="deck-card-starter"
-              className={`bot-comic-card flex flex-col justify-between gap-3.5 rounded-2xl p-4 transition ${
-                isStarterActive ? 'bg-amber-50/95' : 'bg-white'
+              className={`${cardCls} flex flex-col justify-between gap-3.5 rounded-2xl p-4 transition ${
+                isStarterActive
+                  ? isDark
+                    ? 'bg-slate-800 ring-2 ring-amber-400/60'
+                    : 'bg-amber-50/95'
+                  : isDark
+                    ? 'bg-slate-800/95'
+                    : 'bg-white'
               }`}
             >
               <div className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <h3 className="truncate text-base font-black text-black">
+                    <h3 className={`truncate text-base font-black ${primaryText}`}>
                       เด็คเริ่มต้นทางการ
                     </h3>
-                    <p className="text-[11px] font-semibold text-neutral-600">
+                    <p className={`text-[11px] font-semibold ${mutedText}`}>
                       เด็คมาตรฐานประจำระบบ
                     </p>
                   </div>
                   <span
                     className={`inline-flex shrink-0 items-center gap-1 text-xs font-bold ${
-                      starterValidation.isValid ? 'text-emerald-700' : 'text-red-700'
+                      starterValidation.isValid
+                        ? isDark ? 'text-emerald-400' : 'text-emerald-700'
+                        : isDark ? 'text-red-400' : 'text-red-700'
                     }`}
                   >
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -316,7 +351,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-neutral-700 tabular-nums">
+                <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold tabular-nums ${secondaryText}`}>
                   <span>Main {starterMainDeck.length}/50</span>
                   <span aria-hidden="true">·</span>
                   <span>LIFE {starterLifeDeck.length}/5</span>
@@ -338,7 +373,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                   <button
                     type="button"
                     onClick={onEquipStarterDeck}
-                    className="bot-comic-btn-sm flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-300 px-3 py-2 text-xs font-black text-black hover:bg-amber-200"
+                    className={`${btnSmCls} flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-300 px-3 py-2 text-xs font-black text-black hover:bg-amber-200`}
                   >
                     <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>เลือกใช้เด็คนี้</span>
@@ -356,7 +391,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
                       lifeDeck: starterLifeDeck,
                     })
                   }
-                  className="bot-comic-btn-sm flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-sky-50"
+                  className={`${btnSmCls} flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${neutralBtnSurface}`}
                 >
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>นำมาปรับแต่งเป็นเด็คใหม่</span>
@@ -367,19 +402,19 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
         </section>
 
         {decks.length === 0 && (
-          <section className="bot-comic-card flex flex-col items-center justify-between gap-3 rounded-2xl bg-white px-5 py-5 text-center sm:flex-row sm:text-left">
+          <section className={`${cardCls} flex flex-col items-center justify-between gap-3 rounded-2xl px-5 py-5 text-center sm:flex-row sm:text-left`}>
             <div>
-              <h3 className="text-sm font-black text-black">
+              <h3 className={`text-sm font-black ${primaryText}`}>
                 ยังไม่มีเด็คที่คุณสร้างเอง
               </h3>
-              <p className="mt-0.5 text-xs font-medium text-neutral-600">
+              <p className={`mt-0.5 text-xs font-medium ${mutedText}`}>
                 สร้างเด็คใหม่ตั้งแต่ต้น หรือวางรหัสเด็คจากชุมชนเพื่อเริ่มดวลด้วยสไตล์ของคุณเอง
               </p>
             </div>
             <button
               type="button"
               onClick={onCreateDeck}
-              className="bot-comic-btn inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-black text-white hover:bg-red-500"
+              className={`${btnCls} inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-black text-white hover:bg-red-500`}
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>สร้างเด็คแรกของคุณ</span>
@@ -389,7 +424,7 @@ export const DeckMenuView: React.FC<DeckMenuViewProps> = ({
       </main>
 
       {/* Fanmade Footer */}
-      <footer className="safe-bottom mx-auto flex w-full max-w-5xl flex-col items-center justify-between gap-1 border-t-2 border-black/15 px-4 pt-3 text-center text-[11px] font-semibold text-neutral-700 sm:flex-row">
+      <footer className={`safe-bottom mx-auto flex w-full max-w-5xl flex-col items-center justify-between gap-1 border-t-2 px-4 pt-3 text-center text-[11px] font-semibold sm:flex-row ${isDark ? 'border-slate-700/70 text-slate-300' : 'border-black/15 text-neutral-700'}`}>
         <span>Fanmade by Save • โปรเจกต์แฟนเมดเพื่อความบันเทิง</span>
         <span className="tabular-nums">เวอร์ชัน {packageJson.version} • คลังการ์ด 2,014 ใบ</span>
       </footer>

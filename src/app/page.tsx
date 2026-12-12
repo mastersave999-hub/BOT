@@ -54,10 +54,13 @@ import allCardsData from '../../cards_clean.json';
 import sampleCardsData from '../engine/sampleCards.json';
 import starterDeckData from '../engine/starterDeck.json';
 import packageJson from '../../package.json';
-import { Swords, Users, Library, Globe, LogIn, Play, BookOpen, BookMarked, UserPlus, Bell, X, Bot, ArrowRightLeft } from 'lucide-react';
+import { Swords, Users, Library, Globe, LogIn, Play, BookOpen, BookMarked, UserPlus, Bell, X, Bot, ArrowRightLeft, Settings } from 'lucide-react';
 import { PwaInstallButton } from '../components/PwaInstallButton';
 import { LobbyMusicToggle } from '../components/lobby/LobbyMusicToggle';
 import { AiDeckModal } from '../components/lobby/AiDeckModal';
+import { LobbySettingsModal } from '../components/lobby/LobbySettingsModal';
+import { useLobbyTheme } from '../hooks/useLobbyTheme';
+import { usePlaymatTheme } from '../hooks/usePlaymatTheme';
 import { lobbyMusicManager } from '../engine/audio';
 
 function resolveDecks(main: Card[] | undefined, life: Card[] | undefined) {
@@ -209,6 +212,9 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
   });
   const [customAiDeck, setCustomAiDeck] = useState<SavedAiDeck | null>(null);
   const [isAiDeckModalOpen, setIsAiDeckModalOpen] = useState<boolean>(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const { theme: lobbyTheme, isDark: isLobbyDark, setTheme: setLobbyTheme } = useLobbyTheme();
+  const { themeId: playmatThemeId, setThemeId: setPlaymatThemeId } = usePlaymatTheme();
 
   useEffect(() => {
     if (!user || loadedDeckUserId.current === user.id) return;
@@ -607,6 +613,7 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
         starterLifeDeck={starterDeckData.lifeDeck as Card[]}
         accountMessage={accountMessage}
         isSignedIn={Boolean(user)}
+        lobbyTheme={lobbyTheme}
         onBack={() => setCurrentView('HOME')}
         onEquipDeck={handleLoadSavedDeck}
         onEquipStarterDeck={handleEquipStarterDeck}
@@ -754,14 +761,30 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
     );
   }
 
+  const cardSurfaceClass = isLobbyDark ? 'bot-comic-card-dark' : 'bot-comic-card';
+  const btnSurfaceClass = isLobbyDark ? 'bot-comic-btn-dark' : 'bot-comic-btn';
+  const btnSmSurfaceClass = isLobbyDark ? 'bot-comic-btn-sm-dark' : 'bot-comic-btn-sm';
+
   return (
     <div
       data-testid="lobby-notebook-root"
-      className="bot-notebook-paper relative flex min-h-[100dvh] flex-col overflow-x-hidden font-kanit text-neutral-950"
+      data-lobby-theme={lobbyTheme}
+      className={`${
+        isLobbyDark ? 'bot-notebook-paper-dark text-slate-100' : 'bot-notebook-paper text-neutral-950'
+      } relative flex min-h-[100dvh] flex-col overflow-x-hidden font-kanit`}
     >
       {/* Solid Black Top Header Bar (BotTCG aesthetic) */}
-      <header className="safe-top sticky top-0 z-20 flex w-full items-center justify-between gap-2 border-b-2 border-black bg-black px-3 pb-2.5 text-white sm:px-6">
-        <div className="flex min-w-0 items-center gap-2">
+      <header
+        data-testid="lobby-top-header"
+        className={`safe-top sticky top-0 z-20 flex w-full items-center justify-end gap-2 border-b-2 px-3 pb-2.5 text-white sm:justify-between sm:px-6 ${
+          isLobbyDark ? 'border-slate-700 bg-slate-950' : 'border-black bg-black'
+        }`}
+      >
+        {/* Hidden below sm so narrow mobile viewports never collide with the right action cluster (Hero logo sits directly below) */}
+        <div
+          data-testid="lobby-header-brand"
+          className="hidden min-w-0 items-center gap-2 sm:flex"
+        >
           <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border-2 border-white bg-black shadow-sm">
             <img
               src="/icons/app-icon.png"
@@ -769,23 +792,21 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
               className="h-full w-full object-cover"
             />
           </div>
-          <div className="hidden min-w-0 items-center gap-2 sm:flex">
-            <span className="truncate rounded border border-black bg-white px-2 py-0.5 text-xs font-black tracking-wider text-black">
-              BATTLE OF TALINGCHAN
-            </span>
-            <span className="hidden whitespace-nowrap text-[11px] font-bold text-neutral-300 md:inline">
-              Rule Book v3.2
-            </span>
-          </div>
+          <span className="truncate rounded border border-black bg-white px-2 py-0.5 text-xs font-black tracking-wider text-black">
+            BATTLE OF TALINGCHAN
+          </span>
+          <span className="hidden whitespace-nowrap text-[11px] font-bold text-neutral-300 md:inline">
+            Rule Book v3.2
+          </span>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2 text-xs">
+        <div className="flex min-w-0 shrink-0 items-center justify-end gap-1.5 text-xs sm:gap-2">
           <button
             type="button"
             onClick={() => setCurrentView('FRIENDS')}
             aria-label="เพื่อน (แอดเพื่อน / คำขอ / เชิญเข้าห้อง)"
             title="เพื่อน (แอดเพื่อน / คำขอ / เชิญเข้าห้อง)"
-            className="relative inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/25 bg-neutral-900 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-neutral-800"
+            className="relative inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/25 bg-neutral-900 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-neutral-800"
           >
             <UserPlus className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
             <span>เพื่อน</span>
@@ -795,23 +816,34 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
               </span>
             )}
           </button>
-          <LobbyMusicToggle variant="notebook" />
+          <LobbyMusicToggle variant="notebook" hideSlider />
+          <button
+            type="button"
+            data-testid="lobby-settings-btn"
+            onClick={() => setIsSettingsOpen(true)}
+            aria-label="ตั้งค่า"
+            title="ตั้งค่า (ธีมและเสียง)"
+            className="inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/25 bg-neutral-900 px-2.5 py-1.5 text-xs font-bold text-white transition hover:border-amber-300/70 hover:bg-neutral-800"
+          >
+            <Settings className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+            <span className="hidden sm:inline">ตั้งค่า</span>
+          </button>
           <PwaInstallButton variant="notebook" />
           {user ? (
             <ProfileMenu user={user} onLogout={() => void handleLogout()} variant="notebook" />
           ) : !clerkEnabled ? (
-            <span className="inline-flex min-h-9 items-center whitespace-nowrap rounded-full border-2 border-white bg-white px-3 py-1.5 text-xs font-black text-black">
+            <span className="inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-full border-2 border-white bg-white px-3 py-1.5 text-xs font-black text-black">
               Guest
             </span>
           ) : (!isClerkLoaded && !clerkLoadTimedOut) || (isSignedIn && (isUserLoading || isUserValidating) && !userError) ? (
             <span role="status" className="whitespace-nowrap text-xs font-semibold text-neutral-300">กำลังโหลด…</span>
           ) : (
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               {isSignedIn && userError && (
                 <button
                   type="button"
                   onClick={() => void mutateUser()}
-                  className="inline-flex min-h-9 items-center whitespace-nowrap rounded-xl border border-white/25 bg-neutral-900 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-neutral-800"
+                  className="inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-xl border border-white/25 bg-neutral-900 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-neutral-800"
                 >
                   ลองใหม่
                 </button>
@@ -819,7 +851,7 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
               <button
                 type="button"
                 onClick={() => void handleOpenAuth()}
-                className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-full border-2 border-white bg-white px-3.5 py-1.5 text-xs font-black text-black transition hover:bg-amber-300 active:translate-y-0.5"
+                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border-2 border-white bg-white px-3 py-1.5 text-xs font-black text-black transition hover:bg-amber-300 active:translate-y-0.5 sm:px-3.5"
               >
                 <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>เข้าสู่ระบบ</span>
@@ -833,7 +865,13 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
       <main className="safe-x relative z-10 mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center gap-4 py-6 text-center sm:max-w-lg sm:py-8">
         {/* Title Lockup */}
         <div className="flex flex-col items-center gap-2.5">
-          <div className="h-20 w-20 overflow-hidden rounded-2xl border-2 border-black bg-black p-1 shadow-[0_4px_0_#000] sm:h-24 sm:w-24">
+          <div
+            className={`h-20 w-20 overflow-hidden rounded-2xl border-2 bg-black p-1 sm:h-24 sm:w-24 ${
+              isLobbyDark
+                ? 'border-slate-500 shadow-[0_4px_0_#020617]'
+                : 'border-black shadow-[0_4px_0_#000]'
+            }`}
+          >
             <img
               src="/icons/app-icon.png"
               alt="Battle of Talingchan"
@@ -841,10 +879,18 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
             />
           </div>
           <div>
-            <h1 className="text-3xl font-black tracking-tight text-black sm:text-4xl">
+            <h1
+              className={`text-3xl font-black tracking-tight sm:text-4xl ${
+                isLobbyDark ? 'text-white' : 'text-black'
+              }`}
+            >
               ศึกตลิ่งชัน
             </h1>
-            <p className="mt-0.5 text-xs font-bold tracking-[0.2em] text-neutral-700">
+            <p
+              className={`mt-0.5 text-xs font-bold tracking-[0.2em] ${
+                isLobbyDark ? 'text-slate-300' : 'text-neutral-700'
+              }`}
+            >
               BATTLE OF TALINGCHAN ONLINE · Ver. 3.2
             </p>
           </div>
@@ -854,23 +900,33 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
         <section
           data-testid="lobby-active-deck-card"
           aria-label="เด็คที่ใช้งานอยู่"
-          className="bot-comic-card flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left"
+          className={`${cardSurfaceClass} flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left`}
         >
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-black bg-amber-300 text-black">
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 bg-amber-300 text-black ${
+                isLobbyDark ? 'border-slate-950' : 'border-black'
+              }`}
+            >
               <Library className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-neutral-600">
+              <div
+                className={`flex items-center gap-1.5 text-[11px] font-bold ${
+                  isLobbyDark ? 'text-slate-300' : 'text-neutral-600'
+                }`}
+              >
                 <span>เด็คที่ใช้งานอยู่</span>
                 <span aria-hidden="true">·</span>
-                <span className="tabular-nums text-emerald-700">
+                <span className={`tabular-nums ${isLobbyDark ? 'text-emerald-300' : 'text-emerald-700'}`}>
                   {customMainDeck.length}+{customLifeDeck.length} ใบ
                 </span>
               </div>
               <p
                 data-testid="lobby-active-deck-name"
-                className="truncate text-sm font-black text-black sm:text-base"
+                className={`truncate text-sm font-black sm:text-base ${
+                  isLobbyDark ? 'text-white' : 'text-black'
+                }`}
               >
                 {activeDeckName}
               </p>
@@ -883,7 +939,7 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
               setCurrentView('DECK_MENU');
             }}
             data-testid="lobby-change-deck-btn"
-            className="bot-comic-btn-sm inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-300 px-3 py-1.5 text-xs font-black text-black hover:bg-amber-200"
+            className={`${btnSmSurfaceClass} inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-300 px-3 py-1.5 text-xs font-black text-black hover:bg-amber-200`}
           >
             <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>เปลี่ยนเด็ค</span>
@@ -891,7 +947,12 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
         </section>
 
         {accountMessage && (
-          <div role="status" className="bot-comic-card w-full rounded-xl bg-red-50 px-3.5 py-2 text-xs font-bold text-red-700">
+          <div
+            role="status"
+            className={`${cardSurfaceClass} w-full rounded-xl px-3.5 py-2 text-xs font-bold ${
+              isLobbyDark ? '!bg-red-950/90 text-red-200' : 'bg-red-50 text-red-700'
+            }`}
+          >
             {accountMessage}
           </div>
         )}
@@ -902,7 +963,7 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
             <button
               type="button"
               onClick={resumeLocalMatch}
-              className="bot-comic-btn flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-400 px-5 py-2.5 text-sm font-black text-black hover:bg-emerald-300"
+              className={`${btnSurfaceClass} flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-400 px-5 py-2.5 text-sm font-black text-black hover:bg-emerald-300`}
             >
               <Play className="h-4 w-4 shrink-0 fill-black" aria-hidden="true" />
               <span>กลับสู่เกมที่ยังไม่จบ</span>
@@ -915,7 +976,7 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
           <button
             type="button"
             onClick={() => startMatch('DUEL')}
-            className="bot-comic-btn group flex min-h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-b from-red-500 to-orange-600 px-6 py-3.5 text-base font-black text-white hover:from-red-500 hover:to-orange-500"
+            className={`${btnSurfaceClass} group flex min-h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-b from-red-500 to-orange-600 px-6 py-3.5 text-base font-black text-white hover:from-red-500 hover:to-orange-500`}
           >
             <Swords className="h-5 w-5 shrink-0 transition-transform group-hover:scale-110" aria-hidden="true" />
             <span>เข้าดวลทันที (Quick Match)</span>
@@ -924,19 +985,25 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
           {/* Compact AI Deck Code Selector Card */}
           <div
             data-testid="ai-deck-bar"
-            className="bot-comic-card flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 text-left"
+            className={`${cardSurfaceClass} flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 text-left`}
           >
             <div className="flex min-w-0 items-center gap-2.5">
               <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-2 border-black ${
-                  customAiDeck ? 'bg-amber-300 text-black' : 'bg-neutral-100 text-black'
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-2 ${
+                  customAiDeck
+                    ? 'border-black bg-amber-300 text-black'
+                    : isLobbyDark
+                      ? 'border-slate-500 bg-slate-900 text-amber-300'
+                      : 'border-black bg-neutral-100 text-black'
                 }`}
               >
                 <Bot className="h-4 w-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] font-bold text-neutral-600">เด็คฝ่าย AI (เล่นด่วน)</p>
-                <p className="truncate text-xs font-black text-black">
+                <p className={`text-[11px] font-bold ${isLobbyDark ? 'text-slate-300' : 'text-neutral-600'}`}>
+                  เด็คฝ่าย AI (เล่นด่วน)
+                </p>
+                <p className={`truncate text-xs font-black ${isLobbyDark ? 'text-white' : 'text-black'}`}>
                   {customAiDeck ? `${customAiDeck.name} (50+5)` : 'เด็คมาตรฐาน (สุ่มชุดตัวอย่าง)'}
                 </p>
               </div>
@@ -945,7 +1012,11 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
               <button
                 type="button"
                 onClick={() => setIsAiDeckModalOpen(true)}
-                className="bot-comic-btn-sm min-h-9 whitespace-nowrap rounded-xl bg-white px-3 py-1.5 text-xs font-black text-black hover:bg-amber-100"
+                className={`${btnSmSurfaceClass} min-h-9 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-black ${
+                  isLobbyDark
+                    ? 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                    : 'bg-white text-black hover:bg-amber-100'
+                }`}
               >
                 {customAiDeck ? 'เปลี่ยนรหัส' : 'ใส่รหัส AI'}
               </button>
@@ -955,7 +1026,11 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
                   onClick={handleResetAiDeck}
                   aria-label="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
                   title="รีเซ็ตเด็ค AI เป็นค่าเริ่มต้น"
-                  className="bot-comic-btn-sm flex h-9 w-9 items-center justify-center rounded-xl bg-white text-black hover:bg-red-50 hover:text-red-700"
+                  className={`${btnSmSurfaceClass} flex h-9 w-9 items-center justify-center rounded-xl ${
+                    isLobbyDark
+                      ? 'bg-slate-800 text-slate-100 hover:bg-red-950 hover:text-red-300'
+                      : 'bg-white text-black hover:bg-red-50 hover:text-red-700'
+                  }`}
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -968,14 +1043,16 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
               {roomInvites.map((invite) => (
                 <div
                   key={invite.id}
-                  className="bot-comic-card flex items-center gap-2 rounded-2xl bg-amber-50 px-3.5 py-2.5 text-xs"
+                  className={`${cardSurfaceClass} flex items-center gap-2 rounded-2xl px-3.5 py-2.5 text-xs ${
+                    isLobbyDark ? '!bg-amber-950/70' : 'bg-amber-50'
+                  }`}
                 >
-                  <Bell className="h-4 w-4 shrink-0 text-orange-600" aria-hidden="true" />
+                  <Bell className={`h-4 w-4 shrink-0 ${isLobbyDark ? 'text-amber-300' : 'text-orange-600'}`} aria-hidden="true" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-black text-black">
+                    <p className={`truncate font-black ${isLobbyDark ? 'text-white' : 'text-black'}`}>
                       {invite.fromName} ชวนเข้าห้อง {invite.roomCode}
                     </p>
-                    <p className="text-[11px] font-semibold text-neutral-700">
+                    <p className={`text-[11px] font-semibold ${isLobbyDark ? 'text-amber-200' : 'text-neutral-700'}`}>
                       โหมด {invite.mode === 'AD_MUA' ? 'อัดมั่ว (3-4 คน)' : 'Duel (2 คน)'}
                     </p>
                   </div>
@@ -986,7 +1063,7 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
                       setInviteRoomCode(invite.roomCode);
                       setCurrentView('LOBBY');
                     }}
-                    className="bot-comic-btn-sm min-h-9 shrink-0 rounded-xl bg-emerald-400 px-3 py-1.5 font-black text-black hover:bg-emerald-300"
+                    className={`${btnSmSurfaceClass} min-h-9 shrink-0 rounded-xl bg-emerald-400 px-3 py-1.5 font-black text-black hover:bg-emerald-300`}
                   >
                     เข้าร่วม
                   </button>
@@ -994,7 +1071,9 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
                     type="button"
                     aria-label="ปัดคำเชิญทิ้ง"
                     onClick={() => void dismissRoomInvite(invite.id).then(() => mutateRoomInvites())}
-                    className="bot-comic-btn-sm flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-black hover:bg-neutral-100"
+                    className={`${btnSmSurfaceClass} flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      isLobbyDark ? 'bg-slate-800 text-slate-100 hover:bg-slate-700' : 'bg-white text-black hover:bg-neutral-100'
+                    }`}
                   >
                     <X className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -1008,7 +1087,7 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
             <button
               type="button"
               onClick={() => setCurrentView('LOBBY')}
-              className="bot-comic-btn flex min-h-16 flex-col items-center justify-center gap-1 rounded-2xl bg-amber-300 px-2 py-2.5 text-xs font-black text-black hover:bg-amber-200"
+              className={`${btnSurfaceClass} flex min-h-16 flex-col items-center justify-center gap-1 rounded-2xl bg-amber-300 px-2 py-2.5 text-xs font-black text-black hover:bg-amber-200`}
             >
               <Globe className="h-4 w-4 shrink-0 text-black" aria-hidden="true" />
               <span className="whitespace-nowrap">ห้องออนไลน์</span>
@@ -1016,17 +1095,25 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
             <button
               type="button"
               onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 3)}
-              className="bot-comic-btn flex min-h-16 flex-col items-center justify-center gap-1 rounded-2xl bg-white px-2 py-2.5 text-xs font-black text-black hover:bg-neutral-100"
+              className={`${btnSurfaceClass} flex min-h-16 flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2.5 text-xs font-black ${
+                isLobbyDark
+                  ? 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white text-black hover:bg-neutral-100'
+              }`}
             >
-              <Users className="h-4 w-4 shrink-0 text-purple-700" aria-hidden="true" />
+              <Users className={`h-4 w-4 shrink-0 ${isLobbyDark ? 'text-purple-300' : 'text-purple-700'}`} aria-hidden="true" />
               <span className="whitespace-nowrap">อัดมั่ว 3 คน</span>
             </button>
             <button
               type="button"
               onClick={() => startMatch('AD_MUA', 'AI ผู้เล่น 2', 4)}
-              className="bot-comic-btn flex min-h-16 flex-col items-center justify-center gap-1 rounded-2xl bg-white px-2 py-2.5 text-xs font-black text-black hover:bg-neutral-100"
+              className={`${btnSurfaceClass} flex min-h-16 flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2.5 text-xs font-black ${
+                isLobbyDark
+                  ? 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white text-black hover:bg-neutral-100'
+              }`}
             >
-              <Users className="h-4 w-4 shrink-0 text-purple-700" aria-hidden="true" />
+              <Users className={`h-4 w-4 shrink-0 ${isLobbyDark ? 'text-purple-300' : 'text-purple-700'}`} aria-hidden="true" />
               <span className="whitespace-nowrap">อัดมั่ว 4 คน</span>
             </button>
           </div>
@@ -1039,25 +1126,37 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
                 setAccountMessage(null);
                 setCurrentView('DECK_MENU');
               }}
-              className="bot-comic-btn-sm flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl bg-white px-2.5 py-2 text-xs font-black text-black hover:bg-amber-100"
+              className={`${btnSmSurfaceClass} flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-2.5 py-2 text-xs font-black ${
+                isLobbyDark
+                  ? 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white text-black hover:bg-amber-100'
+              }`}
             >
-              <Library className="h-3.5 w-3.5 shrink-0 text-black" aria-hidden="true" />
+              <Library className={`h-3.5 w-3.5 shrink-0 ${isLobbyDark ? 'text-amber-300' : 'text-black'}`} aria-hidden="true" />
               <span>จัดเด็ค</span>
             </button>
             <button
               type="button"
               onClick={() => setCurrentView('LIBRARY')}
-              className="bot-comic-btn-sm flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl bg-white px-2.5 py-2 text-xs font-black text-black hover:bg-emerald-100"
+              className={`${btnSmSurfaceClass} flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-2.5 py-2 text-xs font-black ${
+                isLobbyDark
+                  ? 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white text-black hover:bg-emerald-100'
+              }`}
             >
-              <BookMarked className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+              <BookMarked className={`h-3.5 w-3.5 shrink-0 ${isLobbyDark ? 'text-emerald-300' : 'text-emerald-700'}`} aria-hidden="true" />
               <span>คลังการ์ด</span>
             </button>
             <button
               type="button"
               onClick={() => setIsRulebookOpen(true)}
-              className="bot-comic-btn-sm flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl bg-white px-2.5 py-2 text-xs font-black text-black hover:bg-sky-100"
+              className={`${btnSmSurfaceClass} flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-2.5 py-2 text-xs font-black ${
+                isLobbyDark
+                  ? 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white text-black hover:bg-sky-100'
+              }`}
             >
-              <BookOpen className="h-3.5 w-3.5 shrink-0 text-sky-700" aria-hidden="true" />
+              <BookOpen className={`h-3.5 w-3.5 shrink-0 ${isLobbyDark ? 'text-sky-300' : 'text-sky-700'}`} aria-hidden="true" />
               <span>กติกา v3.2</span>
             </button>
           </div>
@@ -1065,7 +1164,13 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
       </main>
 
       {/* Fanmade Footer */}
-      <footer className="safe-bottom relative z-10 mx-auto flex w-full max-w-3xl flex-col items-center justify-between gap-1 border-t-2 border-black/15 px-4 pt-3 text-center text-[11px] font-semibold text-neutral-700 sm:flex-row">
+      <footer
+        className={`safe-bottom relative z-10 mx-auto flex w-full max-w-3xl flex-col items-center justify-between gap-1 border-t-2 px-4 pt-3 text-center text-[11px] font-semibold sm:flex-row ${
+          isLobbyDark
+            ? 'border-slate-700/70 text-slate-400'
+            : 'border-black/15 text-neutral-700'
+        }`}
+      >
         <span>Fanmade by Save • โปรเจกต์แฟนเมดเพื่อความบันเทิง</span>
         <span className="tabular-nums">เวอร์ชัน {packageJson.version} • คลังการ์ด 2,014 ใบ</span>
       </footer>
@@ -1094,6 +1199,16 @@ function HomeShell({ clerkEnabled, clerk }: { clerkEnabled: boolean; clerk: Cler
         onApply={handleApplyAiDeck}
         onResetDefault={handleResetAiDeck}
         onClose={() => setIsAiDeckModalOpen(false)}
+      />
+
+      {/* Lobby Settings Modal (Dual Independent Themes + Audio Controls) */}
+      <LobbySettingsModal
+        open={isSettingsOpen}
+        lobbyTheme={lobbyTheme}
+        playmatThemeId={playmatThemeId}
+        onChangeLobbyTheme={setLobbyTheme}
+        onChangePlaymatTheme={setPlaymatThemeId}
+        onClose={() => setIsSettingsOpen(false)}
       />
     </div>
   );

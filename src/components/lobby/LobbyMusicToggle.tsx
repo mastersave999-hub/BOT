@@ -10,11 +10,13 @@ import {
 interface LobbyMusicToggleProps {
   compact?: boolean;
   variant?: 'dark' | 'notebook';
+  hideSlider?: boolean;
 }
 
 export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({
   compact = false,
   variant = 'dark',
+  hideSlider = false,
 }) => {
   const [muted, setMuted] = useState(false);
   const [volumePct, setVolumePct] = useState(25);
@@ -61,7 +63,7 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({
 
   const isNotebook = variant === 'notebook';
   const shellClass = isNotebook
-    ? 'inline-flex shrink-0 items-center divide-x divide-white/20 rounded-xl border border-white/25 bg-neutral-900 text-xs font-bold text-white'
+    ? `inline-flex shrink-0 items-center ${hideSlider ? '' : 'divide-x divide-white/20 '}rounded-xl border border-white/25 bg-neutral-900 text-xs font-bold text-white`
     : compact
       ? 'inline-flex shrink-0 items-center divide-x divide-slate-700/80 rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-200'
       : 'inline-flex shrink-0 items-center divide-x divide-amber-500/25 rounded-lg border border-amber-500/35 bg-slate-950/75 text-xs font-semibold text-amber-200 shadow';
@@ -77,7 +79,7 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({
           title={muted ? 'เปิดเพลงล็อบบี้' : 'ปิดเพลงล็อบบี้'}
           className={
             isNotebook
-              ? 'inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-l-xl px-2.5 py-1.5 transition hover:bg-neutral-800'
+              ? `inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap ${hideSlider ? 'rounded-xl' : 'rounded-l-xl'} px-2.5 py-1.5 transition hover:bg-neutral-800`
               : compact
                 ? 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-l-lg px-2.5 py-2 transition hover:bg-slate-800 hover:text-amber-300'
                 : 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-l-lg px-2.5 py-1.5 transition hover:bg-slate-900 hover:text-amber-300'
@@ -88,28 +90,30 @@ export const LobbyMusicToggle: React.FC<LobbyMusicToggleProps> = ({
           ) : (
             <Music className={`h-3.5 w-3.5 shrink-0 ${isNotebook ? 'text-amber-300' : 'text-amber-400'}`} aria-hidden="true" />
           )}
-          <span className={isNotebook ? 'hidden sm:inline' : ''}>{muted ? 'ปิดเพลง' : 'เพลงล็อบบี้'}</span>
+          <span className={isNotebook ? 'hidden md:inline' : ''}>{muted ? 'ปิดเพลง' : 'เพลงล็อบบี้'}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setSliderOpen((prev) => !prev)}
-          aria-expanded={sliderOpen}
-          aria-label="ปรับระดับเสียงเพลงล็อบบี้"
-          title="ปรับระดับเสียงเพลงล็อบบี้"
-          className={
-            isNotebook
-              ? 'inline-flex min-h-9 items-center justify-center rounded-r-xl px-2 py-1.5 text-neutral-300 transition hover:bg-neutral-800 hover:text-white'
-              : compact
-                ? 'inline-flex items-center justify-center rounded-r-lg px-2 py-2 text-slate-400 transition hover:bg-slate-800 hover:text-amber-300'
-                : 'inline-flex items-center justify-center rounded-r-lg px-2 py-1.5 text-amber-300/80 transition hover:bg-slate-900 hover:text-amber-200'
-          }
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+        {!hideSlider && (
+          <button
+            type="button"
+            onClick={() => setSliderOpen((prev) => !prev)}
+            aria-expanded={sliderOpen}
+            aria-label="ปรับระดับเสียงเพลงล็อบบี้"
+            title="ปรับระดับเสียงเพลงล็อบบี้"
+            className={
+              isNotebook
+                ? 'inline-flex min-h-9 items-center justify-center rounded-r-xl px-2 py-1.5 text-neutral-300 transition hover:bg-neutral-800 hover:text-white'
+                : compact
+                  ? 'inline-flex items-center justify-center rounded-r-lg px-2 py-2 text-slate-400 transition hover:bg-slate-800 hover:text-amber-300'
+                  : 'inline-flex items-center justify-center rounded-r-lg px-2 py-1.5 text-amber-300/80 transition hover:bg-slate-900 hover:text-amber-200'
+            }
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
       </div>
 
-      {sliderOpen && (
+      {!hideSlider && sliderOpen && (
         <>
           <div
             aria-hidden="true"

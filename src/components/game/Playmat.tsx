@@ -48,6 +48,8 @@ import { resolveDestructionReplacement } from '../../engine/replacement';
 import { CardDetailModal } from './CardDetailModal';
 import { MobileLandscapePlaymat } from './MobileLandscapePlaymat';
 import { useIsMobileLandscape } from '../../hooks/useIsMobileLandscape';
+import { usePlaymatTheme } from '../../hooks/usePlaymatTheme';
+import { DEFAULT_PLAYMAT_THEME, type PlaymatThemeTokens } from './playmatThemes';
 import { OpeningDiceRoll } from './OpeningDiceRoll';
 import { ReactionWindowBanner } from './ReactionWindowBanner';
 import {
@@ -330,30 +332,48 @@ interface PhaseTrackerProps {
   /** Current Reaction Window priority owner, shown only while a window is open. */
   priorityPlayerName?: string;
   isPriorityMine?: boolean;
+  theme?: PlaymatThemeTokens;
 }
 
-const PhaseTracker: React.FC<PhaseTrackerProps> = ({ currentPhase, turnNumber, activePlayerName, isMyTurn, priorityPlayerName, isPriorityMine }) => {
+const PhaseTracker: React.FC<PhaseTrackerProps> = ({
+  currentPhase,
+  turnNumber,
+  activePlayerName,
+  isMyTurn,
+  priorityPlayerName,
+  isPriorityMine,
+  theme = DEFAULT_PLAYMAT_THEME
+}) => {
   const currentIndex = PHASE_STEPS.findIndex(step => step.phase === currentPhase);
+  const isLight = theme.isLight;
 
   return (
     <section
       aria-label="ลำดับ Phase ของเกม"
-      className="sketch-panel sticky top-0 z-20 mx-auto w-full max-w-3xl self-center px-1.5 py-1 backdrop-blur"
+      className={`${theme.panelClass} sticky top-0 z-20 mx-auto w-full max-w-3xl self-center px-1.5 py-1 backdrop-blur`}
     >
       <div aria-live="polite" className="flex items-center gap-1.5">
-        <span className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[8px] font-extrabold leading-none sm:text-[9px] ${isMyTurn ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300' : 'border-slate-600 bg-slate-800 text-slate-300'}`}>
+        <span
+          className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[8px] font-extrabold leading-none sm:text-[9px] ${
+            isMyTurn ? theme.turnBadgeMyClass : theme.turnBadgeOppClass
+          }`}
+        >
           {isMyTurn ? 'YOUR TURN' : 'OPPONENT'}
         </span>
-        <span className="hidden min-w-0 truncate text-[9px] font-semibold text-slate-300 sm:inline">
+        <span className={`hidden min-w-0 truncate text-[9px] font-semibold sm:inline ${theme.text.secondary}`}>
           {activePlayerName || 'ผู้เล่น'} · T{turnNumber}
         </span>
-        <span className="min-w-0 truncate text-[9px] font-semibold text-slate-300 sm:hidden">T{turnNumber}</span>
+        <span className={`min-w-0 truncate text-[9px] font-semibold sm:hidden ${theme.text.secondary}`}>T{turnNumber}</span>
         {priorityPlayerName && (
           <span
             className={`hidden shrink-0 rounded-full border px-1.5 py-0.5 text-[8px] font-bold leading-none md:inline ${
               isPriorityMine
-                ? 'border-amber-400/70 bg-amber-500/15 text-amber-300'
-                : 'border-slate-600 bg-slate-900 text-slate-300'
+                ? isLight
+                  ? 'border-slate-950 bg-amber-300 text-slate-950'
+                  : 'border-amber-400/70 bg-amber-500/15 text-amber-300'
+                : isLight
+                  ? 'border-slate-400 bg-slate-100 text-slate-800'
+                  : 'border-slate-600 bg-slate-900 text-slate-300'
             }`}
           >
             สิทธิ์ตอบโต้: {priorityPlayerName}
@@ -369,16 +389,21 @@ const PhaseTracker: React.FC<PhaseTrackerProps> = ({ currentPhase, turnNumber, a
                 aria-current={isCurrent ? 'step' : undefined}
                 className={`flex min-w-0 items-center justify-center gap-1 rounded-md border-[1.5px] px-1 py-0.5 text-center transition-colors ${
                   isCurrent
-                    ? 'border-[#0b0d12] bg-amber-400 text-[#0e1116] shadow-[1.5px_1.5px_0_rgba(0,0,0,0.9),0_0_14px_rgba(251,191,36,0.5)]'
+                    ? theme.phasePill.active
                     : isCompleted
-                      ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300'
-                      : 'border-slate-700/80 bg-[#12161f] text-slate-500'
+                      ? theme.phasePill.completed
+                      : theme.phasePill.upcoming
                 }`}
               >
                 {isCompleted ? (
                   <CheckCircle2 aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
                 ) : (
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isCurrent ? 'bg-[#0e1116]' : 'bg-slate-600'}`} aria-hidden="true" />
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      isCurrent ? theme.phasePill.activeDot : theme.phasePill.upcomingDot
+                    }`}
+                    aria-hidden="true"
+                  />
                 )}
                 <span className="min-w-0 truncate text-[9px] font-extrabold tracking-normal leading-none">{step.label}</span>
               </li>
@@ -504,7 +529,8 @@ const MagicChip: React.FC<{
   isAttackTarget?: boolean;
   targetLabel?: string;
   hasReadyAbility?: boolean;
-}> = ({ card, displayName, onClick, small = false, tone = 'magic', netPower, isAttackTarget = false, targetLabel = 'เป้าหมาย', hasReadyAbility = false }) => {
+  isLight?: boolean;
+}> = ({ card, displayName, onClick, small = false, tone = 'magic', netPower, isAttackTarget = false, targetLabel = 'เป้าหมาย', hasReadyAbility = false, isLight = false }) => {
   const label = displayName ?? card.name;
   return (
     <button
@@ -517,12 +543,20 @@ const MagicChip: React.FC<{
       }
       className={`relative flex shrink-0 items-center gap-2 rounded-lg border pl-1 pr-2.5 transition ${small ? 'py-0.5' : 'py-1'} ${
         isAttackTarget
-          ? 'animate-pulse cursor-pointer border-red-400 bg-red-950/85 ring-2 ring-red-500/70 shadow-[0_0_12px_rgba(239,68,68,0.45)] hover:border-red-300 hover:bg-red-900/80'
+          ? isLight
+            ? 'animate-pulse cursor-pointer border-red-700 bg-red-100 ring-2 ring-red-500/70'
+            : 'animate-pulse cursor-pointer border-red-400 bg-red-950/85 ring-2 ring-red-500/70 shadow-[0_0_12px_rgba(239,68,68,0.45)] hover:border-red-300 hover:bg-red-900/80'
           : hasReadyAbility
-            ? 'cursor-pointer border-amber-400 bg-amber-950/80 ring-1 ring-amber-400/75 shadow-[0_0_12px_rgba(251,191,36,0.38)] hover:border-amber-300'
+            ? isLight
+              ? 'cursor-pointer border-amber-700 bg-amber-100 ring-1 ring-amber-500'
+              : 'cursor-pointer border-amber-400 bg-amber-950/80 ring-1 ring-amber-400/75 shadow-[0_0_12px_rgba(251,191,36,0.38)] hover:border-amber-300'
             : tone === 'construct'
-              ? 'border-emerald-400/60 bg-emerald-950/85 shadow-[0_0_10px_rgba(16,185,129,0.2)] hover:border-emerald-300'
-              : 'border-violet-400/70 bg-violet-950/90 shadow-[0_0_12px_rgba(139,92,246,0.28)] hover:border-violet-300'
+              ? isLight
+                ? 'border-amber-800 bg-white/95 hover:bg-amber-50'
+                : 'border-emerald-400/60 bg-emerald-950/85 shadow-[0_0_10px_rgba(16,185,129,0.2)] hover:border-emerald-300'
+              : isLight
+                ? 'border-blue-800 bg-white/95 hover:bg-blue-50'
+                : 'border-violet-400/70 bg-violet-950/90 shadow-[0_0_12px_rgba(139,92,246,0.28)] hover:border-violet-300'
       }`}
     >
       <img
@@ -531,17 +565,21 @@ const MagicChip: React.FC<{
         crossOrigin="anonymous"
         referrerPolicy="no-referrer"
         loading="lazy"
-        className={`shrink-0 rounded border border-white/15 object-cover shadow ${small ? 'h-9 w-7' : 'h-12 w-9'}`}
+        className={`shrink-0 rounded border object-cover shadow ${isLight ? 'border-slate-300' : 'border-white/15'} ${small ? 'h-9 w-7' : 'h-12 w-9'}`}
         onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
       />
       <span className="flex min-w-0 flex-col items-start leading-tight">
         <span className={`truncate font-bold ${small ? 'max-w-[8rem] text-[10px]' : 'max-w-[9.5rem] sm:max-w-[11rem] text-[11px] sm:text-xs'} ${
-          isAttackTarget ? 'text-red-100' : hasReadyAbility ? 'text-amber-100' : tone === 'construct' ? 'text-emerald-100' : 'text-violet-100'
+          isLight
+            ? isAttackTarget ? 'text-red-950' : 'text-slate-950'
+            : isAttackTarget ? 'text-red-100' : hasReadyAbility ? 'text-amber-100' : tone === 'construct' ? 'text-emerald-100' : 'text-violet-100'
         }`}>
           {label}
         </span>
         <span className={`font-semibold ${small ? 'text-[9px]' : 'text-[10px]'} ${
-          isAttackTarget ? 'text-red-200' : hasReadyAbility ? 'text-amber-300' : tone === 'construct' ? 'text-emerald-300' : 'text-violet-300'
+          isLight
+            ? isAttackTarget ? 'text-red-800' : hasReadyAbility ? 'text-amber-900' : tone === 'construct' ? 'text-amber-800' : 'text-blue-800'
+            : isAttackTarget ? 'text-red-200' : hasReadyAbility ? 'text-amber-300' : tone === 'construct' ? 'text-emerald-300' : 'text-violet-300'
         }`}>
           {hasReadyAbility ? 'สั่งใช้ได้' : tone === 'construct' && netPower !== undefined ? `PWR ${netPower}` : (card.subtype || 'Magic')}
         </span>
@@ -667,6 +705,7 @@ const AvatarStatusChips: React.FC<{
 const OpponentSummaryPod: React.FC<{
   pod: OpponentPodModel;
   canAttackLife?: boolean;
+  isLight?: boolean;
   onAttackLife?: () => void;
   onToggle: () => void;
   onInspectHell: () => void;
@@ -674,7 +713,7 @@ const OpponentSummaryPod: React.FC<{
   onInspectMagic: () => void;
   onInspectConstruct: () => void;
   onInspectTopDeck?: (card: CardInstance) => void;
-}> = ({ pod, canAttackLife = false, onAttackLife, onToggle, onInspectHell, onInspectVoid, onInspectMagic, onInspectConstruct, onInspectTopDeck }) => {
+}> = ({ pod, canAttackLife = false, isLight = false, onAttackLife, onToggle, onInspectHell, onInspectVoid, onInspectMagic, onInspectConstruct, onInspectTopDeck }) => {
   const subtitle = pod.isEliminated
     ? pod.eliminationReason ?? 'ออกจากการประลอง'
     : canAttackLife
@@ -688,12 +727,12 @@ const OpponentSummaryPod: React.FC<{
     <div
       className={`rounded-lg border text-[10px] transition ${
         pod.isEliminated
-          ? 'border-slate-800 bg-slate-900/60 opacity-75'
+          ? isLight ? 'border-slate-300 bg-slate-100 opacity-75' : 'border-slate-800 bg-slate-900/60 opacity-75'
           : pod.isTargetable
-            ? 'animate-pulse border-red-500 bg-red-950/40 ring-2 ring-red-500/40'
+            ? isLight ? 'animate-pulse border-red-600 bg-red-100 ring-2 ring-red-500/40' : 'animate-pulse border-red-500 bg-red-950/40 ring-2 ring-red-500/40'
             : pod.isFocused
-              ? 'border-amber-400/70 bg-slate-900/90'
-              : 'border-slate-800 bg-slate-950/70'
+              ? isLight ? 'border-slate-950 bg-amber-50' : 'border-amber-400/70 bg-slate-900/90'
+              : isLight ? 'border-slate-400 bg-white/95' : 'border-slate-800 bg-slate-950/70'
       }`}
     >
       <div className="flex min-h-[44px] items-center gap-1.5 px-1.5 py-1">
@@ -709,28 +748,28 @@ const OpponentSummaryPod: React.FC<{
             <Skull className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
           ) : (
             <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${pod.isActiveTurn ? 'animate-pulse bg-amber-400' : 'bg-slate-700'}`}
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${pod.isActiveTurn ? 'animate-pulse bg-amber-500' : isLight ? 'bg-slate-400' : 'bg-slate-700'}`}
               aria-label={pod.isActiveTurn ? 'กำลังเล่นเทิร์น' : undefined}
             />
           )}
           <span className="min-w-0 flex-1">
-            <span className={`flex items-center gap-1 ${pod.isEliminated ? 'text-slate-400' : 'font-bold text-red-400'}`}>
+            <span className={`flex items-center gap-1 ${pod.isEliminated ? 'text-slate-500' : isLight ? 'font-bold text-rose-800' : 'font-bold text-red-400'}`}>
               <span className="truncate">{pod.name}</span>
               {!pod.isEliminated && pod.isCritical && (
                 <span className="shrink-0 animate-pulse rounded bg-red-600 px-1 text-[8px] font-bold text-white">สาหัส!</span>
               )}
             </span>
-            <span className="block truncate text-[8px] text-slate-500">{subtitle}</span>
+            <span className={`block truncate text-[8px] ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>{subtitle}</span>
           </span>
-          <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
+          <span className={`flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>
             <span>AVATAR {pod.avatarCount}/4</span>
-            <span className={!pod.isEliminated && (pod.isCritical || pod.lifeRemaining <= 2) ? 'font-bold text-red-300' : ''}>
+            <span className={!pod.isEliminated && (pod.isCritical || pod.lifeRemaining <= 2) ? (isLight ? 'font-bold text-red-700' : 'font-bold text-red-300') : ''}>
               LIFE {pod.lifeRemaining}/{pod.lifeTotal}
             </span>
           </span>
-          <span className="flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight text-slate-300">
+          <span className={`flex shrink-0 flex-col items-end font-mono text-[8px] leading-tight ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>
             <span>HAND {pod.handCount}</span>
-            <span className="text-amber-300">DECK {pod.deckCount}</span>
+            <span className={isLight ? 'font-bold text-amber-800' : 'text-amber-300'}>DECK {pod.deckCount}</span>
           </span>
         </button>
         {canAttackLife && onAttackLife && !pod.isEliminated && (
@@ -833,6 +872,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const [gameState, setGameState] = useState<GameState>(() => recomputeContinuousAuras(initialState));
   const isCompactViewport = useCompactViewport();
   const isMobileLandscape = useIsMobileLandscape();
+  const { theme: playmatTheme } = usePlaymatTheme();
+  const isLightPaper = playmatTheme.isLight;
   const [selectedAttackerId, setSelectedAttackerId] = useState<string | null>(null);
   const [inspectedCard, setInspectedCard] = useState<CardInstance | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
@@ -5857,26 +5898,26 @@ export const Playmat: React.FC<PlaymatProps> = ({
         <section
           key={boardPlayerId}
           aria-label={`สนามของ ${boardPlayer.name}`}
-          className="sketch-panel min-w-0 p-1"
+          className={`${playmatTheme.panelClass} min-w-0 p-1`}
         >
-          <div className="flex items-center justify-between gap-2 px-0.5 text-[9px] text-slate-400">
+          <div className={`flex items-center justify-between gap-2 px-0.5 text-[9px] ${playmatTheme.text.muted}`}>
             <div className="flex min-w-0 items-center gap-1.5">
               {boardPlayerId === activePlayerId && (
                 <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-400" aria-label="กำลังเล่นเทิร์น" />
               )}
-              <span className="truncate font-bold text-red-400">{boardPlayer.name}</span>
+              <span className={`truncate font-bold ${isLightPaper ? 'text-rose-800' : 'text-red-400'}`}>{boardPlayer.name}</span>
               {boardPlayer.isCritical && (
                 <span className="shrink-0 animate-pulse rounded bg-red-600 px-1 py-px text-[8px] font-bold text-white">สาหัส!</span>
               )}
             </div>
-            <span className="flex shrink-0 items-center gap-1 font-mono text-[8px] text-slate-300">
+            <span className={`flex shrink-0 items-center gap-1 font-mono text-[8px] ${playmatTheme.text.secondary}`}>
               <span className="flex gap-px" aria-hidden="true">
                 {boardPlayer.hand.slice(0, 8).map((_, i) => (
                   <CardBack key={i} className="h-3 w-2" />
                 ))}
               </span>
-              <span className="rounded border border-slate-700 bg-slate-900 px-1">HAND {boardPlayer.hand.length}</span>
-              <span className="rounded border border-amber-500/30 bg-slate-900 px-1 text-amber-300">DECK {boardPlayer.deck.length}</span>
+              <span className={`rounded border px-1 ${isLightPaper ? 'border-slate-900 bg-white text-slate-900' : 'border-slate-700 bg-slate-900'}`}>HAND {boardPlayer.hand.length}</span>
+              <span className={`rounded border px-1 ${isLightPaper ? 'border-amber-700 bg-amber-100 text-amber-950 font-bold' : 'border-amber-500/30 bg-slate-900 text-amber-300'}`}>DECK {boardPlayer.deck.length}</span>
             </span>
           </div>
           {/* Compact zone badges — opponent Magic/Construct stay visible even when the zones are empty; tap to inspect */}
@@ -5885,19 +5926,19 @@ export const Playmat: React.FC<PlaymatProps> = ({
               type="button"
               onClick={() => setShowMagicModalPlayerId(boardPlayerId)}
               aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
-              className="sketch-opp-magic flex flex-1 cursor-pointer items-center justify-between px-1.5 py-0.5 text-[8px] font-bold tracking-wider text-sky-200/90 transition hover:brightness-125"
+              className={`${playmatTheme.zones.magic.opponentSurface} flex flex-1 cursor-pointer items-center justify-between px-1.5 py-0.5 text-[8px] font-bold tracking-wider transition hover:brightness-110`}
             >
-              <span className="font-sketch">MAGIC</span>
-              <span className="font-mono text-[8px] text-slate-200">{boardPlayer.magicZone.length}</span>
+              <span className={playmatTheme.zones.magic.opponentLabelClass}>MAGIC</span>
+              <span className={`font-mono text-[8px] ${isLightPaper ? 'text-blue-950' : 'text-slate-200'}`}>{boardPlayer.magicZone.length}</span>
             </button>
             <button
               type="button"
               onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
               aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
-              className="sketch-opp-construct flex flex-1 cursor-pointer items-center justify-between px-1.5 py-0.5 text-[8px] font-bold tracking-wider text-amber-200/90 transition hover:brightness-125"
+              className={`${playmatTheme.zones.construct.opponentSurface} flex flex-1 cursor-pointer items-center justify-between px-1.5 py-0.5 text-[8px] font-bold tracking-wider transition hover:brightness-110`}
             >
-              <span className="font-sketch">CONSTRUCT</span>
-              <span className="font-mono text-[8px] text-slate-200">{boardPlayer.constructZone.length}/3</span>
+              <span className={playmatTheme.zones.construct.opponentLabelClass}>CONSTRUCT</span>
+              <span className={`font-mono text-[8px] ${isLightPaper ? 'text-amber-950' : 'text-slate-200'}`}>{boardPlayer.constructZone.length}/3</span>
             </button>
           </div>
           {revealedTopDeck && (
@@ -5929,7 +5970,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
           <div className="mt-1 flex items-stretch gap-1">
             {/* Deck + Hell mini column */}
             <div className="flex w-12 shrink-0 flex-col gap-0.5">
-              <div className={`sketch-opp-deck flex flex-1 flex-col items-center justify-center gap-px py-0.5 ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
+              <div className={`${playmatTheme.zones.deck.opponentSurface} flex flex-1 flex-col items-center justify-center gap-px py-0.5 ${revealedTopDeck ? 'border-sky-400/75 ring-1 ring-sky-400/40' : ''}`}>
                 {revealedTopDeck ? (
                   <button
                     type="button"
@@ -5950,11 +5991,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 ) : (
                   <DeckPile count={boardPlayer.deck.length} mini />
                 )}
-                <span className="font-sketch text-[8px] font-bold tracking-wider text-slate-200/90">DECK {boardPlayer.deck.length}</span>
+                <span className={`text-[8px] font-bold tracking-wider ${playmatTheme.zones.deck.opponentLabelClass}`}>DECK {boardPlayer.deck.length}</span>
               </div>
               <div
                 onClick={() => setShowHellModalPlayerId(boardPlayerId)}
-                className="sketch-opp-hell font-sketch flex h-5 shrink-0 cursor-pointer items-center justify-center text-[8px] font-bold tracking-wider text-orange-200/90 transition hover:brightness-125"
+                className={`${playmatTheme.zones.hell.opponentSurface} ${playmatTheme.zones.hell.opponentLabelClass} flex h-5 shrink-0 cursor-pointer items-center justify-center text-[8px] font-bold tracking-wider transition hover:brightness-110`}
               >
                 HELL {boardPlayer.hell.length}
               </div>
@@ -5963,7 +6004,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
             <div
               data-testid="opponent-avatar-zone"
               data-zone-owner={boardPlayerId}
-              className="sketch-opp-avatar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar px-1 py-2"
+              className={`${playmatTheme.zones.avatar.opponentSurface} flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar px-1 py-2`}
             >
               {boardPlayer.avatarZone.length === 0 ? (
                 canAttackOpponentLife(boardPlayerId) ? (
@@ -5976,7 +6017,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     <span>ตี LIFE โดยตรง!</span>
                   </button>
                 ) : (
-                  <span className="font-sketch text-[9px] tracking-wider text-rose-200/55">AVATAR 0/4 (0/6)</span>
+                  <span className={`text-[9px] tracking-wider ${playmatTheme.zones.avatar.opponentLabelClass}`}>AVATAR 0/4 (0/6)</span>
                 )
               ) : (
                 boardPlayer.avatarZone.map(avatar => {
@@ -6050,12 +6091,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
               onClick={() => handleAttackLifeZone(boardPlayerId)}
               className={`flex w-[5.25rem] shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 p-1 transition ${
                 canAttackOpponentLife(boardPlayerId)
-                  ? 'animate-pulse rounded-xl border-2 border-red-500 bg-red-950/55 ring-2 ring-red-500/60 hover:bg-red-900/60'
-                  : 'sketch-opp-life hover:brightness-120'
+                  ? playmatTheme.zones.life.attackableClass
+                  : `${playmatTheme.zones.life.opponentSurface} hover:brightness-110`
               }`}
               title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
             >
-              <span className="font-sketch flex items-center gap-0.5 rounded bg-[#a93226]/90 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-rose-50 border border-[#0b0d12] whitespace-nowrap">
+              <span className={`font-sketch flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-bold tracking-wider whitespace-nowrap ${playmatTheme.zones.life.headerBannerClass}`}>
                 <Shield className="h-2.5 w-2.5 text-amber-200 shrink-0" aria-hidden="true" />
                 <span>LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}/{boardPlayer.lifeDeck.length}</span>
               </span>
@@ -6080,13 +6121,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
             </div>
           </div>
           {boardPlayer.magicZone.length > 0 && (
-            <div className="sketch-opp-magic mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar px-2 py-1">
-              <span className="font-sketch flex shrink-0 items-center gap-1 text-[10px] font-bold tracking-wider text-sky-200/90">
-                <Sparkles className="h-3 w-3 text-sky-300" aria-hidden="true" />
+            <div className={`${playmatTheme.zones.magic.opponentSurface} mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar px-2 py-1`}>
+              <span className={`flex shrink-0 items-center gap-1 text-[10px] font-bold tracking-wider ${playmatTheme.zones.magic.opponentLabelClass}`}>
+                <Sparkles className={`h-3 w-3 ${isLightPaper ? 'text-blue-700' : 'text-sky-300'}`} aria-hidden="true" />
                 MAGIC ({boardPlayer.magicZone.length})
               </span>
               {boardPlayer.magicZone.map(m => (
-                <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} small onClick={() => setInspectedCard(m)} />
+                <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} small isLight={isLightPaper} onClick={() => setInspectedCard(m)} />
               ))}
             </div>
           )}
@@ -6098,14 +6139,14 @@ export const Playmat: React.FC<PlaymatProps> = ({
       <section
         key={boardPlayerId}
         aria-label={`สนามของ ${boardPlayer.name}`}
-        className="sketch-panel min-w-0 space-y-1.5 p-1.5"
+        className={`${playmatTheme.panelClass} min-w-0 space-y-1.5 p-1.5`}
       >
-        <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-slate-400 sm:text-xs">
+        <div className={`flex items-center justify-between gap-2 px-1 text-[10px] sm:text-xs ${playmatTheme.text.muted}`}>
           <div className="flex min-w-0 items-center gap-2">
             {boardPlayerId === activePlayerId && (
               <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-400" aria-label="กำลังเล่นเทิร์น" />
             )}
-            <span className="truncate font-bold text-red-400">{boardPlayer.name}</span>
+            <span className={`truncate font-bold ${isLightPaper ? 'text-rose-800' : 'text-red-400'}`}>{boardPlayer.name}</span>
             {boardPlayer.isCritical && (
               <span className="shrink-0 animate-pulse rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
                 สถานะสาหัส!
@@ -6118,9 +6159,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 <CardBack key={handIdx} className="h-4 w-3" />
               ))}
             </span>
-            <span className="flex shrink-0 items-center gap-1 font-mono text-[9px] text-slate-300">
-              <span className="rounded border border-slate-700 bg-slate-900 px-1 py-px">HAND {boardPlayer.hand.length}</span>
-              <span className="rounded border border-amber-500/30 bg-slate-900 px-1 py-px text-amber-300">DECK {boardPlayer.deck.length}</span>
+            <span className={`flex shrink-0 items-center gap-1 font-mono text-[9px] ${playmatTheme.text.secondary}`}>
+              <span className={`rounded border px-1 py-px ${isLightPaper ? 'border-slate-900 bg-white text-slate-900' : 'border-slate-700 bg-slate-900'}`}>HAND {boardPlayer.hand.length}</span>
+              <span className={`rounded border px-1 py-px ${isLightPaper ? 'border-amber-700 bg-amber-100 text-amber-950 font-bold' : 'border-amber-500/30 bg-slate-900 text-amber-300'}`}>DECK {boardPlayer.deck.length}</span>
             </span>
           </span>
         </div>
@@ -6156,7 +6197,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         <div className="grid grid-cols-12 items-stretch gap-1 sm:gap-2">
           {/* Left Col: Deck & Hell (2 cols) */}
           <div className="col-span-2 flex flex-col gap-1.5">
-            <div className={`sketch-opp-deck flex flex-1 flex-col items-center justify-center gap-1 p-1 text-center ${revealedTopDeck ? 'border-sky-400/75 bg-sky-950/35 ring-1 ring-sky-400/40' : ''}`}>
+            <div className={`${playmatTheme.zones.deck.opponentSurface} flex flex-1 flex-col items-center justify-center gap-1 p-1 text-center ${revealedTopDeck ? 'border-sky-400/75 ring-1 ring-sky-400/40' : ''}`}>
               {revealedTopDeck ? (
                 <button
                   type="button"
@@ -6175,19 +6216,19 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   <span className="rounded bg-sky-950/90 border border-sky-400/50 px-1 text-[7px] font-black text-sky-200">
                     เปิดเผย
                   </span>
-                  <span className="max-w-full truncate text-[8px] font-bold text-sky-100 px-0.5">{revealedTopDeck.card.name}</span>
+                  <span className={`max-w-full truncate text-[8px] font-bold px-0.5 ${isLightPaper ? 'text-sky-950' : 'text-sky-100'}`}>{revealedTopDeck.card.name}</span>
                 </button>
               ) : (
                 <DeckPile count={boardPlayer.deck.length} />
               )}
-              <span className="font-sketch text-[9px] font-bold tracking-wider text-slate-200/90">DECK {boardPlayer.deck.length}</span>
+              <span className={`text-[9px] font-bold tracking-wider ${playmatTheme.zones.deck.opponentLabelClass}`}>DECK {boardPlayer.deck.length}</span>
             </div>
             <div
               onClick={() => {
                 setFocusedOpponentId(boardPlayerId);
                 setShowHellModalPlayerId(boardPlayerId);
               }}
-              className="sketch-opp-hell flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 p-1 text-center transition hover:brightness-125"
+              className={`${playmatTheme.zones.hell.opponentSurface} flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 p-1 text-center transition hover:brightness-110`}
             >
               {(() => {
                 const topOpponentHellCard = pileTopCard(boardPlayer.hell);
@@ -6203,8 +6244,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   />
                 ) : null;
               })()}
-              <span className="font-sketch text-[9px] font-bold tracking-wider text-orange-200/90">HELL</span>
-              <span className="text-sm font-black text-orange-300/95">{boardPlayer.hell.length}</span>
+              <span className={`text-[9px] font-bold tracking-wider ${playmatTheme.zones.hell.opponentLabelClass}`}>HELL</span>
+              <span className={`text-sm font-black ${playmatTheme.zones.hell.opponentCountBadgeClass}`}>{boardPlayer.hell.length}</span>
             </div>
           </div>
 
@@ -6212,10 +6253,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
           <div className="col-span-8 flex flex-col gap-1.5">
             {/* Opponent Magic Zone — face-up Magic is public info (Rule Book 3.2), so the chips render inline;
                 tap the header to inspect the full zone modal */}
-            <div className={`sketch-opp-magic flex min-h-[38px] sm:min-h-[48px] flex-col justify-center gap-1 px-2.5 py-1.5 text-xs transition ${
+            <div className={`${playmatTheme.zones.magic.opponentSurface} flex min-h-[38px] sm:min-h-[48px] flex-col justify-center gap-1 px-2.5 py-1.5 text-xs transition ${
               boardPlayer.magicZone.length > 0
-                ? 'ring-1 ring-sky-400/45 shadow-[0_0_12px_rgba(96,165,250,0.18)]'
-                : 'hover:brightness-120'
+                ? 'ring-1 ring-sky-400/55 shadow-[0_0_12px_rgba(96,165,250,0.18)]'
+                : 'hover:brightness-110'
             }`}>
               <button
                 type="button"
@@ -6223,35 +6264,35 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 aria-label={`ดูการ์ดใน Magic Zone ของ ${boardPlayer.name}`}
                 className="flex cursor-pointer items-center justify-between"
               >
-                <span className="font-sketch flex items-center gap-1 font-bold tracking-wider text-sky-200/90 text-[11px] sm:text-xs">
-                  <Sparkles className="h-3.5 w-3.5 text-sky-300/85" aria-hidden="true" />
+                <span className={`flex items-center gap-1 font-bold tracking-wider text-[11px] sm:text-xs ${playmatTheme.zones.magic.opponentLabelClass}`}>
+                  <Sparkles className={`h-3.5 w-3.5 ${isLightPaper ? 'text-blue-700' : 'text-sky-300/85'}`} aria-hidden="true" />
                   MAGIC
                 </span>
-                <span className="rounded-full border border-sky-400/40 bg-[#0E1116]/75 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-200/90">
+                <span className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${playmatTheme.zones.magic.opponentCountBadgeClass}`}>
                   {boardPlayer.magicZone.length} ใบ
                 </span>
               </button>
               {boardPlayer.magicZone.length > 0 ? (
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                   {boardPlayer.magicZone.map(m => (
-                    <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} onClick={() => setInspectedCard(m)} />
+                    <MagicChip key={m.instanceId} card={m.card} displayName={m.nameOverride} isLight={isLightPaper} onClick={() => setInspectedCard(m)} />
                   ))}
                 </div>
               ) : (
-                <span className="text-[10px] text-sky-100/45">ยังไม่มี Magic บนสนาม</span>
+                <span className={`text-[10px] ${playmatTheme.zones.magic.emptyTextClass}`}>ยังไม่มี Magic บนสนาม</span>
               )}
             </div>
 
             {/* Opponent Construct Zone — full face-up Construct cards; click to inspect or attack */}
-            <div className="sketch-opp-construct flex min-h-[26px] flex-col justify-center gap-1 px-2 py-1.5 text-[10px] transition hover:brightness-120">
+            <div className={`${playmatTheme.zones.construct.opponentSurface} flex min-h-[26px] flex-col justify-center gap-1 px-2 py-1.5 text-[10px] transition hover:brightness-110`}>
               <button
                 type="button"
                 onClick={() => setShowConstructModalPlayerId(boardPlayerId)}
                 aria-label={`ดูการ์ดใน Construct Zone ของ ${boardPlayer.name}`}
                 className="flex cursor-pointer items-center justify-between"
               >
-                <span className="font-sketch font-bold tracking-wider text-amber-200/90">CONSTRUCT</span>
-                <span className="font-mono text-[10px] text-amber-100/85">{boardPlayer.constructZone.length}/3</span>
+                <span className={`font-bold tracking-wider ${playmatTheme.zones.construct.opponentLabelClass}`}>CONSTRUCT</span>
+                <span className={`rounded px-1.5 py-px font-mono text-[10px] font-bold ${playmatTheme.zones.construct.opponentCountBadgeClass}`}>{boardPlayer.constructZone.length}/3</span>
               </button>
               {boardPlayer.constructZone.length > 0 && (
                 <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar py-1">
@@ -6291,7 +6332,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
             <div
               data-testid="opponent-avatar-zone"
               data-zone-owner={boardPlayerId}
-              className={`sketch-opp-avatar relative flex items-center justify-center gap-2 overflow-visible p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}
+              className={`${playmatTheme.zones.avatar.opponentSurface} relative flex items-center justify-center gap-2 overflow-visible p-1.5 ${compact ? 'min-h-[64px]' : 'min-h-[64px] sm:min-h-[104px]'}`}
             >
               {boardPlayer.avatarZone.length === 0 ? (
                 canAttackOpponentLife(boardPlayerId) ? (
@@ -6304,7 +6345,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     <span>โจมตี LIFE โดยตรง!</span>
                   </button>
                 ) : (
-                  <span className="font-sketch text-[10px] tracking-wider text-rose-200/55">AVATAR 0/4 (0/6)</span>
+                  <span className={`text-[10px] tracking-wider ${playmatTheme.zones.avatar.opponentLabelClass}`}>AVATAR 0/4 (0/6)</span>
                 )
               ) : (
                 boardPlayer.avatarZone.map(avatar => {
@@ -6352,12 +6393,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
             onClick={() => handleAttackLifeZone(boardPlayerId)}
             className={`col-span-2 flex cursor-pointer flex-col items-center justify-center gap-1 p-1.5 transition ${
               canAttackOpponentLife(boardPlayerId)
-                ? 'animate-pulse rounded-xl border-2 border-red-500 bg-red-950/55 ring-2 ring-red-500/60 hover:bg-red-900/60'
-                : 'sketch-opp-life hover:brightness-120'
+                ? playmatTheme.zones.life.attackableClass
+                : `${playmatTheme.zones.life.opponentSurface} hover:brightness-110`
             }`}
             title="คลิกเพื่อโจมตี LIFE คู่แข่ง"
           >
-            <span className="font-sketch flex items-center gap-1 rounded border border-[#0b0d12] bg-[#a93226]/90 px-2 py-0.5 text-xs font-bold tracking-wider text-rose-50">
+            <span className={`font-sketch flex items-center gap-1 px-2 py-0.5 text-xs font-bold tracking-wider ${playmatTheme.zones.life.headerBannerClass}`}>
               <Shield className="h-3.5 w-3.5 text-amber-200" aria-hidden="true" />
               <span>LIFE {boardPlayer.lifeDeck.filter(c => !c.isFaceUp).length}/{boardPlayer.lifeDeck.length}</span>
             </span>
@@ -6386,9 +6427,14 @@ export const Playmat: React.FC<PlaymatProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full bg-[#0E1116] select-none overflow-hidden text-slate-200 font-kanit">
+    <div
+      data-testid="portrait-desktop-playmat"
+      data-playmat-theme={playmatTheme.id}
+      className={`flex flex-col h-[100dvh] w-full select-none overflow-hidden font-kanit ${playmatTheme.rootShellClass}`}
+    >
       {isMobileLandscape ? (
         <MobileLandscapePlaymat
+          theme={playmatTheme}
           gameState={gameState}
           meId={meId}
           opponentId={opponentId}
@@ -6625,18 +6671,18 @@ export const Playmat: React.FC<PlaymatProps> = ({
       ) : (
         <>
       {/* Top Header Bar */}
-      <header className="safe-top shrink-0 min-h-9 sm:min-h-11 bg-[#0E1116] border-b-2 border-amber-500/30 px-2 sm:px-3 pb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 z-30 sm:flex-nowrap shadow-[0_3px_0_rgba(0,0,0,0.75)]">
+      <header className={`safe-top shrink-0 min-h-9 sm:min-h-11 px-2 sm:px-3 pb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 z-30 sm:flex-nowrap ${playmatTheme.headerBarClass}`}>
         <div className="flex items-center space-x-2">
-          <span className="font-extrabold text-amber-400 tracking-wider flex items-center gap-1 text-xs sm:text-sm whitespace-nowrap">
+          <span className={`font-extrabold tracking-wider flex items-center gap-1 text-xs sm:text-sm whitespace-nowrap ${playmatTheme.headerBrandClass}`}>
             <Flame className="w-4 h-4 text-red-500 fill-red-500" />
             ศึกตลิ่งชัน ONLINE
           </span>
           {roomCode && (
-            <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded bg-[#141821] border border-amber-500/40 text-amber-300 font-mono tabular-nums">
+            <span className={`hidden sm:inline-block text-[10px] px-2 py-0.5 rounded border font-mono tabular-nums ${isLightPaper ? 'bg-amber-100 border-slate-900 text-slate-950 font-bold' : 'bg-[#141821] border-amber-500/40 text-amber-300'}`}>
               ห้อง {roomCode}
             </span>
           )}
-          <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded bg-[#141821] border border-slate-600/80 text-slate-200 font-mono tabular-nums">
+          <span className={`hidden sm:inline-block text-[10px] px-2 py-0.5 rounded border font-mono tabular-nums ${playmatTheme.headerMetaBadgeClass}`}>
             TURN {gameState.turnNumber}
           </span>
         </div>
@@ -6649,16 +6695,14 @@ export const Playmat: React.FC<PlaymatProps> = ({
             aria-pressed={isHoldPriority}
             aria-label={isHoldPriority ? 'โหมดบลัฟเปิดอยู่ (หยุดทุกจังหวะตอบโต้) — คลิกเพื่อกลับเป็น Auto-Pass' : 'Smart Auto-Pass เปิดอยู่ — คลิกเพื่อเปิดโหมดบลัฟ'}
             title={isHoldPriority ? 'โหมดบลัฟเปิดอยู่: หยุดรอทุกจังหวะตอบโต้แม้ไม่มีการ์ดใช้ได้' : 'Smart Auto-Pass เปิดอยู่: ข้ามจังหวะที่ไม่มีการ์ด/ความสามารถใช้ได้อัตโนมัติ'}
-            className={`sketch-btn flex h-7 items-center gap-1 px-2 text-[10px] font-semibold transition ${
-              isHoldPriority
-                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                : 'border-emerald-500/55 bg-[#151a24] text-emerald-300 hover:border-emerald-400/80 hover:text-emerald-200'
+            className={`flex h-7 items-center gap-1 px-2 text-[10px] font-semibold transition ${
+              isHoldPriority ? playmatTheme.buttons.iconActiveClass : playmatTheme.buttons.autoPassActiveClass
             }`}
           >
             {isHoldPriority ? (
-              <Hand className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+              <Hand className={`h-3.5 w-3.5 ${isLightPaper ? 'text-slate-950' : 'text-amber-300'}`} aria-hidden="true" />
             ) : (
-              <FastForward className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              <FastForward className={`h-3.5 w-3.5 ${isLightPaper ? 'text-emerald-800' : 'text-emerald-400'}`} aria-hidden="true" />
             )}
             <span className="hidden sm:inline">{isHoldPriority ? 'บลัฟ' : 'Auto-Pass'}</span>
           </button>
@@ -6667,18 +6711,18 @@ export const Playmat: React.FC<PlaymatProps> = ({
             onClick={toggleSoundMute}
             aria-label={soundMuted ? 'เปิดเสียงประกอบ' : 'ปิดเสียงประกอบ'}
             title={soundMuted ? 'เปิดเสียงประกอบ' : 'ปิดเสียงประกอบ'}
-            className="sketch-btn flex h-7 items-center gap-1 border-slate-600/80 bg-[#151a24] px-2 text-[10px] font-semibold text-slate-200 transition hover:border-amber-500/60 hover:text-amber-300"
+            className={`flex h-7 items-center gap-1 px-2 text-[10px] font-semibold transition ${playmatTheme.buttons.iconUtilityClass}`}
           >
-            {soundMuted ? <VolumeX className="h-3.5 w-3.5 text-slate-400" /> : <Volume2 className="h-3.5 w-3.5 text-amber-400" />}
+            {soundMuted ? <VolumeX className="h-3.5 w-3.5 text-slate-500" /> : <Volume2 className={`h-3.5 w-3.5 ${isLightPaper ? 'text-amber-700' : 'text-amber-400'}`} />}
             <span className="hidden sm:inline">{soundMuted ? 'ปิดเสียง' : 'เสียง'}</span>
           </button>
           <button
             type="button"
             onClick={() => setShowRulebookModal(true)}
             aria-label="เปิดคู่มือกติกา v3.2"
-            className="sketch-btn flex h-7 items-center gap-1 border-amber-500/55 bg-[#151a24] px-2 text-[10px] font-semibold text-amber-300 transition hover:bg-amber-500 hover:text-slate-950"
+            className={`flex h-7 items-center gap-1 px-2 text-[10px] font-semibold transition ${playmatTheme.buttons.iconUtilityClass}`}
           >
-            <BookOpen className="h-3.5 w-3.5" />
+            <BookOpen className={`h-3.5 w-3.5 ${isLightPaper ? 'text-amber-700' : 'text-amber-400'}`} />
             <span className="hidden sm:inline">กติกา v3.2</span>
           </button>
           {isOnline && !winnerName && (
@@ -6687,13 +6731,17 @@ export const Playmat: React.FC<PlaymatProps> = ({
               onClick={() => setConfirmLeaveOnlineOpen(true)}
               aria-label="ออกจากห้อง (Leave Match)"
               title="ออกจากห้อง (Leave Match)"
-              className="sketch-btn flex h-7 items-center gap-1 border-red-500/60 bg-red-950/70 px-2 text-[10px] font-semibold text-red-200 transition hover:bg-red-900/80"
+              className={`flex h-7 items-center gap-1 px-2 text-[10px] font-semibold transition ${
+                isLightPaper
+                  ? 'paper-btn border-red-800 bg-red-100 text-red-950 hover:bg-red-200'
+                  : 'sketch-btn border-red-500/60 bg-red-950/70 text-red-200 hover:bg-red-900/80'
+              }`}
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">ออกจากห้อง</span>
             </button>
           )}
-          <span className="sm:hidden text-[10px] px-2 py-0.5 rounded-md bg-[#151a24] border-2 border-slate-600/80 text-slate-200 font-mono tabular-nums shadow-[1.5px_1.5px_0_rgba(0,0,0,0.8)]">
+          <span className={`sm:hidden text-[10px] px-2 py-0.5 rounded-md border-2 font-mono tabular-nums font-bold ${playmatTheme.headerMetaBadgeClass}`}>
             T{gameState.turnNumber}
           </span>
         </div>
@@ -7013,6 +7061,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
             combatKeywordHelpers={combatKeywordHelpers}
             hasBodyguardOrShield={hasBodyguardOrShield}
             isHoldPriority={isHoldPriority}
+            theme={playmatTheme}
             onPlayReactCard={handleReactionCard}
             onActivateAbility={startActivateEngineAbility}
             onUseCombatKeyword={handleUseReactionCombatKeyword}
@@ -7110,20 +7159,24 @@ export const Playmat: React.FC<PlaymatProps> = ({
 
       {/* Main Playmat + Side Event Log */}
       <main className={`flex-1 flex min-w-0 w-full overflow-hidden relative ${boardImpact ? 'bot-board-shake' : ''}`}>
-        {/* Official Playmat Arena — felt carries the printed emblem watermark and gold corner brackets. */}
-        <div className="bot-felt relative flex min-h-0 min-w-0 w-full flex-1 overflow-hidden">
-          {/* Diegetic playmat art: subtle card-back emblem watermark on the matte charcoal canvas. */}
-          <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center">
-            <img
-              src={CARD_BACK_SRC}
-              alt=""
-              className="max-h-[72%] max-w-[46%] object-contain opacity-[0.04] mix-blend-screen"
-            />
-          </div>
-          <span aria-hidden="true" className="bot-corner bot-corner-tl" />
-          <span aria-hidden="true" className="bot-corner bot-corner-tr" />
-          <span aria-hidden="true" className="bot-corner bot-corner-bl" />
-          <span aria-hidden="true" className="bot-corner bot-corner-br" />
+        {/* Official Playmat Arena — dark marker felt or ruled notebook paper depending on user theme. */}
+        <div className={`${playmatTheme.feltSurfaceClass} relative flex min-h-0 min-w-0 w-full flex-1 overflow-hidden`}>
+          {/* Diegetic playmat art: subtle card-back emblem watermark & corner brackets on dark marker felt. */}
+          {!isLightPaper && (
+            <>
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center">
+                <img
+                  src={CARD_BACK_SRC}
+                  alt=""
+                  className="max-h-[72%] max-w-[46%] object-contain opacity-[0.04] mix-blend-screen"
+                />
+              </div>
+              <span aria-hidden="true" className="bot-corner bot-corner-tl" />
+              <span aria-hidden="true" className="bot-corner bot-corner-tr" />
+              <span aria-hidden="true" className="bot-corner bot-corner-bl" />
+              <span aria-hidden="true" className="bot-corner bot-corner-br" />
+            </>
+          )}
           <div className="relative z-10 flex min-h-0 min-w-0 w-full flex-1 flex-col justify-start gap-1 p-1 sm:p-2 overflow-y-auto overflow-x-hidden no-scrollbar">
           {/* ==================== OPPONENT PLAYMAT BOARDS (2/3/4-player layouts) ==================== */}
           {/* 2 players: one full-width mirrored board. 3 players: two boards side by side.
@@ -7138,6 +7191,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   <OpponentSummaryPod
                     pod={pod}
                     canAttackLife={canAttackOpponentLife(pod.playerId)}
+                    isLight={isLightPaper}
                     onAttackLife={() => handleAttackLifeZone(pod.playerId)}
                     onToggle={() => handleOpponentPodTap(pod)}
                     onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
@@ -7171,6 +7225,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     <div key={pod.playerId} role="listitem">
                       <OpponentSummaryPod
                         pod={pod}
+                        isLight={isLightPaper}
                         onToggle={() => handleOpponentPodTap(pod)}
                         onInspectHell={() => setShowHellModalPlayerId(pod.playerId)}
                         onInspectVoid={() => setShowVoidModalPlayerId(pod.playerId)}
@@ -7192,21 +7247,22 @@ export const Playmat: React.FC<PlaymatProps> = ({
             isMyTurn={isMyTurn}
             priorityPlayerName={gameState.reactionWindow ? gameState.players[gameState.reactionWindow.priorityPlayerId]?.name : undefined}
             isPriorityMine={gameState.reactionWindow?.priorityPlayerId === meId}
+            theme={playmatTheme}
           />
 
           {/* ==================== SHARED CENTER & MY TOP ROW (Matches Playmat Top Row!) ==================== */}
           {/* Construct Zone (Left 37%) | Land Magic Zone (Center 26%) | Dark Dimension (Right 37%) */}
           <div className="grid shrink-0 grid-cols-12 gap-1.5 sm:gap-2 sm:my-1 items-stretch">
             {/* Construct Zone (Left ~37% -> 4.5 cols, use col-span-5) */}
-            <div className="sketch-zone-construct col-span-5 p-1.5 sm:p-2 flex flex-col justify-between min-h-[4.25rem] sm:min-h-[7.25rem]">
-              <SketchBorderOverlay variant="construct" />
+            <div className={`${playmatTheme.zones.construct.playerSurface} col-span-5 p-1.5 sm:p-2 flex flex-col justify-between min-h-[4.25rem] sm:min-h-[7.25rem]`}>
+              {!isLightPaper && <SketchBorderOverlay variant="construct" />}
               <button
                 type="button"
                 onClick={() => setShowConstructModalPlayerId(meId)}
                 aria-label={`ดูการ์ดใน Construct Zone ของ ${me.name}`}
                 className="relative z-10 flex cursor-pointer items-center justify-end text-[10px] hover:opacity-90"
               >
-                <span className="rounded bg-[#0E1116]/75 px-1.5 py-px font-mono text-[10px] font-bold text-amber-200 border border-amber-400/50">{me.constructZone.length}/3</span>
+                <span className={`rounded px-1.5 py-px font-mono text-[10px] font-bold ${playmatTheme.zones.construct.countBadgeClass}`}>{me.constructZone.length}/3</span>
               </button>
               <div className="relative z-10 flex flex-1 items-center justify-center sm:justify-start gap-1.5 sm:gap-2 mt-0.5 overflow-x-auto no-scrollbar py-0.5">
                 {me.constructZone.length === 0 ? null : (
@@ -7260,13 +7316,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
               return (
                 <div
                   onClick={() => landCard && setInspectedCard(landCard)}
-                  className={`sketch-zone-land col-span-2 p-1.5 flex flex-col items-center justify-center text-center cursor-pointer transition ${
+                  className={`${playmatTheme.zones.land.playerSurface} col-span-2 p-1.5 flex flex-col items-center justify-center text-center cursor-pointer transition ${
                     readyLandAbility
                       ? 'ring-2 ring-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.45)]'
-                      : 'hover:brightness-110'
+                      : 'hover:brightness-105'
                   }`}
                 >
-                  <SketchBorderOverlay variant="land" />
+                  {!isLightPaper && <SketchBorderOverlay variant="land" />}
                   <SketchLandMountainIcon className="absolute left-1 top-1 z-[1] opacity-90" />
                   {landCard ? (
                     <div className="relative z-10 flex w-full flex-col items-center pt-1">
@@ -7279,7 +7335,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                         className="h-8 w-6 shrink-0 rounded object-cover border border-sky-200/70 shadow"
                         onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
                       />
-                      <span className="text-[9px] text-white font-semibold mt-0.5 truncate max-w-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                      <span className={`text-[9px] font-semibold mt-0.5 truncate max-w-full ${playmatTheme.zones.land.cardNameClass}`}>
                         {landCard.nameOverride ?? landCard.card.name}
                       </span>
                       {readyLandAbility && (
@@ -7309,12 +7365,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
             {/* Dark Dimension Zone (Rule Book 3.2 Zone 7 — มิติมืด, public banish pile) */}
             <div
               onClick={() => setShowVoidModalPlayerId(meId)}
-              className="sketch-zone-void col-span-5 p-1.5 sm:p-2 flex flex-col justify-between min-h-[2rem] sm:min-h-[56px] cursor-pointer hover:brightness-115 transition"
+              className={`${playmatTheme.zones.darkDimension.playerSurface} col-span-5 p-1.5 sm:p-2 flex flex-col justify-between min-h-[2rem] sm:min-h-[56px] cursor-pointer hover:brightness-105 transition`}
               title="คลิกเพื่อดูการ์ดในมิติมืด"
             >
-              <SketchVoidNebula />
+              {!isLightPaper && <SketchVoidNebula />}
               <div className="relative z-10 flex items-center justify-end text-[10px]">
-                <span className="rounded bg-[#0E1116]/75 px-1.5 py-px font-mono text-[10px] font-bold text-purple-200 border border-purple-400/50">
+                <span className={`rounded px-1.5 py-px font-mono text-[10px] font-bold ${playmatTheme.zones.darkDimension.countBadgeClass}`}>
                   {me.darkDimension.length}
                 </span>
               </div>
@@ -7333,20 +7389,20 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
                     />
                     <div className="flex flex-col text-left leading-tight">
-                      <span className="font-sketch text-[9px] sm:text-[11px] font-bold tracking-wide text-purple-100 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+                      <span className={`text-[9px] sm:text-[11px] font-bold tracking-wide ${playmatTheme.zones.darkDimension.labelClass}`}>
                         DARK DIMENSION
                       </span>
-                      <span className="font-sketch text-[9px] sm:text-[10px] font-bold text-purple-200/95 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+                      <span className={`text-[9px] sm:text-[10px] font-bold ${playmatTheme.zones.darkDimension.emptyTextClass}`}>
                         มิติมืด
                       </span>
                     </div>
                   </div>
                 ) : (
                   <div className="relative z-10 flex flex-1 flex-col items-center justify-center text-center leading-tight">
-                    <span className="font-sketch text-[10px] sm:text-xs font-bold tracking-wider text-purple-100 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                    <span className={`text-[10px] sm:text-xs font-bold tracking-wider ${playmatTheme.zones.darkDimension.labelClass}`}>
                       DARK DIMENSION
                     </span>
-                    <span className="font-sketch text-[10px] sm:text-xs font-bold text-purple-200 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                    <span className={`text-[10px] sm:text-xs font-bold ${playmatTheme.zones.darkDimension.emptyTextClass}`}>
                       มิติมืด
                     </span>
                   </div>
@@ -7356,20 +7412,30 @@ export const Playmat: React.FC<PlaymatProps> = ({
           </div>
 
           {/* ==================== MY PLAYMAT HALF (EXACT OFFICIAL PROPORTIONS) ==================== */}
-          {!isCompactViewport && <OrnamentDivider className="my-0.5" label="สนามของคุณ" />}
+          {!isCompactViewport && (
+            isLightPaper ? (
+              <div className="my-0.5 flex items-center gap-2 px-1" aria-hidden="true">
+                <span className="h-px flex-1 bg-slate-400/70" />
+                <span className="font-sketch text-[10px] font-extrabold tracking-widest text-slate-700">สนามของคุณ</span>
+                <span className="h-px flex-1 bg-slate-400/70" />
+              </div>
+            ) : (
+              <OrnamentDivider className="my-0.5" label="สนามของคุณ" />
+            )
+          )}
           {/* flex-1: the arena absorbs spare viewport height so tall phones get a bigger
               board instead of dead gaps between the zones (justify-between spread them out). */}
-          <div className="bot-sketch-shell flex min-w-0 w-full flex-1 flex-col rounded-2xl p-1 sm:p-2">
+          <div className={`${playmatTheme.portraitBoardShellClass} flex min-w-0 w-full flex-1 flex-col rounded-2xl p-1 sm:p-2`}>
             <div className="grid min-w-0 w-full flex-1 grid-cols-12 grid-rows-[minmax(0,1fr)] gap-1 sm:gap-2 items-stretch">
               {/* LEFT COLUMN: LIFE ZONE (Full Height spanning Avatar + Magic rows) */}
-              <div className={`sketch-zone-life min-w-0 overflow-hidden ${isCompactViewport ? 'col-span-3' : 'col-span-2'} p-1 sm:p-1.5 flex flex-col items-center justify-between gap-1`}>
-                <SketchBorderOverlay variant="life" />
-                <SketchLifeDoodles />
+              <div className={`${playmatTheme.zones.life.playerSurface} min-w-0 overflow-hidden ${isCompactViewport ? 'col-span-3' : 'col-span-2'} p-1 sm:p-1.5 flex flex-col items-center justify-between gap-1`}>
+                {!isLightPaper && <SketchBorderOverlay variant="life" />}
+                {!isLightPaper && <SketchLifeDoodles />}
                 {/* Top & bottom yellow-black caution striped tape */}
                 <span aria-hidden="true" className="sketch-caution-tape pointer-events-none absolute inset-x-0 top-0 z-[2] h-1.5 sm:h-2" />
                 <span aria-hidden="true" className="sketch-caution-tape pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-1.5 sm:h-2" />
 
-                <div className="relative z-10 mt-1.5 flex w-full max-w-full items-center justify-center gap-0.5 sm:gap-1 rounded border-[1.5px] border-[#0b0d12] bg-[#c83a2b] px-1 sm:px-2 py-0.5 shadow-[1.5px_1.5px_0_rgba(0,0,0,0.85)]">
+                <div className={`relative z-10 mt-1.5 flex w-full max-w-full items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-2 py-0.5 ${playmatTheme.zones.life.headerBannerClass}`}>
                   <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 text-amber-200" aria-hidden="true" />
                   <span className="font-sketch text-[10px] sm:text-xs font-extrabold tracking-wide text-white whitespace-nowrap">
                     LIFE {me.lifeDeck.filter(c => !c.isFaceUp).length}/{me.lifeDeck.length}
@@ -7392,7 +7458,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 </div>
 
                 {me.isCritical && (
-                  <span className="relative z-10 mb-1.5 bg-red-600 border border-[#0b0d12] text-white text-[10px] font-bold px-2 py-0.5 rounded animate-pulse shadow">
+                  <span className={`relative z-10 mb-1.5 text-[10px] font-bold px-2 py-0.5 rounded ${playmatTheme.zones.life.criticalBadgeClass}`}>
                     สาหัส!
                   </span>
                 )}
@@ -7405,13 +7471,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 <div
                   data-testid="viewer-avatar-zone"
                   data-zone-owner={meId}
-                  className="sketch-zone-avatar min-w-0 min-h-[4.25rem] sm:min-h-[124px] flex-[2] overflow-visible p-1 sm:p-2 flex flex-col justify-between relative"
+                  className={`${playmatTheme.zones.avatar.playerSurface} min-w-0 min-h-[4.25rem] sm:min-h-[124px] flex-[2] overflow-visible p-1 sm:p-2 flex flex-col justify-between relative`}
                 >
-                  <SketchBorderOverlay variant="avatar" />
+                  {!isLightPaper && <SketchBorderOverlay variant="avatar" />}
                   <div className="relative z-10 flex items-center justify-end gap-1 text-[10px]">
-                    <span className="flex items-center gap-1 whitespace-nowrap rounded bg-[#0E1116]/65 px-1.5 py-px font-mono text-rose-100 border border-rose-400/40">
+                    <span className={`flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-px font-mono font-bold ${playmatTheme.zones.avatar.countBadgeClass}`}>
                       <span>{me.avatarZone.filter(card => card.card.type === 'Avatar').length}/4</span>
-                      <span className="text-rose-300/70">·</span>
+                      <span className="opacity-65">·</span>
                       <span>{me.avatarZone.length}/6</span>
                     </span>
                   </div>
@@ -7509,17 +7575,19 @@ export const Playmat: React.FC<PlaymatProps> = ({
                           disabled={!pendingSummonSlot || !legal}
                           aria-label={`ช่องที่ ${slot}${pendingSummonSlot ? (legal ? ' — แตะเพื่ออัญเชิญที่นี่' : ' — อัญเชิญที่ช่องนี้ไม่ได้') : ' (ช่องว่าง)'}`}
                           onClick={placeHere}
-                          className={`sketch-avatar-slot flex ${isCompactViewport ? 'h-[clamp(3.25rem,11dvh,4.5rem)] w-[clamp(2.5rem,8dvh,3.25rem)]' : 'h-24 w-16'} shrink-0 flex-col items-center justify-center gap-0.5 text-center transition ${
+                          className={`${playmatTheme.zones.avatar.emptySlotClass} flex ${isCompactViewport ? 'h-[clamp(3.25rem,11dvh,4.5rem)] w-[clamp(2.5rem,8dvh,3.25rem)]' : 'h-24 w-16'} shrink-0 flex-col items-center justify-center gap-0.5 text-center transition ${
                             pendingSummonSlot && legal
-                              ? 'animate-pulse cursor-pointer !border-amber-300 bg-amber-950/45 hover:bg-amber-900/50 shadow-[0_0_12px_rgba(251,191,36,0.45)]'
+                              ? isLightPaper
+                                ? 'animate-pulse cursor-pointer !border-amber-600 bg-amber-100 hover:bg-amber-200 shadow'
+                                : 'animate-pulse cursor-pointer !border-amber-300 bg-amber-950/45 hover:bg-amber-900/50 shadow-[0_0_12px_rgba(251,191,36,0.45)]'
                               : ''
                           } ${pendingSummonSlot && !legal ? 'opacity-40' : ''}`}
                         >
-                          <span className={`font-sketch text-[9px] font-bold tracking-wide ${pendingSummonSlot && legal ? 'text-amber-200' : 'text-rose-100/70'}`}>
+                          <span className={`font-sketch text-[9px] font-bold tracking-wide ${pendingSummonSlot && legal ? (isLightPaper ? 'text-amber-950' : 'text-amber-200') : playmatTheme.zones.avatar.emptySlotTextClass}`}>
                             ช่อง {slot}
                           </span>
                           {pendingSummonSlot && legal && (
-                            <span className="text-[8px] font-bold text-emerald-300">วางที่นี่</span>
+                            <span className={`text-[8px] font-bold ${isLightPaper ? 'text-emerald-800' : 'text-emerald-300'}`}>วางที่นี่</span>
                           )}
                         </button>
                       );
@@ -7532,25 +7600,25 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 </div>
 
                 {/* MAGIC ZONE */}
-                <div className={`sketch-zone-magic min-h-[3.75rem] sm:min-h-[84px] flex-1 p-1.5 sm:p-2 flex flex-col justify-between transition ${
+                <div className={`${playmatTheme.zones.magic.playerSurface} min-h-[3.75rem] sm:min-h-[84px] flex-1 p-1.5 sm:p-2 flex flex-col justify-between transition ${
                   me.magicZone.length > 0
-                    ? 'ring-1 ring-sky-300/70 shadow-[0_0_18px_rgba(96,165,250,0.3)]'
+                    ? 'ring-1 ring-sky-400/70 shadow-[0_0_18px_rgba(96,165,250,0.3)]'
                     : ''
                 }`}>
-                  <SketchBorderOverlay variant="magic" />
-                  <SketchMagicFlourishes />
+                  {!isLightPaper && <SketchBorderOverlay variant="magic" />}
+                  {!isLightPaper && <SketchMagicFlourishes />}
                   <div className="relative z-10 flex items-center justify-between pl-5 sm:pl-6 text-[10px]">
-                    <span className="font-sketch font-extrabold tracking-wider text-sky-100 text-xs drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                    <span className={`font-extrabold tracking-wider text-xs ${playmatTheme.zones.magic.labelClass}`}>
                       MAGIC
                     </span>
-                    <span className="rounded-full border-[1.5px] border-sky-300/60 bg-[#0E1116]/75 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-100 shadow-[1px_1px_0_rgba(0,0,0,0.8)]">
+                    <span className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${playmatTheme.zones.magic.countBadgeClass}`}>
                       {me.magicZone.length} ใบ
                     </span>
                   </div>
 
                   <div className="relative z-10 flex items-center gap-2 pl-5 sm:pl-6 overflow-x-auto no-scrollbar py-1">
                     {me.magicZone.length === 0 ? (
-                      <span className="text-[10px] font-medium text-sky-100/80 drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]">ยังไม่มี Magic บนสนาม</span>
+                      <span className={`text-[10px] font-medium ${playmatTheme.zones.magic.emptyTextClass}`}>ยังไม่มี Magic บนสนาม</span>
                     ) : (
                       me.magicZone.map(m => {
                         const readyMagicAbility = deriveLegalActivatedAbilities(gameState, meId, m, 'magicZone').find(a => a.canActivate);
@@ -7560,6 +7628,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                             card={m.card}
                             displayName={m.nameOverride}
                             hasReadyAbility={!!readyMagicAbility}
+                            isLight={isLightPaper}
                             onClick={() => readyMagicAbility ? startActivateEngineAbility(m, readyMagicAbility) : setInspectedCard(m)}
                           />
                         );
@@ -7574,11 +7643,11 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 {/* HELL ZONE — the most recently discarded card shows its face on top of the pile. */}
                 <div
                   onClick={() => setShowHellModalPlayerId(meId)}
-                  className="sketch-zone-hell flex-1 hover:brightness-115 p-1.5 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition"
+                  className={`${playmatTheme.zones.hell.playerSurface} flex-1 hover:brightness-105 p-1.5 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer transition`}
                   title="คลิกเพื่อดูการ์ดในนรก"
                 >
-                  <SketchHellFlames active={me.hell.length > 0} />
-                  <Skull className="relative z-10 w-4 h-4 text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] mb-0.5" />
+                  {!isLightPaper && <SketchHellFlames active={me.hell.length > 0} />}
+                  <Skull className={`relative z-10 w-4 h-4 mb-0.5 ${playmatTheme.zones.hell.iconClass}`} />
                   {(() => {
                     const topHellCard = pileTopCard(me.hell);
                     return topHellCard ? (
@@ -7593,10 +7662,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       />
                     ) : null;
                   })()}
-                  <span className="font-sketch relative z-10 text-xs sm:text-sm font-extrabold tracking-wider text-amber-100 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)] leading-none">
+                  <span className={`relative z-10 text-xs sm:text-sm font-extrabold tracking-wider leading-none ${playmatTheme.zones.hell.labelClass}`}>
                     HELL
                   </span>
-                  <span className="font-sketch relative z-10 text-[10px] font-bold text-orange-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] leading-tight">
+                  <span className={`font-sketch relative z-10 text-[10px] font-bold leading-tight ${playmatTheme.zones.hell.subTextClass}`}>
                     นรก · {me.hell.length}
                   </span>
                 </div>
@@ -7608,9 +7677,9 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       ? me.deck[0]
                       : null;
                   return (
-                    <div className="sketch-zone-deck relative flex-1 p-1.5 flex flex-col items-center justify-center gap-1 text-center transition hover:brightness-115">
-                      <SketchBorderOverlay variant="deck" />
-                      <SketchDeckArrows />
+                    <div className={`${playmatTheme.zones.deck.playerSurface} relative flex-1 p-1.5 flex flex-col items-center justify-center gap-1 text-center transition hover:brightness-105`}>
+                      {!isLightPaper && <SketchBorderOverlay variant="deck" />}
+                      {!isLightPaper && <SketchDeckArrows />}
                       <button
                         type="button"
                         ref={ownDeckZoneRef}
@@ -7637,10 +7706,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
                           <DeckPile count={me.deck.length} mini={isCompactViewport} />
                         )}
                         <div className="mt-0.5 flex flex-col items-center gap-0.5 leading-none">
-                          <span className="font-sketch text-xs sm:text-sm font-extrabold tracking-wider text-slate-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                          <span className={`text-xs sm:text-sm font-extrabold tracking-wider ${playmatTheme.zones.deck.labelClass}`}>
                             DECK {me.deck.length}
                           </span>
-                          <span className="font-sketch text-[9px] font-bold text-slate-300/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                          <span className={`font-sketch text-[9px] font-bold ${playmatTheme.zones.deck.subTextClass}`}>
                             กองจั่ว
                           </span>
                         </div>
@@ -7699,10 +7768,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
               showNotification(`${helperKeyword}: POWER ${bonus >= 0 ? '+' : ''}${bonus} ให้ตัวโจมตี`);
             };
             return (
-              <div className="bot-modal-in mt-1.5 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-red-500/50 bg-gradient-to-r from-red-950/80 via-red-900/60 to-red-950/80 px-3 py-2 shadow-[0_0_24px_rgba(239,68,68,0.18)]">
-                <span className="text-[11px] font-bold text-red-100">เลือกโจมตีด้วย "{attackAvatar.card.name}"</span>
+              <div
+                className={`bot-modal-in mt-1.5 flex flex-wrap items-center justify-center gap-2 rounded-xl border px-3 py-2 ${
+                  isLightPaper
+                    ? 'border-red-700 bg-red-50 text-red-950 shadow-[0_2px_0_rgba(185,28,28,0.2)]'
+                    : 'border-red-500/50 bg-gradient-to-r from-red-950/80 via-red-900/60 to-red-950/80 shadow-[0_0_24px_rgba(239,68,68,0.18)]'
+                }`}
+              >
+                <span className={`text-[11px] font-bold ${isLightPaper ? 'text-red-950' : 'text-red-100'}`}>เลือกโจมตีด้วย &quot;{attackAvatar.card.name}&quot;</span>
                 {selectedTargetPlayerId && gameState.players[selectedTargetPlayerId] && (
-                  <span className="rounded border border-red-400/60 bg-red-950/80 px-2 py-0.5 text-[10px] font-bold text-red-100">
+                  <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${isLightPaper ? 'border-red-700 bg-white text-red-900' : 'border-red-400/60 bg-red-950/80 text-red-100'}`}>
                     เป้าหมาย: {gameState.players[selectedTargetPlayerId].name}
                   </span>
                 )}
@@ -7732,7 +7807,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                           </button>
                         );
                       })}
-                      <span className="text-[10px] text-red-200">
+                      <span className={`text-[10px] ${isLightPaper ? 'font-semibold text-red-900' : 'text-red-200'}`}>
                         {legalLifeTargets.length > 0
                           ? 'ประกาศโจมตีแล้ว — กดปุ่มโจมตี LIFE ด้านบน หรือแตะ Avatar / Construct คู่แข่ง'
                           : 'ประกาศโจมตีแล้ว — ยังมี Avatar ขวางอยู่ แตะ Avatar หรือ Construct คู่แข่งเพื่อโจมตี'}
@@ -7760,7 +7835,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     </button>
                   ))
                 ) : (
-                  <span className="text-[10px] text-red-300/80">เอนจินยังไม่อนุญาตการโจมตีในขณะนี้</span>
+                  <span className={`text-[10px] ${isLightPaper ? 'font-semibold text-red-800' : 'text-red-300/80'}`}>เอนจินยังไม่อนุญาตการโจมตีในขณะนี้</span>
                 )}
                 {!isDeclared && (
                   <button
@@ -7769,7 +7844,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       setSelectedAttackerId(null);
                       setAttackCommittedId(null);
                     }}
-                    className="rounded-lg border border-slate-600 px-3 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-800"
+                    className={`rounded-lg border px-3 py-1.5 text-[11px] font-semibold transition ${playmatTheme.promptCancelBtnClass}`}
                   >
                     ยกเลิก
                   </button>
@@ -7782,12 +7857,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
           {/* Primary phase buttons + utility icons live here instead of the top edge so
               they stay within thumb reach on phones (360-412px) while the 100dvh
               viewport never scrolls. */}
-          <div className="sketch-panel mb-1 flex flex-wrap items-center justify-center gap-1.5 px-2 py-1.5">
+          <div className={`${playmatTheme.panelClass} mb-1 flex flex-wrap items-center justify-center gap-1.5 px-2 py-1.5`}>
             {/* In-game Mulligan: selection happens on the hand fan itself, so the
                 action bar swaps the phase buttons for Mulligan controls. */}
             {isMulliganPending ? (
               <>
-                <span className="font-sketch flex items-center gap-1.5 px-1 text-[11px] font-bold text-amber-300">
+                <span className={`font-sketch flex items-center gap-1.5 px-1 text-[11px] font-bold ${playmatTheme.text.accent}`}>
                   <RefreshCw className="w-3.5 h-3.5" />
                   Mulligan — แตะการ์ดในมือที่ต้องการเปลี่ยน
                 </span>
@@ -7795,7 +7870,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   type="button"
                   disabled={mulliganSelection.length === 0}
                   onClick={() => confirmMulligan(mulliganSelection)}
-                  className="sketch-btn flex items-center gap-1 border-[#0b0d12] bg-amber-400 px-3 py-1.5 font-bold text-xs text-slate-950 transition hover:bg-amber-300 disabled:opacity-40"
+                  className={`flex items-center gap-1 px-3 py-1.5 font-bold text-xs transition disabled:opacity-55 ${playmatTheme.buttons.reactClass}`}
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>เปลี่ยน {mulliganSelection.length} ใบ</span>
@@ -7803,7 +7878,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 <button
                   type="button"
                   onClick={() => confirmMulligan([])}
-                  className="sketch-btn border-slate-500/80 bg-[#181e29] px-3 py-1.5 font-bold text-xs text-slate-100 transition hover:bg-slate-700"
+                  className={`px-3 py-1.5 font-bold text-xs transition ${playmatTheme.buttons.passClass}`}
                 >
                   เก็บมือเดิม
                 </button>
@@ -7814,7 +7889,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   <button
                     type="button"
                     disabled
-                    className="sketch-btn px-3 py-1.5 border-amber-500/40 bg-[#141821] text-amber-200/90 font-bold text-xs flex items-center gap-1 opacity-80 cursor-not-allowed"
+                    className={`px-3 py-1.5 font-bold text-xs flex items-center gap-1 opacity-80 cursor-not-allowed ${playmatTheme.buttons.passClass}`}
                   >
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                     <span>รอ {gameState.players[gameState.pendingMulliganPlayerId]?.name ?? 'ผู้เล่น'} เปลี่ยนมือ...</span>
@@ -7826,10 +7901,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
                     aria-disabled={Boolean(gameState.reactionWindow)}
                     title={gameState.reactionWindow ? 'กรุณาตัดสินใจใน Reaction Window ก่อน' : undefined}
                     onClick={handleDrawAction}
-                    className={`sketch-btn px-3 py-1.5 font-bold text-xs flex items-center gap-1 transition ${
+                    className={`px-3 py-1.5 font-bold text-xs flex items-center gap-1 transition ${
                       gameState.reactionWindow
-                        ? 'bg-slate-800 text-slate-400 border-slate-700 opacity-50 cursor-not-allowed'
-                        : 'border-[#0b0d12] bg-emerald-500 hover:bg-emerald-400 text-[#0b0d12]'
+                        ? playmatTheme.buttons.disabledClass
+                        : playmatTheme.buttons.drawPhaseClass
                     }`}
                   >
                     <Play className="w-3.5 h-3.5" />
@@ -7844,10 +7919,10 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   aria-disabled={Boolean(gameState.reactionWindow)}
                   title={gameState.reactionWindow ? 'กรุณาตัดสินใจใน Reaction Window ก่อน' : undefined}
                   onClick={handleNextPhase}
-                  className={`sketch-btn px-3 py-1.5 font-bold text-xs flex items-center gap-1 transition ${
+                  className={`px-3 py-1.5 font-bold text-xs flex items-center gap-1 transition ${
                     gameState.reactionWindow
-                      ? 'bg-slate-800 text-slate-400 border-slate-700 opacity-50 cursor-not-allowed'
-                      : 'border-indigo-300/70 bg-indigo-600 hover:bg-indigo-500 text-white'
+                      ? playmatTheme.buttons.disabledClass
+                      : playmatTheme.buttons.primaryPhaseClass
                   }`}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -7859,7 +7934,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 </button>
               )
             ) : (
-              <span className="text-xs text-amber-400 font-medium animate-pulse flex items-center gap-1 px-2">
+              <span className={`text-xs font-semibold animate-pulse flex items-center gap-1 px-2 ${playmatTheme.text.accent}`}>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                 {isEliminated ? 'คุณถูกกำจัดแล้ว' : `เทิร์นของ ${gameState.players[activePlayerId]?.name ?? 'คู่แข่ง'}...`}
               </span>
@@ -7869,19 +7944,23 @@ export const Playmat: React.FC<PlaymatProps> = ({
             {isAttackLockedInFirstRound && (
               <span
                 role="status"
-                className="rounded-full border border-purple-400/60 bg-purple-950/80 px-2.5 py-1 text-[10px] font-bold text-purple-200"
+                className={`rounded-full border px-2.5 py-1 text-[10px] font-bold ${
+                  isLightPaper
+                    ? 'border-purple-700 bg-purple-100 text-purple-950'
+                    : 'border-purple-400/60 bg-purple-950/80 text-purple-200'
+                }`}
               >
                 รอบที่ 1 — ยังโจมตีไม่ได้
               </span>
             )}
-            <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-slate-700 sm:block" />
+            <span aria-hidden="true" className={`mx-0.5 hidden h-5 w-px sm:block ${isLightPaper ? 'bg-slate-300' : 'bg-slate-700'}`} />
             <button
               type="button"
               onClick={() => setShowEventLog(open => !open)}
               aria-label={showEventLog ? 'Close event log' : 'Open event log'}
               aria-controls={showEventLog ? 'event-log' : undefined}
               aria-expanded={showEventLog}
-              className={`sketch-btn px-2 py-1 text-[11px] font-medium flex items-center gap-1 transition ${showEventLog ? 'bg-amber-500/20 border-amber-400/70 text-amber-200' : 'bg-[#151a24] hover:bg-slate-800 border-slate-600/80 text-slate-200'}`}
+              className={`px-2 py-1 text-[11px] font-medium flex items-center gap-1 transition ${showEventLog ? playmatTheme.buttons.iconActiveClass : playmatTheme.buttons.iconUtilityClass}`}
             >
               <List className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Logs</span>
@@ -7890,17 +7969,17 @@ export const Playmat: React.FC<PlaymatProps> = ({
               type="button"
               onClick={openManualResolverShortcut}
               aria-label="เปิดตัวแก้ผลด้วยมือ (Manual Effect Resolver)"
-              className="sketch-btn px-2 py-1 bg-[#151a24] hover:bg-slate-800 text-slate-200 text-[11px] font-medium flex items-center gap-1 border-slate-600/80"
+              className={`px-2 py-1 text-[11px] font-medium flex items-center gap-1 ${playmatTheme.buttons.iconUtilityClass}`}
             >
-              <Wrench className="w-3.5 h-3.5 text-sky-400" />
+              <Wrench className={`w-3.5 h-3.5 ${isLightPaper ? 'text-sky-700' : 'text-sky-400'}`} />
               <span className="hidden sm:inline">Manual</span>
             </button>
             <button
               onClick={() => setShowKeywordsModal(true)}
               aria-label="เปิดคำอธิบาย Keyword"
-              className="sketch-btn px-2 py-1 bg-[#151a24] hover:bg-slate-800 text-slate-200 text-[11px] font-medium flex items-center gap-1 border-slate-600/80"
+              className={`px-2 py-1 text-[11px] font-medium flex items-center gap-1 ${playmatTheme.buttons.iconUtilityClass}`}
             >
-              <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+              <BookOpen className={`w-3.5 h-3.5 ${isLightPaper ? 'text-amber-700' : 'text-amber-400'}`} />
               <span className="hidden sm:inline">Keyword</span>
             </button>
             {isOnline && (
@@ -7910,13 +7989,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   onClick={() => setEmoteMenuOpen(open => !open)}
                   aria-expanded={emoteMenuOpen}
                   aria-label="ส่งอีโมตหรือข้อความด่วนถึงเพื่อน"
-                  className={`sketch-btn px-2 py-1 text-[11px] font-medium flex items-center gap-1 transition ${
+                  className={`px-2 py-1 text-[11px] font-medium flex items-center gap-1 transition ${
                     emoteMenuOpen
-                      ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200'
-                      : 'bg-[#151a24] hover:bg-slate-800 border-slate-600/80 text-slate-200'
+                      ? playmatTheme.buttons.autoPassActiveClass
+                      : playmatTheme.buttons.iconUtilityClass
                   }`}
                 >
-                  <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                  <MessageSquare className={`w-3.5 h-3.5 ${isLightPaper ? 'text-emerald-700' : 'text-emerald-400'}`} />
                   <span className="hidden sm:inline">ทักเพื่อน</span>
                 </button>
                 {emoteMenuOpen && (
@@ -7977,18 +8056,18 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 type="button"
                 onClick={() => setIsPaused(true)}
                 aria-label="หยุดเกมชั่วคราว (Pause)"
-                className="sketch-btn px-2 py-1 bg-[#151a24] hover:bg-slate-800 text-slate-200 text-[11px] font-medium flex items-center gap-1 border-slate-600/80"
+                className={`px-2 py-1 text-[11px] font-medium flex items-center gap-1 ${playmatTheme.buttons.iconUtilityClass}`}
               >
-                <Pause className="w-3.5 h-3.5 text-emerald-400" />
+                <Pause className={`w-3.5 h-3.5 ${isLightPaper ? 'text-emerald-700' : 'text-emerald-400'}`} />
                 <span className="hidden sm:inline">Pause</span>
               </button>
             )}
           </div>
 
           {/* ==================== PLAYER HAND FAN (tap-first) ==================== */}
-          <div className="sketch-panel safe-bottom mt-1 min-w-0 w-full p-1 sm:p-2 flex flex-col shrink-0">
+          <div className={`${playmatTheme.panelClass} safe-bottom mt-1 min-w-0 w-full p-1 sm:p-2 flex flex-col shrink-0`}>
             <div className="flex items-center justify-between text-[11px] mb-1 px-1">
-              <span className="font-sketch font-extrabold tracking-wider text-amber-300">
+              <span className={`font-sketch font-extrabold tracking-wider ${playmatTheme.text.accent}`}>
                 {gameState.pendingEndPhaseDiscardPlayerId === meId
                   ? `ทิ้งการ์ด (${pendingEndPhaseDiscards?.length ?? 0}/${Math.max(0, me.hand.length - 7)})`
                   : gameState.pendingEndPhaseDiscardPlayerId
@@ -7997,7 +8076,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
                       ? `MULLIGAN — เลือกแล้ว ${mulliganSelection.length} ใบ`
                       : 'HAND'}
               </span>
-              <span className="font-mono text-[10px] text-slate-300">{me.hand.length}</span>
+              <span className={`font-mono text-[10px] font-bold ${playmatTheme.text.secondary}`}>{me.hand.length}</span>
             </div>
             {/* w-max + mx-auto centers the fan when it fits and stays scrollable from the
                 left edge when the hand is wider than the screen (justify-center alone would
@@ -8072,10 +8151,16 @@ export const Playmat: React.FC<PlaymatProps> = ({
             {/* Phase 6 two-step action confirmation bar: buttons come strictly from the engine.
                 Rendered above the fan (order-1) so it pops up over the playmat, not off-screen. */}
             {selectedHandCard && !gameState.pendingEndPhaseDiscardPlayerId && !gameState.reactionWindow && (
-              <div className="bot-modal-in order-1 mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-amber-400/50 bg-gradient-to-r from-slate-950 via-amber-950/40 to-slate-950 px-2 py-1.5 shadow-[0_0_20px_rgba(251,191,36,0.12)]">
-                <span className="max-w-[7rem] shrink-0 truncate text-[11px] font-bold text-amber-300">{selectedHandCard.card.name}</span>
+              <div
+                className={`bot-modal-in order-1 mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border px-2 py-1.5 ${
+                  isLightPaper
+                    ? 'border-slate-900 bg-amber-50 text-slate-950 shadow-sm'
+                    : 'border-amber-400/50 bg-gradient-to-r from-slate-950 via-amber-950/40 to-slate-950 shadow-[0_0_20px_rgba(251,191,36,0.12)]'
+                }`}
+              >
+                <span className={`max-w-[7rem] shrink-0 truncate text-[11px] font-bold ${isLightPaper ? 'text-slate-950' : 'text-amber-300'}`}>{selectedHandCard.card.name}</span>
                 <ClassificationBadge card={selectedHandCard.card} size="md" />
-                <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                <span className={`shrink-0 font-mono text-[10px] ${playmatTheme.text.muted}`}>
                   {selectedHandCard.card.type === 'Magic'
                     ? ((selectedHandCard.card.gem ?? 0) > 0
                         ? `GEM ${selectedHandCard.card.gem} (${selectedHandCard.card.gemColors?.length ? selectedHandCard.card.gemColors.join('/') : (selectedHandCard.card.gemColor || 'ไร้สี')})`
@@ -8086,7 +8171,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
                   const legalHandActions = deriveLegalHandActions(gameState, meId, selectedHandCard);
                   if (legalHandActions.length === 0) {
                     return (
-                      <span className="shrink-0 truncate rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-[10px] font-semibold text-slate-400">
+                      <span
+                        className={`shrink-0 truncate rounded-lg border px-3 py-1.5 text-[10px] font-semibold ${
+                          isLightPaper
+                            ? 'border-slate-300 bg-white text-slate-700'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
                         {describeBlockedHandReason(gameState, meId, selectedHandCard)}
                       </span>
                     );
@@ -8105,14 +8196,18 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 <button
                   type="button"
                   onClick={() => setInspectedCard(selectedHandCard)}
-                  className="shrink-0 rounded-lg border border-amber-500/50 px-3 py-1.5 text-[11px] font-bold text-amber-300 transition hover:bg-amber-500/10"
+                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-bold transition ${
+                    isLightPaper
+                      ? 'border-slate-900 bg-white text-slate-950 hover:bg-amber-100'
+                      : 'border-amber-500/50 text-amber-300 hover:bg-amber-500/10'
+                  }`}
                 >
                   ตรวจการ์ด
                 </button>
                 <button
                   type="button"
                   onClick={() => setSelectedHandCardId(cancelHandSelection().selectedHandCardId)}
-                  className="shrink-0 rounded-lg border border-slate-600 px-3 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-800"
+                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-semibold transition ${playmatTheme.promptCancelBtnClass}`}
                 >
                   ยกเลิก
                 </button>
@@ -8133,22 +8228,43 @@ export const Playmat: React.FC<PlaymatProps> = ({
             <aside
               id="event-log"
               aria-label="บันทึกเหตุการณ์"
-              className="absolute inset-y-0 right-0 z-40 flex w-[min(22rem,92vw)] shrink-0 flex-col border-l border-slate-800 bg-slate-900 shadow-2xl lg:relative lg:inset-auto lg:z-auto lg:w-64 lg:shadow-none"
+              className={`absolute inset-y-0 right-0 z-40 flex w-[min(22rem,92vw)] shrink-0 flex-col shadow-2xl lg:relative lg:inset-auto lg:z-auto lg:w-64 lg:shadow-none ${
+                isLightPaper
+                  ? 'border-l-2 border-slate-900 bg-white/96 text-slate-900'
+                  : 'border-l border-slate-800 bg-slate-900'
+              }`}
             >
-              <div className="h-9 shrink-0 px-3 border-b border-slate-800 flex items-center justify-between text-xs font-bold text-slate-300">
+              <div
+                className={`h-9 shrink-0 px-3 flex items-center justify-between text-xs font-bold ${
+                  isLightPaper
+                    ? 'border-b-2 border-slate-900/15 bg-amber-50/70 text-slate-900'
+                    : 'border-b border-slate-800 text-slate-300'
+                }`}
+              >
                 <span>บันทึกเหตุการณ์ (Event Log)</span>
                 <button
                   type="button"
                   aria-label="ซ่อนบันทึกเหตุการณ์"
                   onClick={() => setShowEventLog(false)}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  className={`rounded p-1 transition ${
+                    isLightPaper
+                      ? 'text-slate-700 hover:bg-slate-200 hover:text-slate-950'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                  }`}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
               <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2.5 text-[11px]">
                 {gameState.eventLog.slice().reverse().map((ev, i) => (
-                  <div key={`${ev.timestamp}-${i}`} className="rounded-lg border border-slate-800/80 bg-slate-950/90 p-2 leading-relaxed text-slate-300">
+                  <div
+                    key={`${ev.timestamp}-${i}`}
+                    className={`rounded-lg border p-2 leading-relaxed ${
+                      isLightPaper
+                        ? 'border-slate-300 bg-[#FCFCFA] text-slate-800 shadow-[0_1px_0_rgba(15,23,42,0.08)]'
+                        : 'border-slate-800/80 bg-slate-950/90 text-slate-300'
+                    }`}
+                  >
                     {ev.description}
                   </div>
                 ))}
