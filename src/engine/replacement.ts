@@ -6,7 +6,7 @@ import type {
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { appendGameEvents, type GameEvent } from './gameEvents';
 import { countControlledSacredTreasures, getOriginalOwnerId, moveCardBetweenZones, type ZoneMoveResult } from './gameRules';
-import { cardMatchesName } from './layers';
+import { calculateLayer0BasePower, cardMatchesName } from './layers';
 import { checkModificationEquip } from './equipLegality';
 
 export interface MandatoryDestructionRedirect {
@@ -101,6 +101,26 @@ export function findDestructionReplacementCandidates(
         action: 'EQUIP_FROM_HELL_REPLACEMENT'
       });
     }
+  }
+
+  // 1c. CC01-002 ("พระนารายณ์ เทพผู้พิทักษ์", SR/SCR): once per summon, when this Avatar would be destroyed,
+  // may halve its base POWER (round down) instead of being destroyed.
+  if (
+    !isCardAbilitiesBlanked(targetCard, state.turnNumber) &&
+    !targetCard.usedDestructionReplacementOncePerSummon &&
+    (targetCard.card.printId === 'CC01-002' ||
+      targetCard.card.printId.startsWith('CC01-002-') ||
+      /สามารถปรับ\s*POWER\s*ตั้งต้นของ\s*Avatar\s*ใบนี้ลดลงครึ่งหนึ่งแทนการถูกทำลาย/.test(targetCard.card.mainEffect ?? ''))
+  ) {
+    const currentBase = calculateLayer0BasePower(targetCard);
+    const halfBase = Math.floor(currentBase / 2);
+    candidates.push({
+      substituteInstanceId: targetCard.instanceId,
+      sourceZone: 'avatarZone',
+      hostInstanceId: targetCard.instanceId,
+      label: `${targetCard.card.name}: ปรับ POWER ตั้งต้นลงครึ่งหนึ่ง (${currentBase} → ${halfBase}) แทนการถูกทำลาย`,
+      action: 'HALVE_BASE_POWER_REPLACEMENT'
+    });
   }
 
   // 2. Field Avatar substitutes (e.g. โอตะ for ไอดอล, BT05-038 ผู้โดยสาร Super Air for เครื่องบิน Super Air)
@@ -210,6 +230,64 @@ export function resolveDestructionReplacement(
   );
   if (!candidate) {
     return { ok: false, state, reason: 'Selected substitute is not eligible for destruction replacement' };
+  }
+
+  if (candidate.action === 'HALVE_BASE_POWER_REPLACEMENT') {
+    const controller = baseState.players[playerId];
+    if (!controller) {
+      return { ok: false, state, reason: 'Controller does not exist' };
+    }
+    const targetAvatar = controller.avatarZone.find(a => a.instanceId === pending.targetCardId);
+    if (!targetAvatar) {
+      return { ok: false, state, reason: 'Target Avatar is no longer on the Avatar Zone' };
+    }
+    if (targetAvatar.usedDestructionReplacementOncePerSummon) {
+      return { ok: false, state, reason: 'ความสามารถปรับ POWER ตั้งต้นลดลงครึ่งหนึ่งแทนการถูกทำลายใช้ไปแล้วสำหรับการอัญเชิญครั้งนี้' };
+    }
+    const currentBase = calculateLayer0BasePower(targetAvatar);
+    const halfBase = Math.floor(currentBase / 2);
+    const nextPlayers: GameState['players'] = {
+      ...baseState.players,
+      [playerId]: {
+        ...controller,
+        avatarZone: controller.avatarZone.map(av =>
+          av.instanceId !== targetAvatar.instanceId
+            ? av
+            : {
+                ...av,
+                usedDestructionReplacementOncePerSummon: true,
+                layerModifiers: [
+                  ...av.layerModifiers,
+                  {
+                    layer: 1 as const,
+                    powerMod: 0,
+                    basePowerSet: halfBase,
+                    sourceCardId: `cc01-002-half-base:${av.instanceId}:${pending.expectedRevision}`
+                  }
+                ]
+              }
+        )
+      }
+    };
+    const nextState: GameState = {
+      ...baseState,
+      players: nextPlayers,
+      stateRevision: pending.expectedRevision + 1,
+      eventLog: [
+        ...baseState.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'DESTRUCTION_REPLACED',
+          description: `${targetAvatar.card.name}: ปรับ POWER ตั้งต้นลดลงครึ่งหนึ่ง (${currentBase} → ${halfBase}) แทนการถูกทำลาย (ใช้ได้ 1 ครั้งต่อการอัญเชิญ)`,
+          actorId: playerId
+        }
+      ]
+    };
+    return {
+      ok: true,
+      state: recomputeContinuousEffects(nextState),
+      reason: `${targetAvatar.card.name}: ปรับ POWER ตั้งต้นลงครึ่งหนึ่ง (${currentBase} → ${halfBase}) แทนการถูกทำลาย`
+    };
   }
 
   if (candidate.action === 'EQUIP_FROM_HELL_REPLACEMENT' && candidate.sourceZone === 'hell') {

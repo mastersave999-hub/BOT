@@ -24,7 +24,7 @@ import { appendGameEvents } from './gameEvents';
 import { countDistinctNamedAvatarsInHell, isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { resolveDeckChoice, scoutCards, searchDeck } from './deckOperations';
 import { beginHellChoice, resolveHellChoice } from './hellChoice';
-import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, isOneForAllCard } from './layers';
+import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, isMagicalBeastSymbol, isOneForAllCard } from './layers';
 import { checkModificationEquip } from './equipLegality';
 import {
   advanceBt07027Resolution,
@@ -90,6 +90,19 @@ var magicAbilityExecutor: MagicAbilityExecutor | null = null;
 /** Registered by abilityEngine so effects like BT09-031 can copy and execute a banished Magic card. */
 export function registerMagicAbilityExecutor(executor: MagicAbilityExecutor): void {
   magicAbilityExecutor = executor;
+}
+
+type ImmediateLifeCardExecutor = (
+  state: GameState,
+  playerId: string,
+  lifeCard: CardInstance
+) => { state: GameState; logs: string[] };
+
+var immediateLifeCardExecutor: ImmediateLifeCardExecutor | null = null;
+
+/** Registered by abilityEngine so BT07-001 can flip a LIFE Card and activate its ability immediately in the same turn. */
+export function registerImmediateLifeCardExecutor(executor: ImmediateLifeCardExecutor): void {
+  immediateLifeCardExecutor = executor;
 }
 
 export type EffectCondition =
@@ -363,7 +376,9 @@ export type EffectDefinition =
   | { kind: 'cc03_003_indra_hell_end'; playerId: string; sourceInstanceId: string; recoverTargetId?: string; discardTargetId?: string }
   | { kind: 'bt10_001_ganesha_negate'; playerId: string; sourceInstanceId: string; sacrificeAvatarId?: string }
   | { kind: 'bt09_001_shiva_wheelchair_summon'; playerId: string; sourceInstanceId: string; hellShivaId?: string; debuffTargetId?: string }
-  | { kind: 'cc03_042_equivalent_exchange'; playerId: string; sourceInstanceId?: string; selectedIds?: string[] };
+  | { kind: 'cc03_042_equivalent_exchange'; playerId: string; sourceInstanceId?: string; selectedIds?: string[] }
+  | { kind: 'bt06_004_naga_match_power'; playerId: string; sourceInstanceId: string }
+  | { kind: 'bt07_001_flip_own_life_activate'; playerId: string; sourceInstanceId: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -10890,6 +10905,125 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         expectedRevision
       }
     };
+  },
+  bt06_004_naga_match_power: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt06_004_naga_match_power') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const source = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!source || isCardAbilitiesBlanked(source, state.turnNumber)) return null;
+    const matchingAllies = player.avatarZone.filter(av =>
+      av.instanceId !== source.instanceId &&
+      av.card.type === 'Avatar' &&
+      cardMatchesName(av, 'นาค', false) &&
+      isMagicalBeastSymbol(calculateEffectiveSymbol(av))
+    );
+    if (matchingAllies.length === 0) return null;
+    const anantaPower = calculateNetPower(source);
+    const modSourceId = `zz-bt06-004-match-power:${source.instanceId}:t${state.turnNumber}`;
+    const matchingIds = new Set(matchingAllies.map(av => av.instanceId));
+    let next: GameState = {
+      ...state,
+      players: {
+        ...state.players,
+        [effect.playerId]: {
+          ...player,
+          avatarZone: player.avatarZone.map(av =>
+            matchingIds.has(av.instanceId)
+              ? {
+                  ...av,
+                  layerModifiers: [
+                    ...av.layerModifiers.filter(m => m.sourceCardId !== modSourceId),
+                    {
+                      layer: 2 as const,
+                      powerMod: 0,
+                      powerSet: anantaPower,
+                      sourceCardId: modSourceId,
+                      expiresAt: 'END_OF_TURN' as const
+                    }
+                  ]
+                }
+              : av
+          )
+        }
+      },
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${source.card.name}: ปรับ POWER ของ Avatar "นาค" {สัตว์มหัศจรรย์} ใบอื่น ${matchingAllies.length} ใบให้เท่ากับ ${anantaPower} จนจบเทิร์น`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    next = recomputeContinuousEffects(next);
+    return next;
+  },
+  bt07_001_flip_own_life_activate: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt07_001_flip_own_life_activate') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const source = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!source || isCardAbilitiesBlanked(source, state.turnNumber)) return null;
+    const topFaceDownIndex = player.lifeDeck.findIndex(c => !c.isFaceUp);
+    if (topFaceDownIndex < 0) return null;
+    const flippedCard: CardInstance = {
+      ...player.lifeDeck[topFaceDownIndex],
+      isFaceUp: true
+    };
+    const updatedLifeDeck = player.lifeDeck.map((c, idx) =>
+      idx === topFaceDownIndex ? flippedCard : c
+    );
+    const updatedCritical = player.isCritical || updatedLifeDeck.every(c => c.isFaceUp);
+    let next: GameState = {
+      ...state,
+      players: {
+        ...state.players,
+        [effect.playerId]: {
+          ...player,
+          lifeDeck: updatedLifeDeck,
+          isCritical: updatedCritical
+        }
+      },
+      eventLog: [
+        ...state.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'LIFE_FLIP',
+          description: `${source.card.name}: หงาย LIFE Card ใบบนสุด "${flippedCard.card.name}" และสั่งใช้ความสามารถในเทิร์นนี้ทันที`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    next = appendGameEvents(next, [{
+      type: 'LIFE_REVEALED',
+      instanceId: flippedCard.instanceId,
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt07-001-life:${flippedCard.instanceId}`
+    }]);
+    next = recomputeContinuousEffects(next);
+    if (immediateLifeCardExecutor) {
+      const executed = immediateLifeCardExecutor(next, effect.playerId, flippedCard);
+      next = executed.state;
+      if (executed.logs.length > 0) {
+        next = {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            ...executed.logs.map(description => ({
+              timestamp: Date.now(),
+              type: 'LIFE_FLIP',
+              description,
+              actorId: plan.actorId
+            }))
+          ]
+        };
+      }
+      next = recomputeContinuousEffects(next);
+    }
+    return next;
   }
 };
 
@@ -11268,7 +11402,8 @@ export function resolveEffectPlan(
     effect.kind === 'cc03_003_indra_field_scout' ||
     effect.kind === 'cc03_003_indra_hell_end' ||
     effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
-    effect.kind === 'cc03_042_equivalent_exchange'
+    effect.kind === 'cc03_042_equivalent_exchange' ||
+    effect.kind === 'bt07_001_flip_own_life_activate'
   );
   const events: import('./gameEvents').GameEvent[] = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -11313,7 +11448,8 @@ export function resolveEffectPlan(
       effect.kind === 'cc03_003_indra_field_scout' ||
       effect.kind === 'cc03_003_indra_hell_end' ||
       effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
-      effect.kind === 'cc03_042_equivalent_exchange';
+      effect.kind === 'cc03_042_equivalent_exchange' ||
+      effect.kind === 'bt07_001_flip_own_life_activate';
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -11366,7 +11502,8 @@ export function resolveEffectPlan(
           effect.kind === 'cc03_003_indra_field_scout' ||
           effect.kind === 'cc03_003_indra_hell_end' ||
           effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
-          effect.kind === 'cc03_042_equivalent_exchange') {
+          effect.kind === 'cc03_042_equivalent_exchange' ||
+          effect.kind === 'bt07_001_flip_own_life_activate') {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,

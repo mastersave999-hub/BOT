@@ -1,6 +1,6 @@
 import type { CardInstance, GameState } from './types';
 import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
-import { applyPowerModifierForAvatar, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
+import { applyPowerModifierForAvatar, avatarHasColor, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
 import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
@@ -178,7 +178,7 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
   ) => {
     const sourceKey = `bt08-010:${sourceMatch.avatar.instanceId}:${opponentMatch.avatar.instanceId}`;
     if (sourceMatch.avatar.layerModifiers.some(mod => mod.sourceCardId === sourceKey || mod.sourceCardId.startsWith(`${sourceMatch.avatar.instanceId}:battle-color:`))) return;
-    if (calculateEffectiveColor(opponentMatch.avatar) !== 'ม่วง') return;
+    if (!avatarHasColor(opponentMatch.avatar, 'ม่วง')) return;
     const srcPlayer = next.players[sourceMatch.playerId];
     if (!srcPlayer) return;
     next = {
@@ -271,7 +271,7 @@ export function applyCombatEngagementTriggers(state: GameState): GameState {
   if (curAttacker5 && curDefender5 && !isCardAbilitiesBlanked(curAttacker5.avatar, next.turnNumber)) {
     const isBt09028 = curAttacker5.avatar.card.printId === 'BT09-028' ||
       /เมื่อ\s*Avatar\s*ใบนี้โจมตี\s*Avatar\s*สีแดง\s*:\s*ส่ง\s*Avatar\s*ใบที่เป็นเป้าการโจมตีลงนรก/.test(curAttacker5.avatar.card.mainEffect ?? '');
-    if (isBt09028 && calculateEffectiveColor(curDefender5.avatar) === 'แดง') {
+    if (isBt09028 && avatarHasColor(curDefender5.avatar, 'แดง')) {
       const attackerSymbol = calculateEffectiveSymbol(curAttacker5.avatar) ?? undefined;
       const moved = moveCardBetweenZones(next, {
         instanceId: curDefender5.avatar.instanceId,
@@ -410,9 +410,9 @@ export function validateAttackTarget(state: GameState, attackerId: string, targe
       return `Avatar "${defender.card.name}" ไม่สามารถถูกเลือกเป็นเป้าหมายการโจมตีได้`;
     }
     if (!isCardAbilitiesBlanked(defender, state.turnNumber) && defender.attackTargetPolicy?.cannotBeTargetedByColors?.length) {
-      const attackerColor = calculateEffectiveColor(found.avatar);
-      if (defender.attackTargetPolicy.cannotBeTargetedByColors.includes(attackerColor)) {
-        return `Avatar สี${attackerColor} ของฝ่ายตรงข้ามไม่สามารถเลือก "${defender.card.name}" เป็นเป้าหมายการโจมตีได้`;
+      const blockedColor = defender.attackTargetPolicy.cannotBeTargetedByColors.find(c => avatarHasColor(found.avatar, c));
+      if (blockedColor) {
+        return `Avatar สี${blockedColor} ของฝ่ายตรงข้ามไม่สามารถเลือก "${defender.card.name}" เป็นเป้าหมายการโจมตีได้`;
       }
     }
     return null;
@@ -696,7 +696,9 @@ export function resolveConstructAttack(state: GameState, attackerId: string, con
 
 /** Backstab's delayed penalty: after the attack, destroy the attacker if its color differs. */
 export function backstabPenalty(attacker: CardInstance, helper: CardInstance): boolean {
-  return attacker.card.color !== helper.card.color;
+  const attackerColors = getEffectiveColors(attacker);
+  const helperColors = getEffectiveColors(helper);
+  return !attackerColors.some(c => helperColors.includes(c));
 }
 
 export function declareCombatAttackWithHelpers(
@@ -1245,16 +1247,55 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     }
   } else {
     const defender = structuredClone(next.players[targetPlayerId]);
-    const lifeResult = attackLifeZone({ ...currentAttacker, card: { ...currentAttacker.card, power: attackPower }, layerModifiers: [] }, defender);
-    if (lifeResult.revealedCardId) {
-      defender.pendingLifeEffects = [...(defender.pendingLifeEffects ?? []), lifeResult.revealedCardId];
+    const suppressLifeEffect =
+      !attackerWasBlanked &&
+      (currentAttacker.suppressLifeEffectOnAttackUntilTurnNumber ?? -1) >= next.turnNumber;
+    const lifeHitCount =
+      !attackerWasBlanked &&
+      (currentAttacker.doubleLifeDamageUntilTurnNumber ?? -1) >= next.turnNumber
+        ? 2
+        : 1;
+    let totalDamageDealt = 0;
+    let lethalHit = false;
+    for (let hit = 0; hit < lifeHitCount; hit += 1) {
+      const lifeResult = attackLifeZone(
+        { ...currentAttacker, card: { ...currentAttacker.card, power: attackPower }, layerModifiers: [] },
+        defender
+      );
+      logs.push(lifeResult.event);
+      if (!lifeResult.damageDealt) {
+        // BT06-002 ("เมื่อ Avatar ใบนี้ โจมตี LIFE Card สำเร็จ จะทำความเสียหายต่อ LIFE Card 2 ใบ"):
+        // if the LIFE attack did not succeed (0 POWER or Damage Shield prevented it), do not apply a 2nd hit.
+        break;
+      }
+      totalDamageDealt += 1;
+      if (lifeResult.revealedCardId) {
+        if (suppressLifeEffect) {
+          logs.push(`${currentAttacker.card.name}: ความสามารถของ LIFE Card ที่ถูกหงายจากการโจมตีนี้ไม่ทำงาน`);
+        } else {
+          defender.pendingLifeEffects = [...(defender.pendingLifeEffects ?? []), lifeResult.revealedCardId];
+        }
+      }
+      if (lifeResult.isGameOver) {
+        lethalHit = true;
+        break;
+      }
     }
-    next = { ...next, players: { ...next.players, [targetPlayerId]: defender } };
-    logs.push(lifeResult.event);
-    if (lifeResult.damageDealt) next = appendGameEvents(next, [
-      { type: 'DAMAGE_DEALT', amount: 1, sourceId: currentAttacker.instanceId, targetPlayerId, actorId: attackerPlayerId, eventId: `${eventIdBase}:damage-dealt` },
-      { type: 'DAMAGE_TAKEN', amount: 1, sourceId: currentAttacker.instanceId, targetPlayerId, actorId: attackerPlayerId, eventId: `${eventIdBase}:damage-taken` }
-    ]);
+    next = {
+      ...next,
+      players: { ...next.players, [targetPlayerId]: defender },
+      ...(lethalHit && !next.winnerId && next.mode === 'DUEL' ? { winnerId: attackerPlayerId } : {})
+    };
+    if (totalDamageDealt > 0) {
+      const damageEvents = Array.from({ length: totalDamageDealt }, (_, idx) => {
+        const suffix = idx === 0 ? '' : `:${idx + 1}`;
+        return [
+          { type: 'DAMAGE_DEALT' as const, amount: 1, sourceId: currentAttacker.instanceId, targetPlayerId, actorId: attackerPlayerId, eventId: `${eventIdBase}:damage-dealt${suffix}` },
+          { type: 'DAMAGE_TAKEN' as const, amount: 1, sourceId: currentAttacker.instanceId, targetPlayerId, actorId: attackerPlayerId, eventId: `${eventIdBase}:damage-taken${suffix}` }
+        ];
+      }).flat();
+      next = appendGameEvents(next, damageEvents);
+    }
   }
 
   if (!destroyedAttacker) {
@@ -1470,6 +1511,50 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
           eventId: `${eventIdBase}:bt06-022-life:${topLife.instanceId}`
         }]);
         logs.push(`${currentAttacker.card.name} (7 ชื่อ): ทำลาย Avatar จากการต่อสู้สำเร็จ — หงาย LIFE Card ของ ${opp.name} 1 ใบ`);
+      }
+    }
+  }
+
+  // "อนันต์ ราชาแห่งนาค" (BT06-004, UR/SCR):
+  // อัตโนมัติ เมื่อ Avatar ใบนี้ โจมตี และทำลาย Avatar ฝ่ายตรงข้ามสำเร็จจากการต่อสู้ : ฝ่ายตรงข้าม หงาย LIFE Card 1 ใบ
+  if (isAvatarCombat && destroyedDefenders.length > 0 && !attackerWasBlanked) {
+    const isBt06004 =
+      currentAttacker.card.printId === 'BT06-004' ||
+      currentAttacker.card.printId.startsWith('BT06-004-') ||
+      /เมื่อ\s*Avatar\s*ใบนี้\s*โจมตี\s*และทำลาย\s*Avatar\s*ฝ่ายตรงข้ามสำเร็จจากการต่อสู้\s*:\s*ฝ่ายตรงข้าม\s*หงาย\s*LIFE Card\s*1\s*ใบ/.test(currentAttacker.card.mainEffect ?? '');
+    if (isBt06004) {
+      for (let killIdx = 0; killIdx < destroyedDefenders.length; killIdx += 1) {
+        const opp = next.players[targetPlayerId];
+        const topIndex = opp ? opp.lifeDeck.findIndex(card => !card.isFaceUp) : -1;
+        if (!opp || topIndex === -1) break;
+        const topLife = opp.lifeDeck[topIndex];
+        const updatedLifeDeck = opp.lifeDeck.map((card, index) =>
+          index === topIndex ? { ...card, isFaceUp: true } : card
+        );
+        const allFaceUp = updatedLifeDeck.every(card => card.isFaceUp);
+        const triggersNextMain = !/ถูกหงายจากการโจมตี/.test(topLife.card.mainEffect ?? '');
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [targetPlayerId]: {
+              ...opp,
+              lifeDeck: updatedLifeDeck,
+              isCritical: opp.isCritical || allFaceUp,
+              ...(triggersNextMain
+                ? { pendingLifeEffects: [...(opp.pendingLifeEffects ?? []), topLife.instanceId] }
+                : {})
+            }
+          }
+        };
+        next = appendGameEvents(next, [{
+          type: 'LIFE_REVEALED',
+          instanceId: topLife.instanceId,
+          playerId: targetPlayerId,
+          actorId: attackerPlayerId,
+          eventId: `${eventIdBase}:bt06-004-life:${killIdx}:${topLife.instanceId}`
+        }]);
+        logs.push(`${currentAttacker.card.name}: โจมตีและทำลาย Avatar จากการต่อสู้สำเร็จ — ${opp.name} หงาย LIFE Card 1 ใบ`);
       }
     }
   }

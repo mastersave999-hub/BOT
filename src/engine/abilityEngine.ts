@@ -1,10 +1,12 @@
-import { GameState, CardInstance, PlayerState, Card } from './types';
+import { GameState, CardInstance, PlayerState, Card, PendingInteractiveTrigger } from './types';
 import { getRegisteredLandMagicHook, isHospitalRestrictedThisTurn } from './gameRules';
-import { registerMagicAbilityExecutor, resolveEffectPlan, type EffectDefinition } from './effectResolver';
+import { registerImmediateLifeCardExecutor, registerMagicAbilityExecutor, resolveEffectPlan, type EffectDefinition } from './effectResolver';
 import { recomputeContinuousEffects, expirePreventionShieldsAt, isCardAbilitiesBlanked } from './continuousEffects';
 import { calculateEffectiveSymbol } from './layers';
 import { dispatchTriggersForEvent } from './triggerEngine';
 import { parseCardText, toCardTextEffectPlan, parseContinuousPowerEffects, isRegisteredTriggerEvent, activateRegisteredCardTextAbility } from './cardTextAdapter';
+import { getVerifiedStaticAst } from './ai/verifiedStaticAsts';
+import { analyzeAstClauseRequirements, executeAstClause } from './ai/astEngineAdapter';
 
 type LayerMod = CardInstance['layerModifiers'][number];
 
@@ -528,6 +530,8 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'bt10_001_ganesha_negate': return `${source.name}: เซ่นไหว้ Avatar {Symbol เทพ} ใบอื่น 1 ใบ → ยกเลิกความสามารถ Avatar หรือ Magic ของฝ่ายตรงข้าม`;
     case 'bt09_001_shiva_wheelchair_summon': return `${source.name}: อัญเชิญจากมือเมื่อ "พระอิศวร" ถูกทำลายลงนรก → ตั้ง POWER ตั้งต้นครึ่งหนึ่งและลด POWER ฝ่ายตรงข้าม`;
     case 'cc03_042_equivalent_exchange': return `${source.name}: แสดง Avatar บนมือ 2 ใบ นำกลับเข้า Deck สับ Deck แล้วจั่ว 3 ใบ`;
+    case 'bt06_004_naga_match_power': return `${source.name}: ปรับ POWER ของ Avatar "นาค" {Symbol สัตว์มหัศจรรย์} ใบอื่นทุกใบบน Avatar Zone เราให้เท่ากับ POWER ของการ์ดใบนี้จนจบเทิร์น`;
+    case 'bt07_001_flip_own_life_activate': return `${source.name}: หงาย LIFE Card ใบบนสุดของเรา → สั่งใช้ความสามารถของ LIFE Card ใบนั้นในเทิร์นนี้ทันที`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -1004,6 +1008,64 @@ export function getRuntimeExecutionBlockers(card: Card): string[] {
   return ['printed effect has no verified runtime execution path'];
 }
 
+export function executeLifeCardAbilityImmediate(
+  state: GameState,
+  playerId: string,
+  lifeCard: CardInstance
+): { state: GameState; logs: string[] } {
+  const beforeState = state;
+  const direct = executeCardAbility(state, playerId, lifeCard, 'LIFE_FLIP');
+  const staticAst = getVerifiedStaticAst(lifeCard.card);
+  if (direct.state !== beforeState || (!staticAst && direct.logs.length > 0)) {
+    return direct;
+  }
+  if (!staticAst) return direct;
+  let nextState = state;
+  const logs: string[] = [];
+  for (let clauseIndex = 0; clauseIndex < staticAst.clauses.length; clauseIndex++) {
+    const clause = staticAst.clauses[clauseIndex];
+    if (!clause || clause.effects.length === 0) continue;
+    const adapterCtx = {
+      actorId: playerId,
+      sourceInstanceId: lifeCard.instanceId,
+      sourceCardType: 'Life' as const
+    };
+    const req = analyzeAstClauseRequirements(nextState, staticAst, clauseIndex, adapterCtx);
+    if (req.status === 'READY') {
+      const astRes = executeAstClause(nextState, staticAst, clauseIndex, adapterCtx);
+      if (astRes.ok) {
+        nextState = astRes.state;
+        logs.push(...(astRes.logs.length > 0 ? astRes.logs : [`${lifeCard.card.name}: ผลของการ์ดทำงานแล้ว`]));
+      }
+    } else if (req.status === 'NEEDS_INPUT') {
+      const triggerId = `${state.id}:bt07-001-life:${state.turnNumber}:${playerId}:${lifeCard.instanceId}:clause${clauseIndex}`;
+      const existing = nextState.pendingInteractiveTriggers ?? [];
+      if (!existing.some(item => item.id === triggerId)) {
+        const pendingTrigger: PendingInteractiveTrigger = {
+          id: triggerId,
+          eventId: `${state.id}:bt07-001-life:${state.turnNumber}:${playerId}:${lifeCard.instanceId}`,
+          sourceInstanceId: lifeCard.instanceId,
+          card: lifeCard.card,
+          controllerId: playerId,
+          eventType: 'PHASE_STARTED',
+          clauseIndex,
+          ast: staticAst,
+          promptKind: req.modalPrompt ? 'MODAL' : req.dicePrompt ? 'DICE' : req.costPrompt ? 'COST' : 'TARGET',
+          turnNumber: state.turnNumber
+        };
+        nextState = {
+          ...nextState,
+          pendingInteractiveTriggers: [...existing, pendingTrigger]
+        };
+        logs.push(`${lifeCard.card.name}: รอผู้เล่นเลือกเป้าหมายความสามารถ LIFE Card`);
+      }
+    }
+  }
+  return { state: nextState, logs };
+}
+
 registerMagicAbilityExecutor((state, actorId, sourceCard, targetAvatarId) =>
   executeCardAbility(state, actorId, sourceCard, 'MAGIC_CAST', targetAvatarId)
 );
+
+registerImmediateLifeCardExecutor(executeLifeCardAbilityImmediate);

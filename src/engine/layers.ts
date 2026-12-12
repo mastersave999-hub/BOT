@@ -58,7 +58,7 @@ export function applyPowerModifierForAvatar(
   return currentPower + modifier.powerMod;
 }
 
-function calculateLayer0BasePower(avatar: CardInstance): number {
+export function calculateLayer0BasePower(avatar: CardInstance): number {
   let base = Math.max(0, (avatar.basePowerOverride ?? avatar.card.power ?? 0) + (avatar.basePowerMod ?? 0));
   for (const modifier of avatar.layerModifiers) {
     if (modifier.basePowerSet !== undefined) {
@@ -121,12 +121,56 @@ export function calculateEffectiveCost(card: CardInstance): number {
   return Math.max(0, computed);
 }
 
+/** All 4 main Avatar colors in Battle of Talingchan (used by BT05-016 โคลัมบัส นักท่องเรือ). */
+export const ALL_AVATAR_COLORS = ['แดง', 'ฟ้า', 'เขียว', 'ม่วง'] as const;
+
+/** True when an Avatar carries the `#Avatar ใบนี้ถือเป็น Avatar ทุกสี` Rule Text (BT05-016). */
+export function isAllColorsAvatar(avatar: CardInstance): boolean {
+  return avatar.card.type === 'Avatar' && (
+    avatar.card.printId === 'BT05-016' ||
+    avatar.card.printId.startsWith('BT05-016-') ||
+    /#\s*Avatar\s*ใบนี้ถือเป็น\s*Avatar\s*ทุกสี/.test(avatar.card.mainEffect ?? '')
+  );
+}
+
 /** Effective Color of a card instance, applying temporary or continuous color overrides (e.g. BT11-019). */
 export function calculateEffectiveColor(avatar: CardInstance): string {
   const modifiers = [...avatar.layerModifiers]
     .filter(modifier => modifier.colorMod !== undefined)
     .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
   return modifiers.reduce((color, modifier) => modifier.colorMod ?? color, avatar.card.color ?? 'ไร้สี');
+}
+
+/** All effective colors of a card instance (BT05-016 counts as all 4 main colors simultaneously). */
+export function getEffectiveColors(avatar: CardInstance): string[] {
+  if (isAllColorsAvatar(avatar)) {
+    return [...ALL_AVATAR_COLORS];
+  }
+  const color = calculateEffectiveColor(avatar);
+  return color ? [color] : [];
+}
+
+/** True when the card has the given effective color (honors BT05-016 all-color Rule Text). */
+export function avatarHasColor(avatar: CardInstance, color: string): boolean {
+  const normalized = color.trim().replace(/^สี/, '');
+  if (!normalized) return false;
+  return getEffectiveColors(avatar).some(c => c.trim().replace(/^สี/, '') === normalized);
+}
+
+/** True when a Symbol string represents the Naga / Magical Beast tribe (สัตว์วิเศษ / สัตว์มหัศจรรย์ alias). */
+export function isMagicalBeastSymbol(symbol: string | null | undefined): boolean {
+  const s = (symbol ?? '').trim();
+  return s.includes('สัตว์วิเศษ') || s.includes('สัตว์มหัศจรรย์');
+}
+
+/** Matches an effective Symbol against a required Symbol token, handling สัตว์วิเศษ <-> สัตว์มหัศจรรย์ alias. */
+export function symbolMatches(actualSymbol: string | null | undefined, requiredSymbol: string): boolean {
+  const actual = (actualSymbol ?? '').trim();
+  const required = requiredSymbol.trim();
+  if (!actual || !required) return false;
+  if (actual.includes(required)) return true;
+  if (isMagicalBeastSymbol(required) && isMagicalBeastSymbol(actual)) return true;
+  return false;
 }
 
 /** All effective names of a card instance (primary nameOverride/nameMod/printed name + printed # aliases + continuous additionalNames). */

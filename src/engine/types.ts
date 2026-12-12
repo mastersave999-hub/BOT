@@ -253,6 +253,10 @@ export interface CardInstance {
   grantedBattleKillLifeDamageUntilTurnNumber?: number;
   /** Granted by KD04-012 (THE END): until End of Turn, attacking battles all opponent Avatars simultaneously. */
   grantedBattleAllOpponentAvatarsUntilTurnNumber?: number;
+  /** Granted by BT06-001 (วิรูฬ นาคเกล็ดทอง) at Battle Phase start (POWER >= 7): LIFE Card flipped by this Avatar's attack has its ability suppressed until EOT. */
+  suppressLifeEffectOnAttackUntilTurnNumber?: number;
+  /** Granted by BT06-002 (ฉัพพยา นาคเกล็ดรุ้ง) at Battle Phase start (POWER >= 7): successful LIFE Card attack deals 2 LIFE Card damage until EOT. */
+  doubleLifeDamageUntilTurnNumber?: number;
   /** BT11-068 ("หนึ่งเดียวเพื่อทุกอย่าง"): count of host transfers while on field (+1 POWER per transfer); cleared on leaving field. */
   oneForAllTransfers?: number;
   layerModifiers: {
@@ -504,7 +508,7 @@ export interface DestructionReplacementCandidate {
   sourceZone: 'avatarZone' | 'constructZone' | 'attached' | 'hell';
   hostInstanceId?: string;
   label: string;
-  action: 'SEND_SUBSTITUTE_TO_HELL' | 'REDIRECT_TARGET' | 'EQUIP_FROM_HELL_REPLACEMENT';
+  action: 'SEND_SUBSTITUTE_TO_HELL' | 'REDIRECT_TARGET' | 'EQUIP_FROM_HELL_REPLACEMENT' | 'HALVE_BASE_POWER_REPLACEMENT';
   redirectDestination?: 'magicZone' | 'hand' | 'darkDimension';
 }
 

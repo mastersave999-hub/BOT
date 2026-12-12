@@ -1,5 +1,5 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
-import { calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
+import { avatarHasColor, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard, symbolMatches } from './layers';
 import {
   buildBt11064NatActivatedClause,
   hasControlChangeImmunityText,
@@ -99,7 +99,7 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
     const controller = state.players[source.controllerId];
     const distinctColors = new Set(
       (controller?.avatarZone ?? [])
-        .map(av => normalizeColorToken(calculateEffectiveColor(av)))
+        .flatMap(av => getEffectiveColors(av).map(c => normalizeColorToken(c)))
         .filter(Boolean)
     );
     if (distinctColors.size < effect.requiresDistinctColorsOnField) return false;
@@ -155,7 +155,7 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
   const relation = effect.targetController ?? 'SOURCE_CONTROLLER';
   if (relation === 'SOURCE_CONTROLLER' && target.controllerId !== source.controllerId) return false;
   if (relation === 'OPPONENT' && target.controllerId === source.controllerId) return false;
-  if (effect.targetColor && normalizeColorToken(calculateEffectiveColor(target)) !== normalizeColorToken(effect.targetColor)) return false;
+  if (effect.targetColor && !avatarHasColor(target, effect.targetColor)) return false;
   if (effect.targetTextIncludes && !(target.card.mainEffect ?? '').includes(effect.targetTextIncludes)) return false;
   if (effect.targetExactCost !== undefined && (target.card.cost ?? 0) !== effect.targetExactCost) return false;
   if (effect.targetMaxCost !== undefined && (target.card.cost ?? 0) > effect.targetMaxCost) return false;
@@ -166,7 +166,7 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
   // granted/counted Symbol, not a target filter (BT03-032 counts its own new
   // Symbol); filtering on it would make the aura self-defeating.
   if (!effect.symbolAdd && !effect.perSymbolCountPower &&
-    targetSymbols.length > 0 && !targetSymbols.some(symbol => calculateEffectiveSymbol(target)?.includes(symbol))) return false;
+    targetSymbols.length > 0 && !targetSymbols.some(symbol => symbolMatches(calculateEffectiveSymbol(target), symbol))) return false;
   if (effect.targetNameIncludes && !cardMatchesName(target, effect.targetNameIncludes, false)) return false;
   if (effect.targetExactNames?.length && !effect.targetExactNames.some(name => cardMatchesName(target, name, true))) return false;
   // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี "X"": the aura lives only while that named

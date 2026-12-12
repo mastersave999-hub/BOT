@@ -2754,8 +2754,9 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
     const targetAvatar = ai.avatarZone.find(a => a.instanceId === pending.targetCardId);
     const targetPower = targetAvatar ? calculateNetPower(targetAvatar) : 0;
     const bestCandidate = [...pending.candidates].sort((a, b) => {
-      const rank = (zone: typeof a.sourceZone) => (zone === 'hell' ? 0 : zone === 'attached' ? 1 : 2);
-      if (rank(a.sourceZone) !== rank(b.sourceZone)) return rank(a.sourceZone) - rank(b.sourceZone);
+      const rank = (cand: typeof a) =>
+        cand.action === 'HALVE_BASE_POWER_REPLACEMENT' ? 0 : cand.sourceZone === 'hell' ? 0 : cand.sourceZone === 'attached' ? 1 : 2;
+      if (rank(a) !== rank(b)) return rank(a) - rank(b);
       const aCard = a.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === a.substituteInstanceId) : undefined;
       const bCard = b.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === b.substituteInstanceId) : undefined;
       return (aCard ? calculateNetPower(aCard) : 0) - (bCard ? calculateNetPower(bCard) : 0);
@@ -2765,7 +2766,9 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
       : undefined;
     const useSubstitute =
       !!bestCandidate &&
-      (bestCandidate.sourceZone !== 'avatarZone' || (subAvatar ? calculateNetPower(subAvatar) : 0) <= targetPower);
+      (bestCandidate.action === 'HALVE_BASE_POWER_REPLACEMENT' ||
+        bestCandidate.sourceZone !== 'avatarZone' ||
+        (subAvatar ? calculateNetPower(subAvatar) : 0) <= targetPower);
     const result = resolveDestructionReplacement(
       state,
       aiPlayerId,

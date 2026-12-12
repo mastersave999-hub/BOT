@@ -3,7 +3,7 @@ import { appendGameEvents, type GameEvent } from './gameEvents';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
-import { calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { avatarHasColor, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, isMagicalBeastSymbol } from './layers';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { findDestructionReplacementCandidates, findMandatoryDestructionRedirect } from './replacement';
 
@@ -1107,6 +1107,8 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       aiActivatedClausesThisTurn: undefined,
       grantedBattleKillLifeDamageUntilTurnNumber: undefined,
       grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined,
+      suppressLifeEffectOnAttackUntilTurnNumber: undefined,
+      doubleLifeDamageUntilTurnNumber: undefined,
       oneForAllTransfers: undefined,
       ...(!(sourceZone === 'avatarZone' && card.card.type === 'Avatar' && request.destination === 'hell' && (exitCause === 'EFFECT' || exitCause === 'COMBAT'))
         ? { grantedMangoLastWords: undefined }
@@ -1116,7 +1118,9 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       usedDestructionReplacementOncePerSummon: undefined,
       grantedMangoLastWords: undefined,
       grantedBattleKillLifeDamageUntilTurnNumber: undefined,
-      grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined
+      grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined,
+      suppressLifeEffectOnAttackUntilTurnNumber: undefined,
+      doubleLifeDamageUntilTurnNumber: undefined
     } : {}),
     // The hand is always a face-up zone for its owner: cards arriving from the
     // Deck (face-down) must not stay face-down once they enter a hand.
@@ -1611,7 +1615,7 @@ export function applySummonCostHooks(
   // สอดแนม 1 ใบ ถ้าการ์ดใบนั้นเป็น Avatar Symbol เดียวกับ Avatar ที่ถูกอัญเชิญ นำการ์ดใบนั้นขึ้นมือ ถ้าไม่ใช่นำการ์ดใบนั้นไว้ที่เดิม
   const durianCards = paidCards.filter(card => card.card.printId === 'BT05-019' ||
     /ถูกใช้เป็นค่า Cost เพื่ออัญเชิญ Avatar สีฟ้า\s*:\s*สอดแนม\s*1\s*ใบ/.test(card.card.mainEffect ?? ''));
-  if (durianCards.length > 0 && summonedAvatar.card.color === 'ฟ้า') {
+  if (durianCards.length > 0 && avatarHasColor(summonedAvatar, 'ฟ้า')) {
     const summonedSymbols = (calculateEffectiveSymbol(summonedAvatar) ?? '')
       .split(/[\s,/]+/)
       .map(token => token.trim())
@@ -1658,7 +1662,7 @@ export function applySummonCostHooks(
   // Avatar ที่ถูกอัญเชิญจะไม่รับผลจากความสามารถ Magic Card ของฝ่ายตรงข้าม จนจบเทิร์นต่อไปของฝ่ายตรงข้าม
   const bioHeroCard = paidCards.find(card => card.card.printId === 'BT05-042' ||
     /ถูกใช้เป็นค่า Cost เพื่ออัญเชิญ Avatar สีเขียว/.test(card.card.mainEffect ?? ''));
-  if (bioHeroCard && summonedAvatar.card.color === 'เขียว') {
+  if (bioHeroCard && avatarHasColor(summonedAvatar, 'เขียว')) {
     const player = nextState.players[actorId];
     if (player) {
       const expiresTurn = nextState.turnNumber + Math.max(1, nextState.playerOrder.length - 1);
@@ -1709,6 +1713,93 @@ export function applySummonCostHooks(
                       layer: 2 as const,
                       powerMod: powerBonus,
                       sourceCardId: `summon-cost:PRMO-063:${paidCard.instanceId}`,
+                      expiresAt: 'END_OF_TURN' as const
+                    }
+                  ]
+                }
+              : avatar
+          )
+        }
+      }
+    };
+    logs.push(`${paidCard.card.name}: "${summonedAvatar.card.name}" ได้รับ POWER +${powerBonus} จนจบเทิร์น`);
+  }
+
+  // "อนันตวดี ราชินีแห่งนาค" (BT07-006):
+  // เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ Avatar "นาค" ที่เป็น {symbol สัตว์วิเศษ} : POWER + 3 ให้กับ Avatar ที่อัญเชิญ จนจบเทิร์น
+  for (const paidCard of paidCards) {
+    const anantawadiMatch = (paidCard.card.mainEffect ?? '').match(
+      /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*["“]([^"”]+)["”]\s*ที่เป็น\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*:\s*POWER\s*\+\s*(\d+)\s*ให้กับ\s*Avatar\s*ที่(?:ถูก)?อัญเชิญ\s*จนจบเทิร์น/u
+    );
+    const isBt07006 = paidCard.card.printId === 'BT07-006' || paidCard.card.printId.startsWith('BT07-006-');
+    if (!anantawadiMatch && !isBt07006) continue;
+    const requiredName = anantawadiMatch?.[1]?.trim() ?? 'นาค';
+    const requiredSymbol = anantawadiMatch?.[2]?.trim() ?? 'สัตว์วิเศษ';
+    const powerBonus = anantawadiMatch?.[3] ? Number(anantawadiMatch[3]) : 3;
+    const effSym = calculateEffectiveSymbol(summonedAvatar);
+    const symOk = isMagicalBeastSymbol(requiredSymbol)
+      ? isMagicalBeastSymbol(effSym)
+      : (effSym ?? '').includes(requiredSymbol);
+    if (!cardMatchesName(summonedAvatar, requiredName, false) || !symOk) continue;
+    const player = nextState.players[actorId];
+    if (!player) continue;
+    nextState = {
+      ...nextState,
+      players: {
+        ...nextState.players,
+        [actorId]: {
+          ...player,
+          avatarZone: player.avatarZone.map(avatar =>
+            avatar.instanceId === summonedAvatar.instanceId
+              ? {
+                  ...avatar,
+                  layerModifiers: [
+                    ...avatar.layerModifiers,
+                    {
+                      layer: 2 as const,
+                      powerMod: powerBonus,
+                      sourceCardId: `summon-cost:BT07-006:${paidCard.instanceId}`,
+                      expiresAt: 'END_OF_TURN' as const
+                    }
+                  ]
+                }
+              : avatar
+          )
+        }
+      }
+    };
+    logs.push(`${paidCard.card.name}: "${summonedAvatar.card.name}" ได้รับ POWER +${powerBonus} จนจบเทิร์น`);
+  }
+
+  // "โจอี้ นักบอลขาหัก" (BT05-008):
+  // เมื่อการ์ดใบนี้ถูกใช้เป็นค่า Cost ในการอัญเชิญ Avatar สีแดง : POWER +1 ให้กับ Avatar ที่ถูกอัญเชิญจนจบเทิร์น
+  for (const paidCard of paidCards) {
+    const joeyMatch = (paidCard.card.mainEffect ?? '').match(
+      /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*(?:เพื่อ|ในการ)อัญเชิญ\s*Avatar\s*สี(\S+)\s*:\s*POWER\s*\+\s*(\d+)\s*ให้กับ\s*Avatar\s*ที่(?:ถูก)?อัญเชิญ\s*จนจบเทิร์น/u
+    );
+    const isBt05008 = paidCard.card.printId === 'BT05-008' || paidCard.card.printId.startsWith('BT05-008-');
+    if (!joeyMatch && !isBt05008) continue;
+    const requiredColor = joeyMatch?.[1]?.trim() ?? 'แดง';
+    const powerBonus = joeyMatch?.[2] ? Number(joeyMatch[2]) : 1;
+    if (!avatarHasColor(summonedAvatar, requiredColor)) continue;
+    const player = nextState.players[actorId];
+    if (!player) continue;
+    nextState = {
+      ...nextState,
+      players: {
+        ...nextState.players,
+        [actorId]: {
+          ...player,
+          avatarZone: player.avatarZone.map(avatar =>
+            avatar.instanceId === summonedAvatar.instanceId
+              ? {
+                  ...avatar,
+                  layerModifiers: [
+                    ...avatar.layerModifiers,
+                    {
+                      layer: 2 as const,
+                      powerMod: powerBonus,
+                      sourceCardId: `summon-cost:BT05-008:${paidCard.instanceId}`,
                       expiresAt: 'END_OF_TURN' as const
                     }
                   ]

@@ -9,6 +9,7 @@ import { analyzeAstClauseRequirements, executeAstClause } from './ai/astEngineAd
 import { resolveEffectPlan } from './effectResolver';
 import { parseCardText } from './cardTextAdapter';
 import { findEligiblePostdromeBattleTargets } from './evolveTransfer';
+import { calculateNetPower } from './layers';
 
 export function isFirstPlayerFirstTurn(state: GameState, playerId: string): boolean {
   return state.turnNumber === 1 && state.playerOrder[0] === playerId && state.playerOrder[state.currentTurnPlayerIndex] === playerId;
@@ -128,6 +129,65 @@ export function transitionGamePhase(state: GameState, playerId: string, nextPhas
         };
       }
       break;
+    }
+  }
+  // BT06-001 ("วิรูฬ นาคเกล็ดทอง") & BT06-002 ("ฉัพพยา นาคเกล็ดรุ้ง"):
+  // Start of Battle Phase auto-trigger: if POWER >= 7 at the start of Battle Phase,
+  // grant LIFE-effect suppression (BT06-001) or double LIFE damage (BT06-002) until End of Turn.
+  if (nextPhase === 'BATTLE') {
+    const activePlayer = nextState.players[playerId];
+    if (activePlayer) {
+      const nagaBattleLogs: GameState['eventLog'] = [];
+      let nagaChanged = false;
+      const updatedAvatars = activePlayer.avatarZone.map(av => {
+        if (isCardAbilitiesBlanked(av, nextState.turnNumber)) return av;
+        if (calculateNetPower(av) < 7) return av;
+        const text = av.card.mainEffect ?? '';
+        const isBt06001 =
+          av.card.printId === 'BT06-001' ||
+          av.card.printId.startsWith('BT06-001-') ||
+          /LIFE Card\s*ที่ถูกหงายจากการโจมตีของ\s*Avatar\s*ใบนี้\s*ความสามารถจะไม่ทำงาน/.test(text);
+        const isBt06002 =
+          av.card.printId === 'BT06-002' ||
+          av.card.printId.startsWith('BT06-002-') ||
+          /เมื่อ\s*Avatar\s*ใบนี้\s*โจมตี\s*LIFE Card\s*สำเร็จ\s*จะทำความเสียหายต่อ\s*LIFE Card\s*2\s*ใบ/.test(text);
+        if (!isBt06001 && !isBt06002) return av;
+        nagaChanged = true;
+        if (isBt06001) {
+          nagaBattleLogs.push({
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${av.card.name}: POWER ≥ 7 ในช่วงเริ่ม Battle Phase — LIFE Card ที่ถูกหงายจากการโจมตีของใบนี้ความสามารถจะไม่ทำงานจนจบเทิร์น`,
+            actorId: playerId
+          });
+        }
+        if (isBt06002) {
+          nagaBattleLogs.push({
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${av.card.name}: POWER ≥ 7 ในช่วงเริ่ม Battle Phase — เมื่อโจมตี LIFE Card สำเร็จจะทำความเสียหายต่อ LIFE Card 2 ใบจนจบเทิร์น`,
+            actorId: playerId
+          });
+        }
+        return {
+          ...av,
+          ...(isBt06001 ? { suppressLifeEffectOnAttackUntilTurnNumber: nextState.turnNumber } : {}),
+          ...(isBt06002 ? { doubleLifeDamageUntilTurnNumber: nextState.turnNumber } : {})
+        };
+      });
+      if (nagaChanged) {
+        nextState = {
+          ...nextState,
+          players: {
+            ...nextState.players,
+            [playerId]: {
+              ...activePlayer,
+              avatarZone: updatedAvatars
+            }
+          },
+          eventLog: [...nextState.eventLog, ...nagaBattleLogs]
+        };
+      }
     }
   }
   return nextState;
@@ -666,14 +726,18 @@ export function finishEndPhaseTurn(state: GameState): GameState {
             const expireKeywords = avatar.keywordGrants?.some(grant => grant.expiresAtTurnNumber !== undefined && grant.expiresAtTurnNumber <= state.turnNumber);
             const expireBattleLife = avatar.grantedBattleKillLifeDamageUntilTurnNumber !== undefined && avatar.grantedBattleKillLifeDamageUntilTurnNumber <= state.turnNumber;
             const expireBattleAll = avatar.grantedBattleAllOpponentAvatarsUntilTurnNumber !== undefined && avatar.grantedBattleAllOpponentAvatarsUntilTurnNumber <= state.turnNumber;
-            if (!expireKeywords && !expireBattleLife && !expireBattleAll) return avatar;
+            const expireSuppressLife = avatar.suppressLifeEffectOnAttackUntilTurnNumber !== undefined && avatar.suppressLifeEffectOnAttackUntilTurnNumber <= state.turnNumber;
+            const expireDoubleLife = avatar.doubleLifeDamageUntilTurnNumber !== undefined && avatar.doubleLifeDamageUntilTurnNumber <= state.turnNumber;
+            if (!expireKeywords && !expireBattleLife && !expireBattleAll && !expireSuppressLife && !expireDoubleLife) return avatar;
             return {
               ...avatar,
               ...(expireKeywords
                 ? { keywordGrants: avatar.keywordGrants?.filter(grant => grant.expiresAtTurnNumber === undefined || grant.expiresAtTurnNumber > state.turnNumber) }
                 : {}),
               ...(expireBattleLife ? { grantedBattleKillLifeDamageUntilTurnNumber: undefined } : {}),
-              ...(expireBattleAll ? { grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined } : {})
+              ...(expireBattleAll ? { grantedBattleAllOpponentAvatarsUntilTurnNumber: undefined } : {}),
+              ...(expireSuppressLife ? { suppressLifeEffectOnAttackUntilTurnNumber: undefined } : {}),
+              ...(expireDoubleLife ? { doubleLifeDamageUntilTurnNumber: undefined } : {})
             };
           })
         }];

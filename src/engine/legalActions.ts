@@ -10,7 +10,7 @@ import type { AiEffectAst } from './ai/effectAst';
 import { analyzeAstClauseRequirements, isActivatedAstClause } from './ai/astEngineAdapter';
 import { getRuntimeExecutionMode, modeAllowsAutoExecution, peekRuntimeCompileStatus } from './ai/runtimeFallback';
 import { getVerifiedStaticAst, toRawAiEffectAst } from './ai/verifiedStaticAsts';
-import { calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
+import { calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard, isMagicalBeastSymbol } from './layers';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -1814,6 +1814,54 @@ export function deriveLegalActivatedAbilities(
           candidateIds: otherGodAvatars.map(av => av.instanceId),
           promptTh: 'เลือกเซ่นไหว้ Avatar {Symbol เทพ} ใบอื่นบน Avatar Zone ฝ่ายเรา 1 ใบเพื่อยกเลิกความสามารถนั้น'
         },
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt06_004_naga_match_power') {
+      const otherNagas = player.avatarZone.filter(
+        av =>
+          av.instanceId !== sourceCard.instanceId &&
+          av.card.type === 'Avatar' &&
+          cardMatchesName(av, 'นาค', false) &&
+          isMagicalBeastSymbol(calculateEffectiveSymbol(av))
+      );
+      if (otherNagas.length === 0) {
+        results.push(buildBlocked('ต้องมี Avatar "นาค" {Symbol สัตว์มหัศจรรย์} ใบอื่นบน Avatar Zone ฝ่ายเราอย่างน้อย 1 ใบ'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง สั่งใช้ (ปรับ POWER "นาค" ใบอื่นให้เท่ากับการ์ดใบนี้)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
+        targetSpec: null
+      });
+      continue;
+    }
+
+    if (primaryEffect.kind === 'bt07_001_flip_own_life_activate') {
+      const hasFaceDownLife = player.lifeDeck.some(c => !c.isFaceUp);
+      if (!hasFaceDownLife) {
+        results.push(buildBlocked('ไม่มี LIFE Card ที่คว่ำอยู่ให้หงาย'));
+        continue;
+      }
+      results.push({
+        abilityIndex,
+        sourceInstanceId: sourceCard.instanceId,
+        sourceZone,
+        label: 'เทิร์นละครั้ง สั่งใช้ (หงาย LIFE ใบบนสุด → ใช้ความสามารถทันที)',
+        sourceText: clause.source,
+        isOncePerTurn,
+        usedThisTurn,
+        canActivate: true,
+        costSpec: null,
         targetSpec: null
       });
       continue;

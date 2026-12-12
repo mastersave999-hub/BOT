@@ -1,5 +1,5 @@
 import type { CardInstance } from './types';
-import { cardMatchesName } from './layers';
+import { avatarHasColor, cardMatchesName, symbolMatches } from './layers';
 
 export interface GemPaymentOptions {
   /** InstanceIds whose Gem is treated as ไร้สี (colorless) by an active continuous aura (e.g. "สภาแบงค์" BT06-061). */
@@ -40,6 +40,21 @@ function resolveConditionalCostGemOverride(
   if (!text) return null;
   const regex = /#เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*"([^"]+)"\s*การ์ดใบนี้จะถือว่ามี\s*GEM\s*(\d+)\s*(ไร้สี|สี[^\s]+)/g;
   for (const match of text.matchAll(regex)) {
+    const requiredName = match[1].trim();
+    const gemValue = Number(match[2]);
+    const rawColor = match[3].trim();
+    if (!requiredName || !Number.isFinite(gemValue)) continue;
+    if (cardMatchesName(targetCard, requiredName, false)) {
+      const normalizedColor = isColorlessGemColor(rawColor)
+        ? 'ไร้สี'
+        : rawColor.replace(/^สี/, '');
+      return { gem: Math.max(0, gemValue), color: normalizedColor };
+    }
+  }
+  // BT07-006 ("อนันตวดี ราชินีแห่งนาค"):
+  // "เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ อนันต์ ราชาแห่งนาค Avatar ใบนี้จะถือว่ามี 6 GEM สีแดง"
+  const bt07006Regex = /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*(?:Avatar\s*)?["“]?([^"”\n:]+?)["”]?\s*(?:Avatar|การ์ด)\s*ใบนี้จะถือว่ามี\s*(\d+)\s*GEM\s*(ไร้สี|สี[^\s]+)/gu;
+  for (const match of text.matchAll(bt07006Regex)) {
     const requiredName = match[1].trim();
     const gemValue = Number(match[2]);
     const rawColor = match[3].trim();
@@ -130,13 +145,14 @@ export function getGemPaymentCardUnavailableReason(
     const requiredSymbol = costOnly[1].trim();
     const requiredColor = costOnly[2].trim();
     if (targetCard.card.type !== 'Avatar' ||
-      !(targetCard.symbolOverride ?? targetCard.card.symbol ?? '').includes(requiredSymbol) ||
-      (targetCard.card.color ?? '').trim() !== requiredColor) {
+      !symbolMatches(targetCard.symbolOverride ?? targetCard.card.symbol, requiredSymbol) ||
+      !avatarHasColor(targetCard, requiredColor)) {
       return `${paymentCard.card.name} ใช้เป็น Cost ได้เฉพาะ Avatar {Symbol ${requiredSymbol}} สี${requiredColor}`;
     }
   }
 
-  // "นางลักษมี" (PRMO-063): "การ์ดใบนี้ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {symbol เทพ} เท่านั้น"
+  // "นางลักษมี" (PRMO-063) & "อนันตวดี ราชินีแห่งนาค" (BT07-006):
+  // "การ์ดใบนี้ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {symbol X} เท่านั้น"
   const costSymbolOnly = (paymentCard.card.mainEffect ?? '').match(
     /การ์ดใบนี้ใช้เป็น\s*Cost\s*การอัญเชิญได้เฉพาะ\s*Avatar\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*เท่านั้น/u
   );
@@ -144,7 +160,7 @@ export function getGemPaymentCardUnavailableReason(
     const requiredSymbol = costSymbolOnly[1].trim();
     if (
       targetCard.card.type !== 'Avatar' ||
-      !(targetCard.symbolOverride ?? targetCard.card.symbol ?? '').includes(requiredSymbol)
+      !symbolMatches(targetCard.symbolOverride ?? targetCard.card.symbol, requiredSymbol)
     ) {
       return `${paymentCard.card.name} ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {Symbol ${requiredSymbol}} เท่านั้น`;
     }
@@ -154,8 +170,8 @@ export function getGemPaymentCardUnavailableReason(
   if (!Number.isFinite(gem) || gem < 1) return 'GEM 0 ไม่สามารถใช้จ่าย Cost ได้';
 
   const gemColors = resolveEffectiveGemColors(paymentCard, options, targetCard);
-  const targetColor = targetCard.card.color?.trim() ?? '';
-  if (!gemColors.includes('ไร้สี') && !gemColors.includes(targetColor)) {
+  const matchesTargetColor = gemColors.some(gemColor => avatarHasColor(targetCard, gemColor));
+  if (!gemColors.includes('ไร้สี') && !matchesTargetColor) {
     return gemColors.length > 1
       ? `GEM สี${gemColors.join('/')} ใช้ได้กับการ์ดสี${gemColors.join(' หรือ สี')}เท่านั้น`
       : `GEM สี${gemColors[0]} ใช้ได้กับการ์ดสี${gemColors[0]}เท่านั้น`;
