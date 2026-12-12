@@ -1207,6 +1207,90 @@ body {
   }
 }
 
+/* ============================================================================
+   BOTTCG RULED NOTEBOOK PAPER THEME (Lobby & Deck Menu)
+   Pure CSS ruled paper lines + red left margin + chunky comic borders/shadows
+   ============================================================================ */
+
+.bot-notebook-paper {
+  --notebook-margin-x: 18%;
+  background-color: #fcfcfa;
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent calc(var(--notebook-margin-x) - 1px),
+      rgba(248, 113, 113, 0.36) calc(var(--notebook-margin-x) - 1px),
+      rgba(248, 113, 113, 0.36) var(--notebook-margin-x),
+      transparent var(--notebook-margin-x)
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 29px,
+      rgba(147, 197, 253, 0.32) 29px,
+      rgba(147, 197, 253, 0.32) 30px
+    );
+  background-position: 0 0, 0 12px;
+  color: #111111;
+}
+
+@media (min-width: 640px) {
+  .bot-notebook-paper {
+    --notebook-margin-x: 64px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .bot-notebook-paper {
+    --notebook-margin-x: 96px;
+  }
+}
+
+.bot-comic-card {
+  background-color: #ffffff;
+  border: 2px solid #000000;
+  box-shadow: 0 4px 0 #000000;
+}
+
+.bot-comic-btn {
+  border: 2px solid #000000;
+  box-shadow: 0 4px 0 #000000;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.bot-comic-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 0 #000000;
+}
+
+.bot-comic-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #000000;
+}
+
+.bot-comic-btn-sm {
+  border: 2px solid #000000;
+  box-shadow: 0 3px 0 #000000;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.bot-comic-btn-sm:active:not(:disabled) {
+  transform: translateY(1.5px);
+  box-shadow: 0 1.5px 0 #000000;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-comic-btn,
+  .bot-comic-btn-sm {
+    transition: none;
+  }
+  .bot-comic-btn:hover:not(:disabled),
+  .bot-comic-btn:active:not(:disabled),
+  .bot-comic-btn-sm:active:not(:disabled) {
+    transform: none;
+  }
+}
+
 
 
 

@@ -478,7 +478,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
           </div>
 
           <div className="pt-1 border-t border-slate-800 text-[10px] text-slate-500 flex justify-between">
-            <span>{card.creator || 'Team YUK / PASULOL'}</span>
+            <span>{card.creator || 'Battle of Talingchan'}</span>
             <span>Rule Book Ver. 3.2</span>
           </div>
         </div>
