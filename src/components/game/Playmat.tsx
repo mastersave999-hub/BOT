@@ -3,6 +3,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GameState, CardInstance, Card, DeferredReactionAction, ManualOverrideAction, ManualOverrideContext, ReactionTrigger, ReactionWindow, TopDeckGuessType } from '../../engine/types';
 import {
+  beginGuestPendingAction,
+  createGuestSyncTracker,
+  diagnoseGameStateSyncRejection,
+  evaluateGuestActionRejected,
+  evaluateIncomingGuestSync,
+  executeAuthoritativeGuestAction,
+  GUEST_ACTION_TIMEOUT_MS,
   isReactionCommandCurrent,
   isEndPhaseDiscardCommandCurrent,
   isExitPreventionCommandCurrent,
@@ -17,6 +24,8 @@ import {
   redactLifeCardsForViewer,
   restoreHiddenZonesFromCanonical,
   type ConnectionStatusInfo,
+  type GuestPlayerAction,
+  type GuestSyncTracker,
   type PlayerRegistryEntry,
   type RoomLink
 } from '../../engine/multiplayer';
@@ -966,6 +975,46 @@ export const Playmat: React.FC<PlaymatProps> = ({
   const baselineStateRef = useRef<GameState | null>(null);
   const initialGameStateRef = useRef<GameState>(gameState);
   const lastAuthoritativeResyncAtRef = useRef<number>(0);
+  const winnerNameRef = useRef<string | null>(winnerName);
+  winnerNameRef.current = winnerName;
+  const hostStateVersionRef = useRef<number>(0);
+  const hostPendingAckActionIdRef = useRef<string | null>(null);
+  const guestSyncTrackerRef = useRef<GuestSyncTracker>(createGuestSyncTracker(0));
+  const guestResyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearGuestResyncTimeout = () => {
+    if (guestResyncTimeoutRef.current) {
+      clearTimeout(guestResyncTimeoutRef.current);
+      guestResyncTimeoutRef.current = null;
+    }
+  };
+
+  const armGuestPendingAction = (actionId: string) => {
+    guestSyncTrackerRef.current = beginGuestPendingAction(guestSyncTrackerRef.current, actionId, Date.now());
+    clearGuestResyncTimeout();
+    if (!link || isHost) return;
+    guestResyncTimeoutRef.current = setTimeout(() => {
+      guestResyncTimeoutRef.current = null;
+      if (guestSyncTrackerRef.current.pendingActionId !== actionId) return;
+      link.send({ type: 'REQUEST_RESYNC', playerId: meId, reason: 'ACTION_TIMEOUT' });
+    }, GUEST_ACTION_TIMEOUT_MS);
+  };
+
+  const dispatchGuestPlayerAction = (action: GuestPlayerAction, optimisticState?: GameState) => {
+    if (!link || isHost) return;
+    armGuestPendingAction(action.actionId);
+    if (optimisticState) {
+      // Pin baselineStateRef so the generic SYNC effect does not emit a duplicate raw SYNC.
+      baselineStateRef.current = optimisticState;
+      latestGameStateRef.current = optimisticState;
+      setGameState(optimisticState);
+    }
+    link.send({ type: 'PLAYER_ACTION', action });
+  };
+
+  useEffect(() => () => {
+    clearGuestResyncTimeout();
+  }, []);
 
   // Viewer identity is strictly pinned to the local/human seat (`currentUserId`)
   // and MUST NEVER follow `activePlayerId` / `currentTurnPlayerIndex`.
@@ -1347,60 +1396,204 @@ export const Playmat: React.FC<PlaymatProps> = ({
     setInspectedCard(null);
   }, [activeChoiceRevision]);
 
+  const messageHandlersRef = useRef<{
+    appendLogs: (state: GameState, descriptions: string[], type?: string, actorId?: string) => GameState;
+    finishDeferredReactionAction: (state: GameState, action?: DeferredReactionAction) => void;
+    finishDeckChoice: (resolved: DeckOperationResult, actorId: string) => void;
+    finishModalChoice: (resolved: ModalChoiceResolution, actorId: string) => void;
+    runEngineActivatedAbility: (
+      baseState: GameState,
+      actorId: string,
+      sourceCard: CardInstance,
+      abilityIndex: number,
+      bindings: { costInstanceIds?: string[]; targetInstanceIds?: string[] }
+    ) => { ok: boolean; state: GameState; handledPrompt: boolean; reason?: string };
+    showNotification: (msg: string) => void;
+    pushEmoteBubble: (senderName: string, text: string, isMine: boolean) => void;
+    applyLocalRematchReset: (nextState: GameState) => void;
+  } | null>(null);
+
   useEffect(() => {
     if (!link) return;
-    const sendAuthoritativeResync = () => {
+    const effectiveWinnerFor = (state: GameState, overrideWinner?: string | null): string | null =>
+      overrideWinner !== undefined
+        ? overrideWinner
+        : (winnerNameRef.current ?? (state.winnerId ? (state.players[state.winnerId]?.name ?? state.winnerId) : null));
+
+    const sendAuthoritativeResync = (targetPlayerId?: string) => {
       if (!isHost) return;
       const now = Date.now();
-      if (now - lastAuthoritativeResyncAtRef.current < 250) return;
+      if (!targetPlayerId && now - lastAuthoritativeResyncAtRef.current < 250) return;
       lastAuthoritativeResyncAtRef.current = now;
-      link.send({ type: 'SYNC', state: gameState, winner: winnerName, forceResync: true });
+      const liveState = latestGameStateRef.current;
+      link.send(
+        {
+          type: 'SYNC',
+          state: liveState,
+          winner: effectiveWinnerFor(liveState),
+          stateVersion: hostStateVersionRef.current,
+          forceResync: true
+        },
+        targetPlayerId ? { onlyPlayerId: targetPlayerId } : undefined
+      );
     };
+
+    const sendActionRejected = (targetPlayerId: string, actionId: string, reason: string) => {
+      if (!isHost) return;
+      const liveState = latestGameStateRef.current;
+      link.send(
+        {
+          type: 'ACTION_REJECTED',
+          actionId,
+          reason,
+          stateVersion: hostStateVersionRef.current,
+          state: liveState,
+          winner: effectiveWinnerFor(liveState)
+        },
+        { onlyPlayerId: targetPlayerId }
+      );
+    };
+
+    const commitHostAuthoritativeBroadcast = (
+      nextState: GameState,
+      nextWinner: string | null,
+      lastAppliedActionId?: string
+    ) => {
+      hostStateVersionRef.current += 1;
+      latestGameStateRef.current = nextState;
+      baselineStateRef.current = nextState;
+      link.send({
+        type: 'SYNC',
+        state: nextState,
+        winner: nextWinner,
+        stateVersion: hostStateVersionRef.current,
+        ...(lastAppliedActionId ? { lastAppliedActionId } : {})
+      });
+      setGameState(nextState);
+      setWinnerName(nextWinner);
+    };
+
+    const commitHostStateForEffectBroadcast = (nextState: GameState, ackActionId?: string | null) => {
+      latestGameStateRef.current = nextState;
+      baselineStateRef.current = null;
+      hostPendingAckActionIdRef.current = ackActionId ?? null;
+      setGameState(nextState);
+    };
+
     const offMessage = link.onMessage((msg, senderPlayerId) => {
+      const currentState = latestGameStateRef.current;
+      const currentWinner = winnerNameRef.current;
+      const handlers = messageHandlersRef.current;
+
+      if (msg.type === 'REQUEST_RESYNC') {
+        if (!isHost || !senderPlayerId || msg.playerId !== senderPlayerId) return;
+        sendAuthoritativeResync(senderPlayerId);
+        return;
+      }
+
+      if (msg.type === 'PLAYER_ACTION') {
+        if (!isHost || !senderPlayerId) return;
+        const outcome = executeAuthoritativeGuestAction(currentState, msg.action, senderPlayerId);
+        if ('reason' in outcome) {
+          sendActionRejected(senderPlayerId, msg.action.actionId, outcome.reason);
+          return;
+        }
+        if (outcome.duplicate) {
+          link.send(
+            {
+              type: 'SYNC',
+              state: currentState,
+              winner: effectiveWinnerFor(currentState),
+              stateVersion: hostStateVersionRef.current,
+              lastAppliedActionId: msg.action.actionId
+            },
+            { onlyPlayerId: senderPlayerId }
+          );
+          return;
+        }
+        const resolvedWinner = outcome.winnerId
+          ? (outcome.state.players[outcome.winnerId]?.name ?? outcome.winnerId)
+          : effectiveWinnerFor(outcome.state);
+        commitHostAuthoritativeBroadcast(outcome.state, resolvedWinner, msg.action.actionId);
+        return;
+      }
+
+      if (msg.type === 'ACTION_REJECTED') {
+        if (isHost) return;
+        const decision = evaluateGuestActionRejected(guestSyncTrackerRef.current, msg);
+        if (!decision.apply) return;
+        guestSyncTrackerRef.current = decision.tracker;
+        if (decision.tracker.pendingActionId === null) {
+          clearGuestResyncTimeout();
+        }
+        if (msg.state && isGameStateValidForSync(msg.state)) {
+          const restoredOwnLife = preserveOwnLifeCardIdentities(msg.state, currentState, meId);
+          const nextState = recomputeContinuousAuras(restoredOwnLife);
+          baselineStateRef.current = nextState;
+          latestGameStateRef.current = nextState;
+          setGameState(nextState);
+          setWinnerName(
+            msg.winner ??
+            (nextState.winnerId ? (nextState.players[nextState.winnerId]?.name ?? nextState.winnerId) : null)
+          );
+          setSubmittedChoiceRevision(null);
+          setSubmittedDiscardRevision(null);
+          setPendingSummonSlot(null);
+          setPendingActivateAbility(null);
+          setPendingAbility(null);
+          setPendingCost(null);
+        }
+        handlers?.showNotification(msg.reason);
+        return;
+      }
+
       if (msg.type === 'END_PHASE_DISCARD') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isEndPhaseDiscardCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isEndPhaseDiscardCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
         const discarded = discardToHandLimit(
-          gameState,
+          currentState,
           senderPlayerId,
           msg.command.selectedInstanceIds,
           msg.command.expectedRevision,
           msg.command.commandId
         );
         if (!discarded.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        setGameState(finishEndPhaseTurn(discarded.state));
+        commitHostStateForEffectBroadcast(finishEndPhaseTurn(discarded.state));
         return;
       }
       if (msg.type === 'EXIT_PREVENTION_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isExitPreventionCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isExitPreventionCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
         const result = msg.command.kind === 'USE_EXIT_PREVENTION'
-          ? useExitPrevention(gameState, senderPlayerId, msg.command.sourceCardId!)
-          : declineExitPrevention(gameState, senderPlayerId, msg.command.expectedRevision);
+          ? useExitPrevention(currentState, senderPlayerId, msg.command.sourceCardId!)
+          : declineExitPrevention(currentState, senderPlayerId, msg.command.expectedRevision);
         if (!result.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        setGameState({ ...result.state, processedCommandIds: [...(gameState.processedCommandIds ?? []), msg.command.commandId].slice(-128) });
+        commitHostStateForEffectBroadcast({
+          ...result.state,
+          processedCommandIds: [...(currentState.processedCommandIds ?? []), msg.command.commandId].slice(-128)
+        });
         return;
       }
       if (msg.type === 'DESTRUCTION_REPLACEMENT_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isDestructionReplacementCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isDestructionReplacementCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
         const result = resolveDestructionReplacement(
-          gameState,
+          currentState,
           senderPlayerId,
           msg.command.kind === 'USE_DESTRUCTION_REPLACEMENT'
             ? {
@@ -1412,10 +1605,13 @@ export const Playmat: React.FC<PlaymatProps> = ({
           msg.command.expectedRevision
         );
         if (!result.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        setGameState({ ...result.state, processedCommandIds: [...(gameState.processedCommandIds ?? []), msg.command.commandId].slice(-128) });
+        commitHostStateForEffectBroadcast({
+          ...result.state,
+          processedCommandIds: [...(currentState.processedCommandIds ?? []), msg.command.commandId].slice(-128)
+        });
         return;
       }
       if (msg.type === 'SET_HOLD_PRIORITY') {
@@ -1426,65 +1622,75 @@ export const Playmat: React.FC<PlaymatProps> = ({
           const updated = msg.enabled
             ? (current.includes(senderPlayerId) ? current : [...current, senderPlayerId])
             : current.filter(id => id !== senderPlayerId);
-          return {
+          const next: GameState = {
             ...prev,
             holdPriorityPlayerIds: updated.length > 0 ? updated : undefined
           };
+          latestGameStateRef.current = next;
+          return next;
         });
         return;
       }
       if (msg.type === 'REACTION_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId || msg.command.playerId === meId) return;
-        const currentWindow = gameState.reactionWindow;
-        if (!isReactionCommandCurrent(gameState, msg.command, senderPlayerId) || !currentWindow) {
-          sendAuthoritativeResync();
+        const currentWindow = currentState.reactionWindow;
+        if (!isReactionCommandCurrent(currentState, msg.command, senderPlayerId) || !currentWindow) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
 
         if (msg.command.kind === 'PASS') {
-          const result = passReactionPriority(gameState, msg.command.playerId);
+          const result = passReactionPriority(currentState, msg.command.playerId);
           if (!result.ok) {
-            sendAuthoritativeResync();
+            sendAuthoritativeResync(senderPlayerId);
             return;
           }
-          const loggedState = result.logs?.length
-            ? appendLogs(result.state, result.logs, 'REACTION', msg.command.playerId)
+          const loggedState = result.logs?.length && handlers
+            ? handlers.appendLogs(result.state, result.logs, 'REACTION', msg.command.playerId)
             : result.state;
-          if (result.pendingAction) finishDeferredReactionAction(loggedState, result.pendingAction);
-          else setGameState(loggedState);
+          if (result.pendingAction && handlers) {
+            latestGameStateRef.current = loggedState;
+            handlers.finishDeferredReactionAction(loggedState, result.pendingAction);
+          } else {
+            commitHostStateForEffectBroadcast(loggedState);
+          }
           return;
         }
 
         if (msg.command.kind === 'PAY_COMBAT_KEYWORD') {
           const helperId = msg.command.cardInstanceId;
           const keyword = msg.command.combatKeyword;
-          const attackerId = gameState.battleContext?.attackerInstanceId ?? currentWindow.trigger.sourceInstanceId ?? currentWindow.trigger.targetInstanceId;
+          const attackerId = currentState.battleContext?.attackerInstanceId ?? currentWindow.trigger.sourceInstanceId ?? currentWindow.trigger.targetInstanceId;
           if (!helperId || !keyword || !attackerId || currentWindow.trigger.type !== 'ATTACK_DECLARED' || currentWindow.trigger.actorId !== senderPlayerId) {
-            sendAuthoritativeResync();
+            sendAuthoritativeResync(senderPlayerId);
             return;
           }
-          const paid = payCombatKeyword(gameState, attackerId, helperId, keyword);
+          const paid = payCombatKeyword(currentState, attackerId, helperId, keyword);
           if (!paid) {
-            sendAuthoritativeResync();
+            sendAuthoritativeResync(senderPlayerId);
             return;
           }
-          const helperCard = gameState.players[senderPlayerId]?.avatarZone.find(c => c.instanceId === helperId);
+          const helperCard = currentState.players[senderPlayerId]?.avatarZone.find(c => c.instanceId === helperId);
           const bonus = paid.players[senderPlayerId]?.avatarZone.find(c => c.instanceId === attackerId)?.layerModifiers.at(-1)?.powerMod ?? 0;
           const withRevision: GameState = paid.reactionWindow
             ? { ...paid, reactionWindow: { ...paid.reactionWindow, revision: (paid.reactionWindow.revision ?? 0) + 1 } }
             : paid;
-          setGameState(appendLogs(
-            withRevision,
-            [`"${helperCard?.card.name ?? 'Avatar'}" ใช้ ${keyword} และเพิ่ม POWER ${bonus >= 0 ? '+' : ''}${bonus}`],
-            'ABILITY',
-            senderPlayerId
-          ));
+          commitHostStateForEffectBroadcast(
+            handlers
+              ? handlers.appendLogs(
+                  withRevision,
+                  [`"${helperCard?.card.name ?? 'Avatar'}" ใช้ ${keyword} และเพิ่ม POWER ${bonus >= 0 ? '+' : ''}${bonus}`],
+                  'ABILITY',
+                  senderPlayerId
+                )
+              : withRevision
+          );
           return;
         }
 
         if (msg.command.kind === 'ACTIVATE_ABILITY') {
           const cardInstanceId = msg.command.cardInstanceId;
-          const senderPlayer = gameState.players[senderPlayerId];
+          const senderPlayer = currentState.players[senderPlayerId];
           const sourceCard = cardInstanceId && senderPlayer
             ? [
                 ...senderPlayer.hand,
@@ -1496,12 +1702,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
                 ...senderPlayer.darkDimension
               ].find(c => c.instanceId === cardInstanceId)
             : undefined;
-          if (!sourceCard) {
-            sendAuthoritativeResync();
+          if (!sourceCard || !handlers) {
+            sendAuthoritativeResync(senderPlayerId);
             return;
           }
-          const outcome = runEngineActivatedAbility(
-            gameState,
+          const outcome = handlers.runEngineActivatedAbility(
+            currentState,
             senderPlayerId,
             sourceCard,
             msg.command.abilityIndex ?? 0,
@@ -1511,20 +1717,20 @@ export const Playmat: React.FC<PlaymatProps> = ({
             }
           );
           if (!outcome.ok) {
-            sendAuthoritativeResync();
+            sendAuthoritativeResync(senderPlayerId);
             return;
           }
           const processed = msg.command.commandId
             ? [...(outcome.state.processedCommandIds ?? []), msg.command.commandId].slice(-128)
             : outcome.state.processedCommandIds;
-          setGameState({ ...outcome.state, ...(processed ? { processedCommandIds: processed } : {}) });
+          commitHostStateForEffectBroadcast({ ...outcome.state, ...(processed ? { processedCommandIds: processed } : {}) });
           return;
         }
 
         const cardInstanceId = msg.command.cardInstanceId;
         if (!cardInstanceId) return;
         const queued = queueReactionCard(
-          gameState,
+          currentState,
           msg.command.playerId,
           cardInstanceId,
           msg.command.targetInstanceId,
@@ -1536,105 +1742,105 @@ export const Playmat: React.FC<PlaymatProps> = ({
             : undefined
         );
         if (!queued.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        const reactionCard = gameState.players[msg.command.playerId]?.hand.find(card => card.instanceId === cardInstanceId);
-        const loggedState = reactionCard
-          ? appendLogs(queued.state, [`${reactionCard.card.name} ถูกวางบน Chain (${currentWindow.trigger.type})`], 'REACTION', msg.command.playerId)
+        const reactionCard = currentState.players[msg.command.playerId]?.hand.find(card => card.instanceId === cardInstanceId);
+        const loggedState = reactionCard && handlers
+          ? handlers.appendLogs(queued.state, [`${reactionCard.card.name} ถูกวางบน Chain (${currentWindow.trigger.type})`], 'REACTION', msg.command.playerId)
           : queued.state;
-        setGameState(loggedState);
+        commitHostStateForEffectBroadcast(loggedState);
         return;
       }
 
       if (msg.type === 'DECK_CHOICE_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isDeckChoiceCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isDeckChoiceCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        const resolved = resolveDeckChoice(gameState, senderPlayerId, msg.command.selectedInstanceIds, msg.command.expectedRevision, {
+        const resolved = resolveDeckChoice(currentState, senderPlayerId, msg.command.selectedInstanceIds, msg.command.expectedRevision, {
           commandId: msg.command.commandId,
           ...(msg.command.topOrderIds ? { topOrderIds: msg.command.topOrderIds } : {}),
           ...(msg.command.bottomOrderIds ? { bottomOrderIds: msg.command.bottomOrderIds } : {})
         });
         if (!resolved.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        finishDeckChoice(resolved, senderPlayerId);
+        handlers?.finishDeckChoice(resolved, senderPlayerId);
         return;
       }
       if (msg.type === 'HELL_CHOICE_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isHellChoiceCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isHellChoiceCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        const resolved = resolveHellChoice(gameState, senderPlayerId, msg.command.selectedInstanceIds, msg.command.expectedRevision, msg.command.commandId);
+        const resolved = resolveHellChoice(currentState, senderPlayerId, msg.command.selectedInstanceIds, msg.command.expectedRevision, msg.command.commandId);
         if (!resolved.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        finishDeckChoice(resolved, senderPlayerId);
+        handlers?.finishDeckChoice(resolved, senderPlayerId);
         return;
       }
       if (msg.type === 'MODAL_CHOICE_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isModalChoiceCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isModalChoiceCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        const resolved = resolveModalChoice(gameState, senderPlayerId, msg.command.selectedOptionIndex, msg.command.expectedRevision, msg.command.commandId);
+        const resolved = resolveModalChoice(currentState, senderPlayerId, msg.command.selectedOptionIndex, msg.command.expectedRevision, msg.command.commandId);
         if (!resolved.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        finishModalChoice(resolved, senderPlayerId);
+        handlers?.finishModalChoice(resolved, senderPlayerId);
         return;
       }
       if (msg.type === 'TOP_DECK_GUESS_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isTopDeckGuessCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isTopDeckGuessCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        const resolved = resolveTopDeckGuess(gameState, senderPlayerId, msg.command.declaredGuess, msg.command.expectedRevision, msg.command.commandId);
+        const resolved = resolveTopDeckGuess(currentState, senderPlayerId, msg.command.declaredGuess, msg.command.expectedRevision, msg.command.commandId);
         if (!resolved.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
         const topLog = resolved.logs[0];
-        if (topLog) showNotification(topLog);
-        setGameState(openAvatarSummonedWindowForNewAvatars(gameState, resolved.state));
+        if (topLog) handlers?.showNotification(topLog);
+        commitHostStateForEffectBroadcast(openAvatarSummonedWindowForNewAvatars(currentState, resolved.state));
         setSubmittedChoiceRevision(null);
         return;
       }
       if (msg.type === 'MANUAL_OVERRIDE_COMMAND') {
         if (!isHost || !senderPlayerId || msg.command.playerId !== senderPlayerId) return;
-        if (!isManualOverrideCommandCurrent(gameState, msg.command, senderPlayerId)) {
-          sendAuthoritativeResync();
+        if (!isManualOverrideCommandCurrent(currentState, msg.command, senderPlayerId)) {
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
         const result = msg.command.kind === 'SUBMIT_MANUAL_OVERRIDE'
           ? (msg.command.actions?.length
-            ? beginManualOverrideQueue(gameState, senderPlayerId, msg.command.actions, msg.command.context, msg.command.commandId)
-            : beginManualOverride(gameState, senderPlayerId, msg.command.action!, msg.command.context, msg.command.commandId))
+            ? beginManualOverrideQueue(currentState, senderPlayerId, msg.command.actions, msg.command.context, msg.command.commandId)
+            : beginManualOverride(currentState, senderPlayerId, msg.command.action!, msg.command.context, msg.command.commandId))
           : msg.command.kind === 'APPROVE_MANUAL_OVERRIDE'
-            ? approveManualOverride(gameState, senderPlayerId, msg.command.commandId)
-            : rejectManualOverride(gameState, senderPlayerId, msg.command.commandId);
+            ? approveManualOverride(currentState, senderPlayerId, msg.command.commandId)
+            : rejectManualOverride(currentState, senderPlayerId, msg.command.commandId);
         if (!result.ok) {
-          sendAuthoritativeResync();
+          sendAuthoritativeResync(senderPlayerId);
           return;
         }
-        setGameState(result.state);
+        commitHostStateForEffectBroadcast(result.state);
         return;
       }
       if (msg.type === 'EMOTE') {
         const authenticatedId = isHost && senderPlayerId ? senderPlayerId : msg.senderId;
-        const authenticatedName = gameState.players[authenticatedId]?.name ?? msg.senderName;
+        const authenticatedName = currentState.players[authenticatedId]?.name ?? msg.senderName;
         if (authenticatedId !== meId) {
-          pushEmoteBubble(authenticatedName, msg.text, false);
+          handlers?.pushEmoteBubble(authenticatedName, msg.text, false);
           playGameSfx('emote');
         }
         if (isHost && senderPlayerId) {
@@ -1656,13 +1862,19 @@ export const Playmat: React.FC<PlaymatProps> = ({
           link.send({
             type: 'REMATCH_REQUEST',
             playerId: requesterId,
-            playerName: gameState.players[requesterId]?.name ?? msg.playerName,
+            playerName: currentState.players[requesterId]?.name ?? msg.playerName,
           });
         }
         return;
       }
       if (msg.type === 'REMATCH_START') {
         if (isHost) return;
+        clearGuestResyncTimeout();
+        guestSyncTrackerRef.current = {
+          ...guestSyncTrackerRef.current,
+          pendingActionId: null,
+          pendingActionSentAt: null
+        };
         const ownSavedLife = initialGameStateRef.current.players[meId]?.lifeDeck.map(c => c.card) ?? [];
         const shuffledOwnLife = shuffled(ownSavedLife);
         const restoredState: GameState = {
@@ -1682,27 +1894,54 @@ export const Playmat: React.FC<PlaymatProps> = ({
               : {}),
           },
         };
-        applyLocalRematchReset(restoredState);
+        latestGameStateRef.current = restoredState;
+        handlers?.applyLocalRematchReset(restoredState);
         return;
       }
       if (msg.type !== 'SYNC') return;
-      if (isHost && gameState.reactionWindow) {
-        sendAuthoritativeResync();
+      if (isHost && currentState.reactionWindow) {
+        if (senderPlayerId && msg.actionId) {
+          sendActionRejected(senderPlayerId, msg.actionId, 'มี Reaction Window เปิดค้างอยู่ — กรุณาตัดสินใจใน Reaction Window ก่อน');
+        } else {
+          sendAuthoritativeResync(senderPlayerId);
+        }
         return;
       }
-      if (!isGameStateValidForSync(msg.state) || (isHost && (!senderPlayerId || !isLegalGameStateSync(gameState, msg.state, senderPlayerId)))) {
-        if (isHost) sendAuthoritativeResync();
+      if (!isGameStateValidForSync(msg.state) || (isHost && (!senderPlayerId || !isLegalGameStateSync(currentState, msg.state, senderPlayerId)))) {
+        if (isHost) {
+          const reason = senderPlayerId
+            ? (diagnoseGameStateSyncRejection(currentState, msg.state, senderPlayerId) ?? 'การกระทำนี้ไม่สอดคล้องกับสถานะล่าสุดของโฮสต์')
+            : 'ไม่สามารถยืนยันตัวตนผู้ส่งคำสั่งได้';
+          if (senderPlayerId && msg.actionId) {
+            sendActionRejected(senderPlayerId, msg.actionId, reason);
+          } else {
+            sendAuthoritativeResync(senderPlayerId);
+          }
+        }
         return;
       }
+
+      if (!isHost) {
+        const guestSyncEval = evaluateIncomingGuestSync(guestSyncTrackerRef.current, msg, Date.now());
+        if (!guestSyncEval.apply) {
+          return;
+        }
+        guestSyncTrackerRef.current = guestSyncEval.tracker;
+        if (guestSyncEval.clearedPending) {
+          clearGuestResyncTimeout();
+        }
+      }
+
       if (!isHost &&
         !msg.forceResync &&
-        msg.state.id === gameState.id &&
-        (msg.state.mulliganCompletedPlayerIds?.length ?? 0) < (gameState.mulliganCompletedPlayerIds?.length ?? 0)) {
+        msg.stateVersion === undefined &&
+        msg.state.id === currentState.id &&
+        (msg.state.mulliganCompletedPlayerIds?.length ?? 0) < (currentState.mulliganCompletedPlayerIds?.length ?? 0)) {
         // Ignore stale host echo from before this client completed its opening Mulligan.
         return;
       }
       const incomingRev = msg.state.stateRevision ?? 0;
-      const localRev = gameState.stateRevision ?? 0;
+      const localRev = currentState.stateRevision ?? 0;
       const incomingHasPending = !!(
         msg.state.reactionWindow ||
         msg.state.pendingDeckChoice ||
@@ -1714,32 +1953,32 @@ export const Playmat: React.FC<PlaymatProps> = ({
         msg.state.pendingManualOverride
       );
       const localHasOwnChoice = !!(
-        gameState.pendingDeckChoice?.authorizedViewerId === meId ||
-        gameState.pendingHellChoice?.authorizedViewerId === meId ||
-        gameState.pendingModalChoice?.authorizedViewerId === meId ||
-        gameState.pendingTopDeckGuess?.casterPlayerId === meId
+        currentState.pendingDeckChoice?.authorizedViewerId === meId ||
+        currentState.pendingHellChoice?.authorizedViewerId === meId ||
+        currentState.pendingModalChoice?.authorizedViewerId === meId ||
+        currentState.pendingTopDeckGuess?.casterPlayerId === meId
       );
       const isStrictlyOlderSameTurn =
         incomingRev < localRev ||
         (incomingRev === localRev && (
-          (msg.state.gameEvents?.length ?? 0) < (gameState.gameEvents?.length ?? 0) ||
-          msg.state.eventLog.length < gameState.eventLog.length ||
+          (msg.state.gameEvents?.length ?? 0) < (currentState.gameEvents?.length ?? 0) ||
+          msg.state.eventLog.length < currentState.eventLog.length ||
           localHasOwnChoice
         ));
-      if (!isHost && !msg.forceResync && !incomingHasPending && !gameState.reactionWindow &&
-        msg.state.turnNumber === gameState.turnNumber &&
-        msg.state.currentTurnPlayerIndex === gameState.currentTurnPlayerIndex &&
+      if (!isHost && !msg.forceResync && msg.stateVersion === undefined && !incomingHasPending && !currentState.reactionWindow &&
+        msg.state.turnNumber === currentState.turnNumber &&
+        msg.state.currentTurnPlayerIndex === currentState.currentTurnPlayerIndex &&
         msg.state.playerOrder[msg.state.currentTurnPlayerIndex] === meId &&
         isStrictlyOlderSameTurn) {
-        // Ignore stale host echo of an earlier move from the same turn when the guest has already progressed locally.
+        // Ignore legacy unversioned stale host echo when the guest has already progressed locally.
         return;
       }
       const authoritativeView = isHost && senderPlayerId
-        ? restoreHiddenZonesFromCanonical(msg.state, gameState, senderPlayerId)
+        ? restoreHiddenZonesFromCanonical(msg.state, currentState, senderPlayerId)
         : msg.state;
       if (isHost && authoritativeView.reactionWindow) {
         const incomingWindow = authoritativeView.reactionWindow;
-        const activePlayerBeforeSync = gameState.playerOrder[gameState.currentTurnPlayerIndex];
+        const activePlayerBeforeSync = currentState.playerOrder[currentState.currentTurnPlayerIndex];
         const isTriggerWindow =
           incomingWindow.id.startsWith(`${authoritativeView.id}:${authoritativeView.reactionSequence}:trigger:`) &&
           (incomingWindow.chain?.length ?? 0) > 0 &&
@@ -1759,18 +1998,22 @@ export const Playmat: React.FC<PlaymatProps> = ({
           senderPlayerId !== activePlayerBeforeSync ||
           incomingWindow.turnOwnerId !== activePlayerBeforeSync ||
           JSON.stringify(incomingWindow.priorityOrder) !== JSON.stringify([
-            ...gameState.playerOrder.slice(gameState.currentTurnPlayerIndex + 1),
-            ...gameState.playerOrder.slice(0, gameState.currentTurnPlayerIndex),
+            ...currentState.playerOrder.slice(currentState.currentTurnPlayerIndex + 1),
+            ...currentState.playerOrder.slice(0, currentState.currentTurnPlayerIndex),
             activePlayerBeforeSync
           ]) ||
-          authoritativeView.id !== gameState.id ||
-          authoritativeView.reactionSequence !== (gameState.reactionSequence ?? 0) + 1 ||
-          authoritativeView.currentTurnPlayerIndex !== gameState.currentTurnPlayerIndex ||
-          (!isTriggerWindow && authoritativeView.currentPhase !== gameState.currentPhase) ||
-          authoritativeView.turnNumber !== gameState.turnNumber ||
-          JSON.stringify(authoritativeView.playerOrder) !== JSON.stringify(gameState.playerOrder)
+          authoritativeView.id !== currentState.id ||
+          authoritativeView.reactionSequence !== (currentState.reactionSequence ?? 0) + 1 ||
+          authoritativeView.currentTurnPlayerIndex !== currentState.currentTurnPlayerIndex ||
+          (!isTriggerWindow && authoritativeView.currentPhase !== currentState.currentPhase) ||
+          authoritativeView.turnNumber !== currentState.turnNumber ||
+          JSON.stringify(authoritativeView.playerOrder) !== JSON.stringify(currentState.playerOrder)
         ) {
-          sendAuthoritativeResync();
+          if (senderPlayerId && msg.actionId) {
+            sendActionRejected(senderPlayerId, msg.actionId, 'ลำดับ Reaction Window ไม่ตรงกับสถานะโฮสต์ — ซิงค์กระดานล่าสุดให้แล้ว');
+          } else {
+            sendAuthoritativeResync(senderPlayerId);
+          }
           return;
         }
         // Authoritative Host Smart Auto-Pass on Guest-opened Reaction Windows:
@@ -1778,22 +2021,31 @@ export const Playmat: React.FC<PlaymatProps> = ({
         // re-evaluates priorityOrder from index 0 and resolves/broadcasts atomically.
         const reevaluated = reevaluateReactionWindowOnHost(authoritativeView);
         if (reevaluated.closed || reevaluated.changed) {
-          const loggedAuto = reevaluated.logs?.length
-            ? appendLogs(reevaluated.state, reevaluated.logs, 'REACTION', meId)
+          const loggedAuto = reevaluated.logs?.length && handlers
+            ? handlers.appendLogs(reevaluated.state, reevaluated.logs, 'REACTION', meId)
             : reevaluated.state;
+          hostPendingAckActionIdRef.current = msg.actionId ?? null;
           baselineStateRef.current = null;
-          if (reevaluated.closed && reevaluated.pendingAction) {
-            finishDeferredReactionAction(loggedAuto, reevaluated.pendingAction);
+          latestGameStateRef.current = loggedAuto;
+          if (reevaluated.closed && reevaluated.pendingAction && handlers) {
+            handlers.finishDeferredReactionAction(loggedAuto, reevaluated.pendingAction);
           } else if (reevaluated.closed) {
-            setGameState(openAvatarSummonedWindowForNewAvatars(gameState, loggedAuto));
+            // Compare against authoritativeView (not pre-summon currentState) so closing
+            // an AVATAR_SUMMONED window never re-opens a duplicate window for the same Avatar.
+            commitHostStateForEffectBroadcast(
+              openAvatarSummonedWindowForNewAvatars(authoritativeView, loggedAuto),
+              msg.actionId ?? null
+            );
           } else {
-            setGameState(loggedAuto);
+            commitHostStateForEffectBroadcast(loggedAuto, msg.actionId ?? null);
           }
           return;
         }
       }
-      const restoredOwnLife = preserveOwnLifeCardIdentities(authoritativeView, gameState, meId);
+      const restoredOwnLife = preserveOwnLifeCardIdentities(authoritativeView, currentState, meId);
       const nextState = msg.forceResync ? recomputeContinuousAuras(restoredOwnLife) : restoredOwnLife;
+      const nextWinner = msg.winner ??
+        (nextState.winnerId ? (nextState.players[nextState.winnerId]?.name ?? nextState.winnerId) : currentWinner);
       const guestNeedsCanonicalChoiceData = !!(
         (nextState.pendingDeckChoice && nextState.pendingDeckChoice.deckOwnerId !== senderPlayerId) ||
         (nextState.pendingHellChoice && nextState.pendingHellChoice.playerId !== senderPlayerId) ||
@@ -1804,15 +2056,24 @@ export const Playmat: React.FC<PlaymatProps> = ({
       if (!isHost) {
         // Store the exact post-restoration state object so the SYNC effect never echoes Host SYNCs back.
         baselineStateRef.current = nextState;
+        latestGameStateRef.current = nextState;
       } else if (!guestNeedsCanonicalChoiceData) {
-        // Avoid echoing back to the sender (prevents infinite ping-pong SYNC storm);
-        // keep relaying to all other guests (including eliminated spectators) in 3-4 player Ad-Mua rooms.
-        if (Object.keys(nextState.players).length > 2 && senderPlayerId) {
-          link.send({ type: 'SYNC', state: nextState, winner: msg.winner }, { excludePlayerId: senderPlayerId });
-        }
+        // Authoritatively confirm accepted Guest SYNC to all connected guests (including sender)
+        // with monotonic stateVersion + lastAppliedActionId so Guest never drifts or rolls back.
+        hostStateVersionRef.current += 1;
         baselineStateRef.current = nextState;
+        latestGameStateRef.current = nextState;
+        link.send({
+          type: 'SYNC',
+          state: nextState,
+          winner: nextWinner,
+          stateVersion: hostStateVersionRef.current,
+          ...(msg.actionId ? { lastAppliedActionId: msg.actionId } : {})
+        });
       } else {
+        hostPendingAckActionIdRef.current = msg.actionId ?? null;
         baselineStateRef.current = null;
+        latestGameStateRef.current = nextState;
       }
       if (msg.forceResync) {
         // Prevent duplicate VFX/SFX/phase banners from replaying on reconnect snapshot restore.
@@ -1833,10 +2094,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
         setOpponentLeft(false);
       }
       setGameState(nextState);
-      setWinnerName(
-        msg.winner ??
-        (nextState.winnerId ? (nextState.players[nextState.winnerId]?.name ?? nextState.winnerId) : null)
-      );
+      setWinnerName(nextWinner);
       const incomingTurnPlayerId = nextState.playerOrder[nextState.currentTurnPlayerIndex];
       const incomingPendingAttackerId =
         !nextState.reactionWindow &&
@@ -1850,8 +2108,8 @@ export const Playmat: React.FC<PlaymatProps> = ({
       const stateShiftedContext =
         !!msg.forceResync ||
         incomingTurnPlayerId !== meId ||
-        nextState.turnNumber !== gameState.turnNumber ||
-        nextState.currentPhase !== gameState.currentPhase ||
+        nextState.turnNumber !== currentState.turnNumber ||
+        nextState.currentPhase !== currentState.currentPhase ||
         !!nextState.reactionWindow ||
         !!nextState.pendingDeckChoice ||
         !!nextState.pendingHellChoice ||
@@ -1875,7 +2133,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       offClose();
       offPeerLeft?.();
     };
-  }, [gameState, isHost, link, meId, winnerName]);
+  }, [isHost, link, meId]);
 
   // Propagate authoritative GameState.winnerId (e.g. Super Air รหัสดำ alternative win) to the Victory Modal.
   useEffect(() => {
@@ -1964,8 +2222,30 @@ export const Playmat: React.FC<PlaymatProps> = ({
     if (!link) return;
     if (gameState === initialGameStateRef.current || gameState === baselineStateRef.current) return;
     const effectiveWinner = winnerName ?? (gameState.winnerId ? (gameState.players[gameState.winnerId]?.name ?? gameState.winnerId) : null);
-    link.send({ type: 'SYNC', state: gameState, winner: effectiveWinner });
-  }, [gameState, winnerName, link]);
+    if (isHost) {
+      hostStateVersionRef.current += 1;
+      const lastAppliedActionId = hostPendingAckActionIdRef.current;
+      hostPendingAckActionIdRef.current = null;
+      baselineStateRef.current = gameState;
+      link.send({
+        type: 'SYNC',
+        state: gameState,
+        winner: effectiveWinner,
+        stateVersion: hostStateVersionRef.current,
+        ...(lastAppliedActionId ? { lastAppliedActionId } : {})
+      });
+    } else {
+      const actionId = globalThis.crypto.randomUUID();
+      armGuestPendingAction(actionId);
+      baselineStateRef.current = gameState;
+      link.send({
+        type: 'SYNC',
+        state: gameState,
+        winner: effectiveWinner,
+        actionId
+      });
+    }
+  }, [gameState, winnerName, link, isHost]);
 
   // Continuous Online Session & Host Authoritative State Backup for accidental page reload recovery.
   useEffect(() => {
@@ -4286,7 +4566,14 @@ export const Playmat: React.FC<PlaymatProps> = ({
     if (deckOut.winnerId) {
       setWinnerName(nextState.players[deckOut.winnerId]?.name ?? deckOut.winnerId);
     }
-    setGameState(nextState);
+    if (isOnline && !isHost && link) {
+      dispatchGuestPlayerAction(
+        { kind: 'DRAW_PHASE', actionId: globalThis.crypto.randomUUID(), playerId: meId },
+        nextState
+      );
+    } else {
+      setGameState(nextState);
+    }
     if (deckOut.eliminatedIds.includes(meId)) {
       showNotification('การ์ดในเด็คหมดแล้ว — คุณถูกกำจัดออกจากเกม');
     } else {
@@ -4547,6 +4834,17 @@ export const Playmat: React.FC<PlaymatProps> = ({
     finishModalChoice(resolved, meId);
   };
 
+  messageHandlersRef.current = {
+    appendLogs,
+    finishDeferredReactionAction,
+    finishDeckChoice,
+    finishModalChoice,
+    runEngineActivatedAbility,
+    showNotification,
+    pushEmoteBubble,
+    applyLocalRematchReset
+  };
+
   const submitTopDeckGuess = (declaredGuess: TopDeckGuessType) => {
     const pending = gameState.pendingTopDeckGuess;
     if (!pending || pending.casterPlayerId !== meId || gameState.winnerId) return;
@@ -4646,6 +4944,51 @@ export const Playmat: React.FC<PlaymatProps> = ({
       showNotification('การโจมตีที่ประกาศแล้วต้องเลือกเป้าหมายให้เสร็จก่อนจบ Battle Phase');
       return;
     }
+    if (isOnline && !isHost && link) {
+      const actionId = globalThis.crypto.randomUUID();
+      if (gameState.currentPhase === 'END' && me.hand.length > 7) {
+        dispatchGuestPlayerAction({ kind: 'ADVANCE_PHASE', actionId, playerId: meId });
+        showNotification(`กำลังส่งคำสั่งเลือกการ์ดทิ้ง ${me.hand.length - 7} ใบให้โฮสต์ยืนยัน...`);
+        return;
+      }
+      if (gameState.currentPhase === 'MAIN') {
+        const phase = nextPhaseAfterMain(gameState, meId);
+        const skipsBattle = phase === 'END';
+        const skipLog = isAttackLockedInFirstRound
+          ? `${me.name} ข้าม Battle Phase ในรอบที่ 1 (โหมดอัดมั่ว)`
+          : `${me.name} ข้าม Battle Phase ในเทิร์นแรก`;
+        const skipNotice = isAttackLockedInFirstRound
+          ? 'โหมดอัดมั่ว: รอบที่ 1 ห้ามโจมตี — ข้าม Battle Phase เข้าสู่ End Phase'
+          : 'เทิร์นแรกของผู้เล่นคนแรก — ข้าม Battle Phase เข้าสู่ End Phase';
+        const optimistic = appendLogs(
+          transitionGamePhase(gameState, meId, phase),
+          [skipsBattle ? skipLog : `${me.name} เข้าสู่ Battle Phase`],
+          'PHASE_CHANGE'
+        );
+        dispatchGuestPlayerAction({ kind: 'ADVANCE_PHASE', actionId, playerId: meId }, optimistic);
+        showNotification(skipsBattle ? skipNotice : 'เข้าสู่ Battle Phase!');
+        return;
+      }
+      if (gameState.currentPhase === 'BATTLE') {
+        setSelectedAttackerId(null);
+        setAttackCommittedId(null);
+        setPendingHelperInstanceId(null);
+        const optimistic = appendLogs(transitionGamePhase(gameState, meId, 'END'), [`${me.name} เข้าสู่ End Phase`], 'PHASE_CHANGE');
+        dispatchGuestPlayerAction({ kind: 'ADVANCE_PHASE', actionId, playerId: meId }, optimistic);
+        showNotification('เข้าสู่ End Phase!');
+        return;
+      }
+      if (gameState.currentPhase === 'END') {
+        const nextState = finishEndPhaseTurn(gameState);
+        const nextPlayerId = nextState.playerOrder[nextState.currentTurnPlayerIndex];
+        const nextPlayerName = nextState.players[nextPlayerId]?.name ?? nextPlayerId;
+        const optimistic = appendLogs(nextState, [`จบเทิร์นของ ${me.name} — เริ่มเทิร์นของ ${nextPlayerName}`], 'TURN_CHANGE');
+        dispatchGuestPlayerAction({ kind: 'ADVANCE_PHASE', actionId, playerId: meId }, optimistic);
+        showNotification(`ส่งเทิร์นให้ ${nextPlayerName}`);
+        return;
+      }
+    }
+
     const nextPhase = gameState.currentPhase === 'MAIN'
       ? nextPhaseAfterMain(gameState, meId)
       : gameState.currentPhase === 'BATTLE'
@@ -4880,6 +5223,55 @@ export const Playmat: React.FC<PlaymatProps> = ({
       ((paidCost && parsed.hasJuti) || summonHints.hasOnSummon || parsed.hasContinuous);
 
     const hasSummonTrigger = (paidCost && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card);
+
+    // Online Guest authoritative forward: Host validates GEM/slot, runs Smart Auto-Pass
+    // canonically, and replies with versioned SYNC + lastAppliedActionId so the Avatar
+    // stays on board and never bounces back to Hand.
+    if (isOnline && !isHost && link && !hasAiSummonTrigger) {
+      let optimisticState = nextState;
+      if (optimisticState.pendingDeckChoice && hasSummonTrigger && !parsed.needsTargetAvatar) {
+        const existingCont = optimisticState.pendingChoiceContinuation;
+        optimisticState = {
+          ...optimisticState,
+          pendingChoiceContinuation: existingCont?.kind === 'POST_SUMMON_COST_FOLLOWUP'
+            ? {
+                ...existingCont,
+                deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost }
+              }
+            : {
+                kind: 'POST_SUMMON_COST_FOLLOWUP',
+                actorId: meId,
+                playerId: meId,
+                deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost }
+              }
+        };
+      }
+      dispatchGuestPlayerAction(
+        {
+          kind: 'SUMMON_AVATAR',
+          actionId: globalThis.crypto.randomUUID(),
+          playerId: meId,
+          cardInstanceId: handCard.instanceId,
+          discardInstanceIds: discardIds,
+          slotIndex,
+          paidCost
+        },
+        optimisticState
+      );
+      if (hasSummonTrigger && parsed.needsTargetAvatar && !optimisticState.pendingDeckChoice) {
+        setPendingAbility({
+          sourceCard: summoned,
+          triggerType: 'SUMMON_JUTI',
+          targetScope: parsed.targetScope === 'NONE' ? 'ANY_AVATAR' : parsed.targetScope,
+          prompt: `ความสามารถเมื่ออัญเชิญของ "${summoned.card.name}": คลิกเลือก Avatar เป้าหมายบนสนาม`
+        });
+        showNotification(`เลือก Avatar เป้าหมายสำหรับความสามารถของ "${summoned.card.name}"`);
+      } else {
+        showNotification(`อัญเชิญ "${handCard.card.name}" สำเร็จ!`);
+      }
+      return;
+    }
+
     if (nextState.pendingDeckChoice && hasSummonTrigger && !parsed.needsTargetAvatar) {
       const existingCont = nextState.pendingChoiceContinuation;
       nextState = {
@@ -5044,10 +5436,26 @@ export const Playmat: React.FC<PlaymatProps> = ({
         nextState = dispatchTriggersForEvent(nextState, enteredEvent);
       }
       nextState = appendLogs(nextState, [`${me.name} วาง Construct "${handCard.card.name}" ลงใน Construct Zone`], 'CONSTRUCT');
-      setGameState(nextState);
       const placedConstruct = nextState.players[meId]?.constructZone.find(c => c.instanceId === handCard.instanceId);
       const constructClassification = classifyCard(handCard.card);
-      if (activeRuleMode === 'HYBRID' && placedConstruct && shouldAttemptAiResolution(handCard.card)) {
+      const needsAiConstruct = activeRuleMode === 'HYBRID' && Boolean(placedConstruct) && shouldAttemptAiResolution(handCard.card);
+      if (isOnline && !isHost && link && !needsAiConstruct) {
+        dispatchGuestPlayerAction(
+          {
+            kind: 'PLAY_CONSTRUCT',
+            actionId: globalThis.crypto.randomUUID(),
+            playerId: meId,
+            cardInstanceId: handCard.instanceId,
+            discardInstanceIds: effectiveDiscardIds,
+            paidCost
+          },
+          nextState
+        );
+        showNotification(`วาง Construct "${handCard.card.name}" สำเร็จ!`);
+        return;
+      }
+      setGameState(nextState);
+      if (needsAiConstruct && placedConstruct) {
         offerAiResolutionOrManual(placedConstruct, nextState, constructClassification, 'CONSTRUCT');
       } else {
         showNotification(`วาง Construct "${handCard.card.name}" สำเร็จ!`);

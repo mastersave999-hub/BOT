@@ -630,7 +630,15 @@ export function finishEndPhaseTurn(state: GameState): GameState {
               ...nextState.players,
               [ownerId]: {
                 ...owner,
-                hell: [...owner.hell, { ...land, placedOnLandTurn: undefined }]
+                hell: [
+                  ...owner.hell,
+                  {
+                    ...land,
+                    placedOnLandTurn: undefined,
+                    aiCompiledContinuousEffects: undefined,
+                    aiActivatedClausesThisTurn: undefined
+                  }
+                ]
               }
             }
           };

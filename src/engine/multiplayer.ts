@@ -1,8 +1,33 @@
 import type { Card, CardInstance, GameState, ManualOverrideAction, ManualOverrideContext, RoomRuleMode } from './types';
-import { validateGameState } from './gameRules';
-import { isNormalMagicTreatedAsReact } from './reactionEngine';
-import { deckViolatesAutoStrict } from './hybridMode';
+import {
+  applySummonCostHooks,
+  beginEndPhaseDiscard,
+  getColorlessGemInstanceIds,
+  getEffectiveCost,
+  insertAvatarAtSlot,
+  moveCardBetweenZones,
+  validateAvatarZone,
+  validateGameState
+} from './gameRules';
+import { isNormalMagicTreatedAsReact, openReactionWindow } from './reactionEngine';
+import { classifyCard, deckViolatesAutoStrict } from './hybridMode';
 import { parseCardText } from './cardTextAdapter';
+import { validateGemPayment } from './gemPayment';
+import {
+  executeCardAbility,
+  hasOnSummonAutoAbility,
+  parseCardAbility,
+  recomputeContinuousAuras
+} from './abilityEngine';
+import {
+  eliminateDeckedOutPlayers,
+  executeDrawPhase,
+  finishEndPhaseTurn,
+  isAdMuaFirstRoundAttackLocked,
+  nextPhaseAfterMain,
+  transitionGamePhase
+} from './turnEngine';
+import { dispatchTriggersForEvent } from './triggerEngine';
 
 const HIDDEN_PRIVATE_CARD: Card = {
   printId: 'hidden-private-card',
@@ -616,6 +641,611 @@ export function isLegalGameStateSync(previous: GameState, incoming: GameState, s
   return true;
 }
 
+/**
+ * Human-readable diagnostic for why the Host rejected a Guest SYNC packet so
+ * the Host always replies with an explicit ACTION_REJECTED reason instead of a
+ * silent rollback. Returns null when the transition is legal.
+ */
+export function diagnoseGameStateSyncRejection(
+  previous: GameState,
+  incoming: GameState,
+  senderPlayerId: string
+): string | null {
+  if (previous.reactionWindow) {
+    return 'มี Reaction Window เปิดค้างอยู่ — กรุณาตัดสินใจใน Reaction Window ก่อน';
+  }
+  const structuralError = validateGameState(incoming);
+  if (structuralError !== null) {
+    return `สถานะกระดานไม่ถูกต้องตามกฎ (${structuralError})`;
+  }
+  if (!everyAiContinuousRegistrationWellFormed(incoming)) {
+    return 'ข้อมูลความสามารถต่อเนื่องจากการซิงค์ไม่ถูกต้อง';
+  }
+  if (previous.winnerId) {
+    return 'เกมนี้จบลงแล้ว';
+  }
+  for (const player of Object.values(incoming.players)) {
+    for (const zone of ['deck', 'hand', 'lifeDeck', 'hell', 'darkDimension'] as const) {
+      if (player[zone].some(card =>
+        card.aiCompiledContinuousEffects?.length ||
+        card.aiActivatedClausesThisTurn?.length ||
+        card.attachedInstances.some(attached =>
+          attached.aiCompiledContinuousEffects?.length || attached.aiActivatedClausesThisTurn?.length))) {
+        return `พบสถานะเอฟเฟกต์สนามค้างอยู่ในโซน ${zone}`;
+      }
+    }
+  }
+  if (previous.pendingMulliganPlayerId && previous.pendingMulliganPlayerId !== senderPlayerId) {
+    return 'กำลังรอผู้เล่นคนอื่นเปลี่ยนมือเทิร์นแรก (Mulligan)';
+  }
+  const activePlayerId = previous.playerOrder[previous.currentTurnPlayerIndex];
+  if (!previous.pendingMulliganPlayerId && senderPlayerId !== activePlayerId) {
+    return 'ยังไม่ถึงเทิร์นของคุณ';
+  }
+  if (
+    previous.pendingEndPhaseDiscardPlayerId ||
+    previous.pendingDeckChoice ||
+    previous.pendingHellChoice ||
+    previous.pendingModalChoice ||
+    previous.pendingTopDeckGuess ||
+    previous.pendingDeckSearchVerification ||
+    previous.pendingExitPrevention ||
+    previous.pendingDestructionReplacement
+  ) {
+    return 'มีหน้าต่างเลือกเอฟเฟกต์ที่ยังรอการยืนยันอยู่';
+  }
+  if (!isLegalGameStateSync(previous, incoming, senderPlayerId)) {
+    return 'การกระทำนี้ไม่สอดคล้องกับสถานะล่าสุดของโฮสต์ — ซิงค์สถานะล่าสุดกลับให้แล้ว';
+  }
+  return null;
+}
+
+export type GuestPlayerAction =
+  | {
+      kind: 'DRAW_PHASE';
+      actionId: string;
+      playerId: string;
+    }
+  | {
+      kind: 'SUMMON_AVATAR';
+      actionId: string;
+      playerId: string;
+      cardInstanceId: string;
+      discardInstanceIds: string[];
+      slotIndex: number;
+      paidCost: boolean;
+    }
+  | {
+      kind: 'PLAY_CONSTRUCT';
+      actionId: string;
+      playerId: string;
+      cardInstanceId: string;
+      discardInstanceIds: string[];
+      paidCost: boolean;
+    }
+  | {
+      kind: 'ADVANCE_PHASE';
+      actionId: string;
+      playerId: string;
+    };
+
+export interface AuthoritativeGuestActionSuccess {
+  ok: true;
+  state: GameState;
+  winnerId?: string;
+  logs: string[];
+  duplicate?: boolean;
+  /** True when SUMMON_AVATAR succeeded and the summoned card has a targeted on-summon ability awaiting Guest target selection. */
+  awaitingTargetSelectionCardId?: string;
+}
+
+export interface AuthoritativeGuestActionFailure {
+  ok: false;
+  reason: string;
+}
+
+export type AuthoritativeGuestActionResult =
+  | AuthoritativeGuestActionSuccess
+  | AuthoritativeGuestActionFailure;
+
+function appendActionLogs(state: GameState, descriptions: string[], type: string, actorId: string): GameState {
+  if (descriptions.length === 0) return state;
+  return {
+    ...state,
+    eventLog: [
+      ...state.eventLog,
+      ...descriptions.map(description => ({
+        timestamp: Date.now(),
+        type,
+        description,
+        actorId
+      }))
+    ]
+  };
+}
+
+function recordProcessedActionId(state: GameState, actionId: string): GameState {
+  const existing = state.processedCommandIds ?? [];
+  if (existing.includes(actionId)) return state;
+  return {
+    ...state,
+    processedCommandIds: [...existing, actionId].slice(-128)
+  };
+}
+
+function stripPrivateZoneTransientFlags(card: CardInstance): CardInstance {
+  return {
+    ...card,
+    isRested: false,
+    layerModifiers: [],
+    aiCompiledContinuousEffects: undefined,
+    aiActivatedClausesThisTurn: undefined
+  };
+}
+
+/**
+ * Host-authoritative executor for core Guest actions (DRAW_PHASE, SUMMON_AVATAR,
+ * PLAY_CONSTRUCT, ADVANCE_PHASE). Validates turn ownership, phase, zone capacity,
+ * and GEM costs against the Host's canonical state before committing so Guest
+ * moves never silently roll back.
+ */
+export function executeAuthoritativeGuestAction(
+  state: GameState,
+  action: GuestPlayerAction,
+  authenticatedPlayerId: string
+): AuthoritativeGuestActionResult {
+  if (!authenticatedPlayerId || action.playerId !== authenticatedPlayerId) {
+    return { ok: false, reason: 'ไม่สามารถยืนยันตัวตนผู้เล่นของการกระทำนี้ได้' };
+  }
+  if (!action.actionId || action.actionId.length > 128) {
+    return { ok: false, reason: 'รหัสคำสั่งไม่ถูกต้อง' };
+  }
+  if ((state.processedCommandIds ?? []).includes(action.actionId)) {
+    return { ok: true, state, duplicate: true, logs: [] };
+  }
+  if (state.winnerId) {
+    return { ok: false, reason: 'เกมนี้จบลงแล้ว' };
+  }
+  if (state.pendingMulliganPlayerId) {
+    return { ok: false, reason: 'ต้องเปลี่ยนมือเทิร์นแรก (Mulligan) ให้เสร็จก่อน' };
+  }
+  if (state.reactionWindow) {
+    return { ok: false, reason: 'มี Reaction Window เปิดอยู่ กรุณารอหรือตัดสินใจก่อน' };
+  }
+  if (
+    state.pendingEndPhaseDiscardPlayerId ||
+    state.pendingDeckChoice ||
+    state.pendingHellChoice ||
+    state.pendingModalChoice ||
+    state.pendingTopDeckGuess ||
+    state.pendingDeckSearchVerification ||
+    state.pendingExitPrevention ||
+    state.pendingDestructionReplacement ||
+    state.pendingManualOverride
+  ) {
+    return { ok: false, reason: 'มีหน้าต่างเลือกเอฟเฟกต์ที่ยังรอการยืนยันอยู่' };
+  }
+  const activePlayerId = state.playerOrder[state.currentTurnPlayerIndex];
+  if (activePlayerId !== authenticatedPlayerId) {
+    return { ok: false, reason: 'ยังไม่ถึงเทิร์นของคุณ' };
+  }
+  const actor = state.players[authenticatedPlayerId];
+  if (!actor) {
+    return { ok: false, reason: 'ไม่พบข้อมูลผู้เล่นบนกระดาน' };
+  }
+
+  if (action.kind === 'DRAW_PHASE') {
+    if (state.currentPhase !== 'DRAW') {
+      return { ok: false, reason: 'จั่วการ์ดได้เฉพาะใน Draw Phase เท่านั้น' };
+    }
+    let nextState = recomputeContinuousAuras(executeDrawPhase(state));
+    const deckOut = eliminateDeckedOutPlayers(nextState, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
+    nextState = recordProcessedActionId(deckOut.state, action.actionId);
+    const logs = deckOut.eliminatedIds.includes(authenticatedPlayerId)
+      ? ['การ์ดในเด็คหมดแล้ว — ถูกกำจัดออกจากเกม']
+      : ['จั่วการ์ดและตื่น Avatar ทั้งหมดแล้ว — เข้าสู่ Main Phase'];
+    return {
+      ok: true,
+      state: nextState,
+      ...(deckOut.winnerId ? { winnerId: deckOut.winnerId } : {}),
+      logs
+    };
+  }
+
+  if (action.kind === 'SUMMON_AVATAR') {
+    if (state.currentPhase !== 'MAIN') {
+      return { ok: false, reason: 'อัญเชิญ Avatar ได้เฉพาะใน Main Phase เท่านั้น' };
+    }
+    const handCard = actor.hand.find(c => c.instanceId === action.cardInstanceId);
+    if (!handCard || handCard.card.type !== 'Avatar') {
+      return { ok: false, reason: 'ไม่พบการ์ด Avatar ที่เลือกอยู่บนมือของคุณ' };
+    }
+    if ((state.ruleMode ?? 'HYBRID') === 'AUTO_STRICT' && classifyCard(handCard.card).status !== 'VERIFIED_WORKING') {
+      return { ok: false, reason: 'โหมด Auto-Strict: การ์ดนี้ยังไม่รองรับการเล่นอัตโนมัติ' };
+    }
+    if (validateAvatarZone({ avatarZone: [...actor.avatarZone, handCard] })) {
+      return { ok: false, reason: 'Avatar Zone เต็มหรือมีชนิดการ์ดไม่ถูกต้องตามกฎ' };
+    }
+    const requiredCost = getEffectiveCost(state, authenticatedPlayerId, handCard);
+    const requiresGemPayment = requiredCost > 0;
+    const gemValidation = requiresGemPayment && action.paidCost
+      ? validateGemPayment(actor.hand, handCard, action.discardInstanceIds, requiredCost, {
+          colorlessGemInstanceIds: getColorlessGemInstanceIds(state, authenticatedPlayerId, actor.hand)
+        })
+      : null;
+    if (
+      (requiresGemPayment && (!action.paidCost || !gemValidation?.valid)) ||
+      (!requiresGemPayment && action.discardInstanceIds.length > 0)
+    ) {
+      return { ok: false, reason: 'GEM ที่เลือกจ่าย Cost ไม่ถูกต้องหรือไม่เพียงพอ' };
+    }
+    const effectiveDiscardIds = gemValidation?.effectiveSelectedIds ?? action.discardInstanceIds;
+    const placed = insertAvatarAtSlot(actor, handCard, action.slotIndex);
+    if (!placed.ok) {
+      return { ok: false, reason: placed.reason ?? 'ตำแหน่งช่อง Avatar ที่เลือกไม่ถูกต้อง' };
+    }
+    const discardedCards = actor.hand
+      .filter(c => effectiveDiscardIds.includes(c.instanceId))
+      .map(stripPrivateZoneTransientFlags);
+    const remainingHand = actor.hand.filter(
+      c => c.instanceId !== handCard.instanceId && !effectiveDiscardIds.includes(c.instanceId)
+    );
+    const summoned: CardInstance = { ...handCard, isFaceUp: true, isRested: false };
+    const updatedActor = {
+      ...actor,
+      hand: remainingHand,
+      hell: [...actor.hell, ...discardedCards],
+      avatarZone: placed.avatarZone.map(card => (card.instanceId === handCard.instanceId ? summoned : card)),
+      summonedAvatarNamesThisTurn: [...(actor.summonedAvatarNamesThisTurn ?? []), handCard.card.name]
+    };
+    let nextState: GameState = {
+      ...state,
+      players: { ...state.players, [authenticatedPlayerId]: updatedActor }
+    };
+    nextState = recomputeContinuousAuras(nextState);
+    const summonHook = applySummonCostHooks(nextState, authenticatedPlayerId, discardedCards, summoned);
+    nextState = summonHook.state;
+    const summonLogs = [
+      `${actor.name} อัญเชิญ Avatar "${handCard.card.name}" ลงช่องที่ ${action.slotIndex}${discardedCards.length > 0 ? ` (จ่าย Cost ${discardedCards.length} ใบ)` : ''}`,
+      ...summonHook.logs
+    ];
+    nextState = appendActionLogs(nextState, summonLogs, 'CARD_SUMMONED', authenticatedPlayerId);
+
+    const parsed = parseCardAbility(summoned.card);
+    const hasSummonTrigger = (action.paidCost && parsed.hasJuti) || hasOnSummonAutoAbility(summoned.card);
+    if (nextState.pendingDeckChoice && hasSummonTrigger && !parsed.needsTargetAvatar) {
+      const existingCont = nextState.pendingChoiceContinuation;
+      nextState = {
+        ...nextState,
+        pendingChoiceContinuation: existingCont?.kind === 'POST_SUMMON_COST_FOLLOWUP'
+          ? {
+              ...existingCont,
+              deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost: action.paidCost }
+            }
+          : {
+              kind: 'POST_SUMMON_COST_FOLLOWUP',
+              actorId: authenticatedPlayerId,
+              playerId: authenticatedPlayerId,
+              deferredSummonJuti: { summonedInstanceId: summoned.instanceId, paidCost: action.paidCost }
+            }
+      };
+      nextState = recordProcessedActionId(nextState, action.actionId);
+      return { ok: true, state: nextState, logs: summonLogs };
+    }
+
+    // Host evaluates Smart Auto-Pass canonically (has full knowledge of all hands & holdPriorityPlayerIds).
+    const withWindow = openReactionWindow(
+      nextState,
+      {
+        type: 'AVATAR_SUMMONED',
+        actorId: authenticatedPlayerId,
+        targetInstanceId: summoned.instanceId,
+        targetCardName: summoned.card.name,
+        sourceCardName: summoned.card.name
+      },
+      hasSummonTrigger
+        ? { type: 'SUMMON_JUTI', actorId: authenticatedPlayerId, sourceCard: summoned, paidCost: action.paidCost }
+        : undefined
+    );
+    if (withWindow !== nextState) {
+      nextState = recordProcessedActionId(withWindow, action.actionId);
+      return { ok: true, state: nextState, logs: summonLogs };
+    }
+
+    if (hasSummonTrigger) {
+      if (parsed.needsTargetAvatar) {
+        nextState = recordProcessedActionId(nextState, action.actionId);
+        return {
+          ok: true,
+          state: nextState,
+          logs: summonLogs,
+          awaitingTargetSelectionCardId: summoned.instanceId
+        };
+      }
+      const res = executeCardAbility(nextState, authenticatedPlayerId, summoned, 'SUMMON_JUTI');
+      nextState = appendActionLogs(res.state, res.logs, 'ABILITY', authenticatedPlayerId);
+      summonLogs.push(...res.logs);
+    }
+
+    const deckOut = eliminateDeckedOutPlayers(nextState, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
+    nextState = recordProcessedActionId(deckOut.state, action.actionId);
+    return {
+      ok: true,
+      state: nextState,
+      ...(deckOut.winnerId ? { winnerId: deckOut.winnerId } : {}),
+      logs: summonLogs
+    };
+  }
+
+  if (action.kind === 'PLAY_CONSTRUCT') {
+    if (state.currentPhase !== 'MAIN') {
+      return { ok: false, reason: 'วาง Construct ได้เฉพาะใน Main Phase เท่านั้น' };
+    }
+    const handCard = actor.hand.find(c => c.instanceId === action.cardInstanceId);
+    if (!handCard || handCard.card.type !== 'Construct') {
+      return { ok: false, reason: 'ไม่พบการ์ด Construct ที่เลือกอยู่บนมือของคุณ' };
+    }
+    if ((state.ruleMode ?? 'HYBRID') === 'AUTO_STRICT' && classifyCard(handCard.card).status !== 'VERIFIED_WORKING') {
+      return { ok: false, reason: 'โหมด Auto-Strict: การ์ดนี้ยังไม่รองรับการเล่นอัตโนมัติ' };
+    }
+    if (actor.constructZone.length >= 3) {
+      return { ok: false, reason: 'Construct Zone เต็มแล้ว (สูงสุด 3 ใบ)' };
+    }
+    if (actor.constructZone.some(card => card.card.name === handCard.card.name)) {
+      return { ok: false, reason: 'ห้ามมี Construct ชื่อซ้ำกันใน Zone ของผู้เล่นคนเดียวกัน' };
+    }
+    const requiredCost = getEffectiveCost(state, authenticatedPlayerId, handCard);
+    const requiresGemPayment = requiredCost > 0;
+    const gemValidation = requiresGemPayment && action.paidCost
+      ? validateGemPayment(actor.hand, handCard, action.discardInstanceIds, requiredCost, {
+          colorlessGemInstanceIds: getColorlessGemInstanceIds(state, authenticatedPlayerId, actor.hand)
+        })
+      : null;
+    if (
+      (requiresGemPayment && (!action.paidCost || !gemValidation?.valid)) ||
+      (!requiresGemPayment && action.discardInstanceIds.length > 0)
+    ) {
+      return { ok: false, reason: 'GEM ที่เลือกจ่าย Cost ไม่ถูกต้องหรือไม่เพียงพอ' };
+    }
+    const effectiveDiscardIds = gemValidation?.effectiveSelectedIds ?? action.discardInstanceIds;
+    const discardedCards = actor.hand
+      .filter(c => effectiveDiscardIds.includes(c.instanceId))
+      .map(stripPrivateZoneTransientFlags);
+    const remainingHand = actor.hand.filter(
+      c => c.instanceId !== handCard.instanceId && !effectiveDiscardIds.includes(c.instanceId)
+    );
+    const movement = moveCardBetweenZones(state, {
+      instanceId: handCard.instanceId,
+      actorId: authenticatedPlayerId,
+      destination: 'constructZone',
+      destinationPlayerId: authenticatedPlayerId
+    });
+    if (!movement.ok) {
+      return { ok: false, reason: movement.reason ?? 'วาง Construct ไม่สำเร็จ' };
+    }
+    const movedPlayer = movement.state.players[authenticatedPlayerId];
+    let nextState: GameState = {
+      ...movement.state,
+      players: {
+        ...movement.state.players,
+        [authenticatedPlayerId]: {
+          ...movedPlayer,
+          hand: remainingHand,
+          hell: [...actor.hell, ...discardedCards]
+        }
+      }
+    };
+    nextState = recomputeContinuousAuras(nextState);
+    const enteredEvent = [...(nextState.gameEvents ?? [])].reverse().find(
+      entry => entry.event.type === 'CONSTRUCT_ENTERED' && entry.event.instanceId === handCard.instanceId
+    )?.event;
+    if (enteredEvent) {
+      nextState = dispatchTriggersForEvent(nextState, enteredEvent);
+    }
+    const logs = [`${actor.name} วาง Construct "${handCard.card.name}" ลงใน Construct Zone`];
+    nextState = appendActionLogs(nextState, logs, 'CONSTRUCT', authenticatedPlayerId);
+    nextState = recordProcessedActionId(nextState, action.actionId);
+    return { ok: true, state: nextState, logs };
+  }
+
+  if (action.kind === 'ADVANCE_PHASE') {
+    if (state.currentPhase === 'DRAW') {
+      return { ok: false, reason: 'ต้องจั่วการ์ดใน Draw Phase ก่อนเปลี่ยน Phase' };
+    }
+    if (state.currentPhase === 'BATTLE' && state.battleContext?.targetType === 'PENDING') {
+      return { ok: false, reason: 'การโจมตีที่ประกาศแล้วต้องเลือกเป้าหมายให้เสร็จก่อนจบ Battle Phase' };
+    }
+    const nextPhase = state.currentPhase === 'MAIN'
+      ? nextPhaseAfterMain(state, authenticatedPlayerId)
+      : state.currentPhase === 'BATTLE'
+        ? 'END'
+        : 'DRAW';
+    const withWindow = openReactionWindow(
+      state,
+      { type: 'BEFORE_PHASE_CHANGE', actorId: authenticatedPlayerId, nextPhase },
+      { type: 'ADVANCE_PHASE', actorId: authenticatedPlayerId, nextPhase }
+    );
+    if (withWindow !== state) {
+      return {
+        ok: true,
+        state: recordProcessedActionId(withWindow, action.actionId),
+        logs: ['ก่อนเปลี่ยน Phase — เปิด Reaction Window ตามลำดับสิทธิ์']
+      };
+    }
+    if (state.currentPhase === 'MAIN') {
+      const skipsBattle = nextPhase === 'END';
+      const skipLog = isAdMuaFirstRoundAttackLocked(state)
+        ? `${actor.name} ข้าม Battle Phase ในรอบที่ 1 (โหมดอัดมั่ว)`
+        : `${actor.name} ข้าม Battle Phase ในเทิร์นแรก`;
+      const logLine = skipsBattle ? skipLog : `${actor.name} เข้าสู่ Battle Phase`;
+      const nextState = recordProcessedActionId(
+        appendActionLogs(transitionGamePhase(state, authenticatedPlayerId, nextPhase), [logLine], 'PHASE_CHANGE', authenticatedPlayerId),
+        action.actionId
+      );
+      return { ok: true, state: nextState, logs: [logLine] };
+    }
+    if (state.currentPhase === 'BATTLE') {
+      const logLine = `${actor.name} เข้าสู่ End Phase`;
+      const nextState = recordProcessedActionId(
+        appendActionLogs(transitionGamePhase(state, authenticatedPlayerId, 'END'), [logLine], 'PHASE_CHANGE', authenticatedPlayerId),
+        action.actionId
+      );
+      return { ok: true, state: nextState, logs: [logLine] };
+    }
+    if (actor.hand.length > 7) {
+      const discardState = beginEndPhaseDiscard(state, authenticatedPlayerId);
+      if (!discardState.ok) {
+        return { ok: false, reason: discardState.reason ?? 'เริ่มการเลือกการ์ดทิ้งไม่สำเร็จ' };
+      }
+      return {
+        ok: true,
+        state: recordProcessedActionId(discardState.state, action.actionId),
+        logs: [`เลือกการ์ด ${actor.hand.length - 7} ใบเพื่อทิ้งก่อนจบเทิร์น`]
+      };
+    }
+    const handedOff = finishEndPhaseTurn(state);
+    const nextPlayerId = handedOff.playerOrder[handedOff.currentTurnPlayerIndex];
+    const nextPlayerName = handedOff.players[nextPlayerId]?.name ?? nextPlayerId;
+    const logLine = `จบเทิร์นของ ${actor.name} — เริ่มเทิร์นของ ${nextPlayerName}`;
+    const nextState = recordProcessedActionId(
+      appendActionLogs(handedOff, [logLine], 'TURN_CHANGE', authenticatedPlayerId),
+      action.actionId
+    );
+    return { ok: true, state: nextState, logs: [logLine] };
+  }
+
+  return { ok: false, reason: 'ไม่รองรับคำสั่งผู้เล่นประเภทนี้' };
+}
+
+export const GUEST_ACTION_TIMEOUT_MS = 3000;
+
+export interface GuestSyncTracker {
+  lastConfirmedVersion: number;
+  pendingActionId: string | null;
+  pendingActionSentAt: number | null;
+}
+
+export function createGuestSyncTracker(initialVersion = 0): GuestSyncTracker {
+  return {
+    lastConfirmedVersion: initialVersion,
+    pendingActionId: null,
+    pendingActionSentAt: null
+  };
+}
+
+export function beginGuestPendingAction(
+  tracker: GuestSyncTracker,
+  actionId: string,
+  now: number
+): GuestSyncTracker {
+  return {
+    ...tracker,
+    pendingActionId: actionId,
+    pendingActionSentAt: now
+  };
+}
+
+export function isGuestActionTimedOut(
+  tracker: GuestSyncTracker,
+  now: number,
+  timeoutMs = GUEST_ACTION_TIMEOUT_MS
+): boolean {
+  return (
+    tracker.pendingActionId !== null &&
+    tracker.pendingActionSentAt !== null &&
+    now - tracker.pendingActionSentAt >= timeoutMs
+  );
+}
+
+export interface GuestSyncEvaluation {
+  apply: boolean;
+  reason: 'APPLIED' | 'STALE_VERSION' | 'PROTECTED_IN_FLIGHT_ACTION';
+  clearedPending: boolean;
+  tracker: GuestSyncTracker;
+}
+
+/**
+ * Pure anti-rollback gate for Guest-side incoming SYNC / STATE_SYNC frames.
+ * - Rejects any frame whose monotonic `stateVersion` is strictly lower than `lastConfirmedVersion`.
+ * - Protects an in-flight `pendingActionId` (< 3s) from being rolled back by unrelated/older
+ *   periodic syncs that have not yet acknowledged `lastAppliedActionId`.
+ * - Always clears `pendingActionId` when the matching `lastAppliedActionId` or an explicit
+ *   up-to-date `forceResync` arrives.
+ */
+export function evaluateIncomingGuestSync(
+  tracker: GuestSyncTracker,
+  incoming: { stateVersion?: number; lastAppliedActionId?: string; forceResync?: boolean },
+  now: number,
+  timeoutMs = GUEST_ACTION_TIMEOUT_MS
+): GuestSyncEvaluation {
+  const version = incoming.stateVersion;
+  if (version !== undefined && version < tracker.lastConfirmedVersion) {
+    return {
+      apply: false,
+      reason: 'STALE_VERSION',
+      clearedPending: false,
+      tracker
+    };
+  }
+
+  const nextConfirmedVersion = version !== undefined
+    ? Math.max(tracker.lastConfirmedVersion, version)
+    : tracker.lastConfirmedVersion;
+
+  if (tracker.pendingActionId !== null) {
+    const confirmsPending = incoming.lastAppliedActionId === tracker.pendingActionId;
+    const timedOut = isGuestActionTimedOut(tracker, now, timeoutMs);
+    if (confirmsPending || incoming.forceResync || timedOut) {
+      return {
+        apply: true,
+        reason: 'APPLIED',
+        clearedPending: true,
+        tracker: {
+          lastConfirmedVersion: nextConfirmedVersion,
+          pendingActionId: null,
+          pendingActionSentAt: null
+        }
+      };
+    }
+    return {
+      apply: false,
+      reason: 'PROTECTED_IN_FLIGHT_ACTION',
+      clearedPending: false,
+      tracker
+    };
+  }
+
+  return {
+    apply: true,
+    reason: 'APPLIED',
+    clearedPending: false,
+    tracker: {
+      ...tracker,
+      lastConfirmedVersion: nextConfirmedVersion
+    }
+  };
+}
+
+export function evaluateGuestActionRejected(
+  tracker: GuestSyncTracker,
+  rejection: { actionId: string; reason: string; stateVersion?: number }
+): { apply: boolean; tracker: GuestSyncTracker } {
+  if (rejection.stateVersion !== undefined && rejection.stateVersion < tracker.lastConfirmedVersion) {
+    return { apply: false, tracker };
+  }
+  const nextVersion = rejection.stateVersion !== undefined
+    ? Math.max(tracker.lastConfirmedVersion, rejection.stateVersion)
+    : tracker.lastConfirmedVersion;
+  return {
+    apply: true,
+    tracker: {
+      lastConfirmedVersion: nextVersion,
+      pendingActionId: tracker.pendingActionId === rejection.actionId ? null : tracker.pendingActionId,
+      pendingActionSentAt: tracker.pendingActionId === rejection.actionId ? null : tracker.pendingActionSentAt
+    }
+  };
+}
+
 export type RoomMode = 'DUEL' | 'AD_MUA';
 
 export interface PlayerSetup {
@@ -912,9 +1542,12 @@ export type NetMessage =
   | { type: 'REJECT'; reason: string }
   | { type: 'START'; state: GameState; myPlayerId: string; reconnectToken?: string }
   | { type: 'RECONNECT'; matchId: string; playerId: string; reconnectToken: string }
-  | { type: 'RECONNECT_ACK'; state: GameState; winner: string | null; myPlayerId: string }
+  | { type: 'RECONNECT_ACK'; state: GameState; winner: string | null; myPlayerId: string; stateVersion?: number; lastAppliedActionId?: string }
   | { type: 'PEER_STATUS'; playerId: string; status: 'DISCONNECTED' | 'RECONNECTED'; deadlineAt?: number }
-  | { type: 'SYNC'; state: GameState; winner: string | null; forceResync?: boolean }
+  | { type: 'SYNC'; state: GameState; winner: string | null; forceResync?: boolean; stateVersion?: number; actionId?: string; lastAppliedActionId?: string }
+  | { type: 'PLAYER_ACTION'; action: GuestPlayerAction }
+  | { type: 'ACTION_REJECTED'; actionId: string; reason: string; stateVersion?: number; state?: GameState; winner?: string | null }
+  | { type: 'REQUEST_RESYNC'; playerId: string; reason?: string }
   | { type: 'EMOTE'; senderId: string; senderName: string; emoteId: string; text: string; sentAt: number }
   | { type: 'REMATCH_REQUEST'; playerId: string; playerName: string }
   | { type: 'REMATCH_START'; state: GameState }
@@ -933,6 +1566,7 @@ export type NetMessage =
 
 export interface RoomLinkSendOptions {
   excludePlayerId?: string;
+  onlyPlayerId?: string;
 }
 
 export interface RoomLink {
@@ -1170,7 +1804,71 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       if (
         !message.state || typeof message.state !== 'object' || Array.isArray(message.state) ||
         (message.winner !== null && typeof message.winner !== 'string') ||
-        typeof message.myPlayerId !== 'string' || message.myPlayerId.length === 0 || message.myPlayerId.length > 80
+        typeof message.myPlayerId !== 'string' || message.myPlayerId.length === 0 || message.myPlayerId.length > 80 ||
+        (message.stateVersion !== undefined && (!Number.isSafeInteger(message.stateVersion) || (message.stateVersion as number) < 0)) ||
+        (message.lastAppliedActionId !== undefined && (typeof message.lastAppliedActionId !== 'string' || message.lastAppliedActionId.length > 128))
+      ) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'SYNC') {
+      if (
+        !message.state || typeof message.state !== 'object' || Array.isArray(message.state) ||
+        (message.winner !== null && typeof message.winner !== 'string') ||
+        (message.forceResync !== undefined && typeof message.forceResync !== 'boolean') ||
+        (message.stateVersion !== undefined && (!Number.isSafeInteger(message.stateVersion) || (message.stateVersion as number) < 0)) ||
+        (message.actionId !== undefined && (typeof message.actionId !== 'string' || message.actionId.length === 0 || message.actionId.length > 128)) ||
+        (message.lastAppliedActionId !== undefined && (typeof message.lastAppliedActionId !== 'string' || message.lastAppliedActionId.length === 0 || message.lastAppliedActionId.length > 128))
+      ) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'PLAYER_ACTION') {
+      if (!message.action || typeof message.action !== 'object' || Array.isArray(message.action)) return null;
+      const action = message.action as Record<string, unknown>;
+      if (FORBIDDEN_ACTION_PAYLOAD_KEYS.some(key => key in action)) return null;
+      if (
+        typeof action.actionId !== 'string' || action.actionId.length === 0 || action.actionId.length > 128 ||
+        typeof action.playerId !== 'string' || action.playerId.length === 0 || action.playerId.length > 80
+      ) return null;
+      if (action.kind === 'DRAW_PHASE' || action.kind === 'ADVANCE_PHASE') {
+        return decoded as NetMessage;
+      }
+      if (action.kind === 'SUMMON_AVATAR') {
+        if (
+          typeof action.cardInstanceId !== 'string' || action.cardInstanceId.length === 0 || action.cardInstanceId.length > 128 ||
+          !Array.isArray(action.discardInstanceIds) ||
+          !action.discardInstanceIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) ||
+          new Set(action.discardInstanceIds).size !== action.discardInstanceIds.length ||
+          !Number.isSafeInteger(action.slotIndex) || (action.slotIndex as number) < 1 || (action.slotIndex as number) > 6 ||
+          typeof action.paidCost !== 'boolean'
+        ) return null;
+        return decoded as NetMessage;
+      }
+      if (action.kind === 'PLAY_CONSTRUCT') {
+        if (
+          typeof action.cardInstanceId !== 'string' || action.cardInstanceId.length === 0 || action.cardInstanceId.length > 128 ||
+          !Array.isArray(action.discardInstanceIds) ||
+          !action.discardInstanceIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) ||
+          new Set(action.discardInstanceIds).size !== action.discardInstanceIds.length ||
+          typeof action.paidCost !== 'boolean'
+        ) return null;
+        return decoded as NetMessage;
+      }
+      return null;
+    }
+    if (message.type === 'ACTION_REJECTED') {
+      if (
+        typeof message.actionId !== 'string' || message.actionId.length === 0 || message.actionId.length > 128 ||
+        typeof message.reason !== 'string' || message.reason.length === 0 || message.reason.length > 500 ||
+        (message.stateVersion !== undefined && (!Number.isSafeInteger(message.stateVersion) || (message.stateVersion as number) < 0)) ||
+        (message.state !== undefined && (!message.state || typeof message.state !== 'object' || Array.isArray(message.state))) ||
+        (message.winner !== undefined && message.winner !== null && typeof message.winner !== 'string')
+      ) return null;
+      return decoded as NetMessage;
+    }
+    if (message.type === 'REQUEST_RESYNC') {
+      if (
+        typeof message.playerId !== 'string' || message.playerId.length === 0 || message.playerId.length > 80 ||
+        (message.reason !== undefined && (typeof message.reason !== 'string' || message.reason.length > 200))
       ) return null;
       return decoded as NetMessage;
     }
@@ -1182,7 +1880,7 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
       ) return null;
       return decoded as NetMessage;
     }
-    const knownTypes = ['HELLO', 'ROOM', 'REJECT', 'START', 'SYNC', 'PING', 'LEAVE'];
+    const knownTypes = ['HELLO', 'ROOM', 'REJECT', 'START', 'PING', 'LEAVE'];
     if (!knownTypes.includes(message.type)) return null;
     return decoded as NetMessage;
   } catch {
@@ -1479,6 +2177,7 @@ function createHostMatchTransport(params: {
 
   let latestState: GameState = params.initialState;
   let latestWinner: string | null = params.initialWinner ?? null;
+  let latestStateVersion = 0;
   let activePeer: PeerLike | null = params.peer ?? null;
   let allClosed = false;
   let closedByHost = false;
@@ -1534,13 +2233,19 @@ function createHostMatchTransport(params: {
     statusListeners.forEach(cb => cb(lastStatus));
   };
 
-  const broadcastToConnected = (msg: NetMessage, excludePlayerId?: string) => {
+  const broadcastToConnected = (msg: NetMessage, options?: RoomLinkSendOptions | string) => {
+    const excludePlayerId = typeof options === 'string' ? options : options?.excludePlayerId;
+    const onlyPlayerId = typeof options === 'string' ? undefined : options?.onlyPlayerId;
     slots.forEach(slot => {
       if (slot.status !== 'CONNECTED' || !slot.link) return;
       if (excludePlayerId && slot.playerId === excludePlayerId) return;
-      const viewerMessage = msg.type === 'SYNC' || msg.type === 'REMATCH_START'
-        ? { ...msg, state: redactLifeCardsForViewer(msg.state, slot.playerId) }
-        : msg;
+      if (onlyPlayerId && slot.playerId !== onlyPlayerId) return;
+      let viewerMessage: NetMessage = msg;
+      if (msg.type === 'SYNC' || msg.type === 'REMATCH_START') {
+        viewerMessage = { ...msg, state: redactLifeCardsForViewer(msg.state, slot.playerId) };
+      } else if (msg.type === 'ACTION_REJECTED' && msg.state) {
+        viewerMessage = { ...msg, state: redactLifeCardsForViewer(msg.state, slot.playerId) };
+      }
       slot.link.send(viewerMessage);
     });
   };
@@ -1694,6 +2399,7 @@ function createHostMatchTransport(params: {
           state: redactLifeCardsForViewer(latestState, slot.playerId),
           winner: latestWinner,
           myPlayerId: slot.playerId,
+          stateVersion: latestStateVersion,
         };
         candidateLink.send(ack);
 
@@ -1721,14 +2427,24 @@ function createHostMatchTransport(params: {
 
   const link: RoomLink = {
     send: (msg, options) => {
+      let outbound: NetMessage = msg;
       if (msg.type === 'SYNC') {
+        if (msg.stateVersion !== undefined) {
+          latestStateVersion = Math.max(latestStateVersion, msg.stateVersion);
+        } else if (msg.state !== latestState || !msg.forceResync) {
+          latestStateVersion += 1;
+        }
         latestState = msg.state;
         latestWinner = msg.winner;
+        outbound = { ...msg, stateVersion: msg.stateVersion ?? latestStateVersion };
       } else if (msg.type === 'REMATCH_START') {
+        latestStateVersion += 1;
         latestState = msg.state;
         latestWinner = null;
+      } else if (msg.type === 'ACTION_REJECTED') {
+        outbound = { ...msg, stateVersion: msg.stateVersion ?? latestStateVersion };
       }
-      broadcastToConnected(msg, options?.excludePlayerId);
+      broadcastToConnected(outbound, options);
     },
     onMessage: cb => {
       messageListeners.add(cb);
@@ -1753,6 +2469,9 @@ function createHostMatchTransport(params: {
       return () => statusListeners.delete(cb);
     },
     updateAuthoritativeState: (state, winner) => {
+      if (state !== latestState) {
+        latestStateVersion += 1;
+      }
       latestState = state;
       latestWinner = winner;
     },
@@ -2062,6 +2781,8 @@ function createResilientGuestLink(params: {
                 state: restoredState,
                 winner: msg.winner,
                 forceResync: true,
+                ...(msg.stateVersion !== undefined ? { stateVersion: msg.stateVersion } : {}),
+                ...(msg.lastAppliedActionId ? { lastAppliedActionId: msg.lastAppliedActionId } : {}),
               });
               return 'done';
             }

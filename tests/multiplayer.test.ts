@@ -1,8 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  beginGuestPendingAction,
+  createGuestSyncTracker,
   decodeNetMessage,
+  diagnoseGameStateSyncRejection,
   encodeNetMessage,
+  evaluateGuestActionRejected,
+  evaluateIncomingGuestSync,
+  executeAuthoritativeGuestAction,
+  GUEST_ACTION_TIMEOUT_MS,
+  isGuestActionTimedOut,
   isReactionCommandCurrent,
   isExitPreventionCommandCurrent,
   isGameStateValidForSync,
@@ -11,6 +19,7 @@ import {
   redactLifeCardsInSetup,
   restoreHiddenZonesFromCanonical,
   restoreOwnLifeCardsFromSetup,
+  type GuestPlayerAction,
   type PlayerSetup
 } from '../src/engine/multiplayer.js';
 import type { Card, CardInstance, GameState, PlayerState } from '../src/engine/types.js';
@@ -470,4 +479,251 @@ describe('multiplayer LIFE card privacy', () => {
     expect(decoded.forceResync).toBe(true);
   });
 });
+
+describe('multiplayer Guest Requiem Rollback prevention', () => {
+  function makeTurn7GuestDrawState(): GameState {
+    const state = makeState();
+    state.turnNumber = 7;
+    state.roundNumber = 4;
+    state.currentTurnPlayerIndex = 1; // Guest's turn (player-2)
+    state.currentPhase = 'DRAW';
+    state.players['player-2'].deck = Array.from({ length: 35 }, (_, idx) => ({
+      ...makeLifeInstance('player-2', 100 + idx),
+      instanceId: `p2-deck-${idx}`,
+      card: { ...makeCard(`Deck Card ${idx}`, `D-${idx}`), type: 'Avatar', cost: 1, gem: 1, power: 2, color: 'แดง' }
+    }));
+    state.players['player-2'].hand = [
+      {
+        ...makeLifeInstance('player-2', 200, true),
+        instanceId: 'p2-hand-0',
+        card: { ...makeCard('Existing Hand', 'H-0'), type: 'Avatar', cost: 1, gem: 1, power: 2, color: 'แดง' }
+      }
+    ];
+    state.players['player-2'].avatarZone = [
+      {
+        ...makeLifeInstance('player-2', 201, true),
+        instanceId: 'p2-rested-avatar',
+        isRested: true,
+        card: { ...makeCard('Rested Fighter', 'AV-REST'), type: 'Avatar', cost: 1, gem: 1, power: 3, color: 'แดง' }
+      }
+    ];
+    return state;
+  }
+
+  it('Guest DRAW on their turn is applied authoritatively by Host and never rolls back on periodic/older SYNC', () => {
+    const hostInitial = makeTurn7GuestDrawState();
+    let guestTracker = createGuestSyncTracker(10);
+    const drawAction: GuestPlayerAction = {
+      kind: 'DRAW_PHASE',
+      actionId: 'guest-draw-turn7-1',
+      playerId: 'player-2'
+    };
+
+    // Wire serialization check
+    const decodedAction = decodeNetMessage(encodeNetMessage({ type: 'PLAYER_ACTION', action: drawAction }));
+    expect(decodedAction?.type).toBe('PLAYER_ACTION');
+    if (decodedAction?.type !== 'PLAYER_ACTION') return;
+
+    // Guest marks action in-flight at t = 1000
+    guestTracker = beginGuestPendingAction(guestTracker, drawAction.actionId, 1000);
+
+    // A stale/periodic Host heartbeat SYNC arrives BEFORE Host confirms our DRAW
+    const heartbeatBeforeAck = evaluateIncomingGuestSync(
+      guestTracker,
+      { stateVersion: 10, forceResync: false },
+      1500
+    );
+    expect(heartbeatBeforeAck.apply).toBe(false);
+    expect(heartbeatBeforeAck.reason).toBe('PROTECTED_IN_FLIGHT_ACTION');
+
+    // Host authoritatively executes Guest DRAW_PHASE
+    const outcome = executeAuthoritativeGuestAction(hostInitial, decodedAction.action, 'player-2');
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.state.currentPhase).toBe('MAIN');
+    expect(outcome.state.players['player-2'].deck).toHaveLength(33);
+    expect(outcome.state.players['player-2'].hand).toHaveLength(3);
+    expect(outcome.state.players['player-2'].avatarZone[0].isRested).toBe(false);
+
+    // Host broadcasts versioned SYNC with lastAppliedActionId = drawAction.actionId
+    const wireSync = decodeNetMessage(encodeNetMessage({
+      type: 'SYNC',
+      state: redactLifeCardsForViewer(outcome.state, 'player-2'),
+      winner: null,
+      stateVersion: 11,
+      lastAppliedActionId: drawAction.actionId
+    }));
+    expect(wireSync?.type).toBe('SYNC');
+    if (wireSync?.type !== 'SYNC') return;
+
+    const confirmed = evaluateIncomingGuestSync(guestTracker, wireSync, 1600);
+    expect(confirmed.apply).toBe(true);
+    expect(confirmed.clearedPending).toBe(true);
+    expect(confirmed.tracker.lastConfirmedVersion).toBe(11);
+    expect(confirmed.tracker.pendingActionId).toBeNull();
+    guestTracker = confirmed.tracker;
+
+    // Even if a delayed Turn 7 DRAW heartbeat (version 10) arrives afterwards, Guest ignores it
+    const lateHeartbeat = evaluateIncomingGuestSync(
+      guestTracker,
+      { stateVersion: 10, forceResync: true },
+      2200
+    );
+    expect(lateHeartbeat.apply).toBe(false);
+    expect(lateHeartbeat.reason).toBe('STALE_VERSION');
+  });
+
+  it('Guest pays GEM and summons Avatar -> Host validates and Avatar stays on board without bouncing back to Hand', () => {
+    const state = makeTurn7GuestDrawState();
+    state.currentPhase = 'MAIN';
+    const avatarToSummon: CardInstance = {
+      ...makeLifeInstance('player-2', 301, true),
+      instanceId: 'p2-summon-avatar',
+      card: { ...makeCard('นักรบตลิ่งชัน', 'TEST-AV-1'), type: 'Avatar', cost: 2, gem: 1, power: 4, color: 'แดง' }
+    };
+    const gemFodder: CardInstance = {
+      ...makeLifeInstance('player-2', 302, true),
+      instanceId: 'p2-gem-card',
+      card: { ...makeCard('พลังเจ็มแดง', 'TEST-GEM-2'), type: 'Avatar', cost: 1, gem: 2, power: 1, color: 'แดง' }
+    };
+    state.players['player-2'].hand = [avatarToSummon, gemFodder];
+    state.players['player-2'].avatarZone = [];
+
+    const summonAction: GuestPlayerAction = {
+      kind: 'SUMMON_AVATAR',
+      actionId: 'guest-summon-1',
+      playerId: 'player-2',
+      cardInstanceId: avatarToSummon.instanceId,
+      discardInstanceIds: [gemFodder.instanceId],
+      slotIndex: 1,
+      paidCost: true
+    };
+
+    const outcome = executeAuthoritativeGuestAction(state, summonAction, 'player-2');
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+
+    const p2 = outcome.state.players['player-2'];
+    expect(p2.avatarZone.map(c => c.instanceId)).toEqual([avatarToSummon.instanceId]);
+    expect(p2.hand).toHaveLength(0);
+    expect(p2.hell.map(c => c.instanceId)).toEqual([gemFodder.instanceId]);
+    expect(isGameStateValidForSync(outcome.state)).toBe(true);
+
+    // Duplicate delivery of the same actionId is idempotent and does not fail or bounce back
+    const duplicate = executeAuthoritativeGuestAction(outcome.state, summonAction, 'player-2');
+    expect(duplicate.ok).toBe(true);
+    if (!duplicate.ok) return;
+    expect(duplicate.duplicate).toBe(true);
+    expect(duplicate.state.players['player-2'].avatarZone).toHaveLength(1);
+  });
+
+  it('ignores stale/out-of-order SYNC packets and releases pending lock cleanly after timeout', () => {
+    let tracker = createGuestSyncTracker(5);
+
+    // Out-of-order SYNC (version 4 < 5) is ignored
+    const stale = evaluateIncomingGuestSync(tracker, { stateVersion: 4 }, 1000);
+    expect(stale.apply).toBe(false);
+    expect(stale.reason).toBe('STALE_VERSION');
+
+    // In-flight action at t = 2000 protects against unrelated sync at t = 3500
+    tracker = beginGuestPendingAction(tracker, 'act-99', 2000);
+    expect(isGuestActionTimedOut(tracker, 3500)).toBe(false);
+    const unrelatedSync = evaluateIncomingGuestSync(tracker, { stateVersion: 6 }, 3500);
+    expect(unrelatedSync.apply).toBe(false);
+    expect(unrelatedSync.reason).toBe('PROTECTED_IN_FLIGHT_ACTION');
+
+    // After 3s timeout, tracker reports timed out and accepts recovery SYNC
+    expect(isGuestActionTimedOut(tracker, 2000 + GUEST_ACTION_TIMEOUT_MS)).toBe(true);
+    const timeoutRecovery = evaluateIncomingGuestSync(
+      tracker,
+      { stateVersion: 6 },
+      2000 + GUEST_ACTION_TIMEOUT_MS
+    );
+    expect(timeoutRecovery.apply).toBe(true);
+    expect(timeoutRecovery.clearedPending).toBe(true);
+    expect(timeoutRecovery.tracker.lastConfirmedVersion).toBe(6);
+    expect(timeoutRecovery.tracker.pendingActionId).toBeNull();
+  });
+
+  it('returns explicit ACTION_REJECTED reasons instead of silent rollback and blocks forged AST payloads', () => {
+    const state = makeTurn7GuestDrawState();
+
+    // Wrong turn rejection
+    state.currentTurnPlayerIndex = 0; // Host's turn
+    const wrongTurn = executeAuthoritativeGuestAction(
+      state,
+      { kind: 'DRAW_PHASE', actionId: 'bad-turn-1', playerId: 'player-2' },
+      'player-2'
+    );
+    expect(wrongTurn.ok).toBe(false);
+    if (wrongTurn.ok) return;
+    expect(wrongTurn.reason.length).toBeGreaterThan(0);
+
+    // Insufficient GEM rejection
+    state.currentTurnPlayerIndex = 1;
+    state.currentPhase = 'MAIN';
+    state.players['player-2'].hand = [
+      {
+        ...makeLifeInstance('player-2', 401, true),
+        instanceId: 'expensive-av',
+        card: { ...makeCard('แพงมาก', 'EXP-1'), type: 'Avatar', cost: 4, gem: 1, power: 6, color: 'แดง' }
+      },
+      {
+        ...makeLifeInstance('player-2', 402, true),
+        instanceId: 'tiny-gem',
+        card: { ...makeCard('เจ็มน้อย', 'GEM-1'), type: 'Avatar', cost: 1, gem: 1, power: 1, color: 'แดง' }
+      }
+    ];
+    const insufficientGem = executeAuthoritativeGuestAction(
+      state,
+      {
+        kind: 'SUMMON_AVATAR',
+        actionId: 'bad-gem-1',
+        playerId: 'player-2',
+        cardInstanceId: 'expensive-av',
+        discardInstanceIds: ['tiny-gem'],
+        slotIndex: 1,
+        paidCost: true
+      },
+      'player-2'
+    );
+    expect(insufficientGem.ok).toBe(false);
+    if (insufficientGem.ok) return;
+    expect(insufficientGem.reason).toContain('GEM');
+
+    // ACTION_REJECTED message round-trips over wire and clears matching pendingActionId on Guest
+    const rejectedWire = decodeNetMessage(encodeNetMessage({
+      type: 'ACTION_REJECTED',
+      actionId: 'bad-gem-1',
+      reason: insufficientGem.reason,
+      stateVersion: 12,
+      state: redactLifeCardsForViewer(state, 'player-2'),
+      winner: null
+    }));
+    expect(rejectedWire?.type).toBe('ACTION_REJECTED');
+    if (rejectedWire?.type !== 'ACTION_REJECTED') return;
+    expect(rejectedWire.reason).toBe(insufficientGem.reason);
+
+    const trackerWithPending = beginGuestPendingAction(createGuestSyncTracker(11), 'bad-gem-1', 5000);
+    const rejectionEval = evaluateGuestActionRejected(trackerWithPending, rejectedWire);
+    expect(rejectionEval.apply).toBe(true);
+    expect(rejectionEval.tracker.pendingActionId).toBeNull();
+    expect(rejectionEval.tracker.lastConfirmedVersion).toBe(12);
+
+    // Diagnostic reason for rejected raw SYNC
+    const diagWrongTurn = diagnoseGameStateSyncRejection(
+      { ...state, currentTurnPlayerIndex: 0 },
+      state,
+      'player-2'
+    );
+    expect(diagWrongTurn).toBeTruthy();
+
+    // Forged PLAYER_ACTION attempting to smuggle AST keys is dropped at transport boundary
+    expect(decodeNetMessage(JSON.stringify({
+      type: 'PLAYER_ACTION',
+      action: { kind: 'DRAW_PHASE', actionId: 'evil-1', playerId: 'player-2', ast: { cheat: true } }
+    }))).toBeNull();
+  });
+});
+
 
