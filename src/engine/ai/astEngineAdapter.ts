@@ -2,7 +2,7 @@ import { matchesCardName } from '../cardTextAdapter';
 import { getOriginalOwnerId, getRemainingAvatarSlots, isHospitalRestrictedThisTurn, validateAvatarSummonRules } from '../gameRules';
 import { canPayGenericGemCost, validateGenericGemPayment } from '../gemPayment';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from '../continuousEffects';
-import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from '../layers';
+import { avatarHasSymbol, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from '../layers';
 import { checkModificationEquip } from '../equipLegality';
 import {
   resolveEffectPlan,
@@ -214,7 +214,7 @@ function zonesForSelector(selector: AstSelector | null | undefined): ZoneName[] 
 function selectorMatchesCard(card: CardInstance, selector: AstSelector | null | undefined): boolean {
   if (!selector) return true;
   if (selector.cardTypes.length > 0 && !selector.cardTypes.includes(card.card.type)) return false;
-  if (selector.symbol !== undefined && !(calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(selector.symbol)) return false;
+  if (selector.symbol !== undefined && !avatarHasSymbol(card, selector.symbol)) return false;
   if (selector.color !== undefined && card.card.color !== selector.color) return false;
   if (selector.cost && (selector.cost.comparison === 'at_most'
     ? card.card.cost > selector.cost.value
@@ -2251,7 +2251,7 @@ function evaluateEffectConditionAgainstState(state: GameState, condition: Effect
           matching: 'DELIMITED_WORD_SEQUENCE'
         }));
     case 'player_has_avatar_symbol':
-      return !!player?.avatarZone.some(avatar => calculateEffectiveSymbol(avatar)?.includes(condition.symbol));
+      return !!player?.avatarZone.some(avatar => avatarHasSymbol(avatar, condition.symbol));
     case 'player_has_avatar_color':
       return !!player?.avatarZone.some(avatar => avatar.card.color === condition.color);
     case 'player_hell_count': {

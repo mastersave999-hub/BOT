@@ -1,5 +1,5 @@
 import type { CardInstance } from './types';
-import { avatarHasColor, cardMatchesName, symbolMatches } from './layers';
+import { avatarHasColor, avatarHasSymbol, cardMatchesName } from './layers';
 
 export interface GemPaymentOptions {
   /** InstanceIds whose Gem is treated as ไร้สี (colorless) by an active continuous aura (e.g. "สภาแบงค์" BT06-061). */
@@ -145,22 +145,22 @@ export function getGemPaymentCardUnavailableReason(
     const requiredSymbol = costOnly[1].trim();
     const requiredColor = costOnly[2].trim();
     if (targetCard.card.type !== 'Avatar' ||
-      !symbolMatches(targetCard.symbolOverride ?? targetCard.card.symbol, requiredSymbol) ||
+      !avatarHasSymbol(targetCard, requiredSymbol) ||
       !avatarHasColor(targetCard, requiredColor)) {
       return `${paymentCard.card.name} ใช้เป็น Cost ได้เฉพาะ Avatar {Symbol ${requiredSymbol}} สี${requiredColor}`;
     }
   }
 
-  // "นางลักษมี" (PRMO-063) & "อนันตวดี ราชินีแห่งนาค" (BT07-006):
+  // "นางลักษมี" (PRMO-063) & "อนันตวดี ราชินีแห่งนาค" (BT07-006 / SL02-001):
   // "การ์ดใบนี้ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {symbol X} เท่านั้น"
   const costSymbolOnly = (paymentCard.card.mainEffect ?? '').match(
-    /การ์ดใบนี้ใช้เป็น\s*Cost\s*การอัญเชิญได้เฉพาะ\s*Avatar\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*เท่านั้น/u
+    /การ์ดใบนี้ใช้เป็น\s*Cost\s*การอัญเชิญได้เฉพาะ\s*Avatar\s*(?:\{\s*[Ss]ymbol\s+([^}]+)\}([^\s]*)|[Ss]ymbol\s+([^\s]+))\s*เท่านั้น/u
   );
   if (costSymbolOnly) {
-    const requiredSymbol = costSymbolOnly[1].trim();
+    const requiredSymbol = `${costSymbolOnly[1] ?? costSymbolOnly[3] ?? ''}${costSymbolOnly[2] ?? ''}`.trim();
     if (
       targetCard.card.type !== 'Avatar' ||
-      !symbolMatches(targetCard.symbolOverride ?? targetCard.card.symbol, requiredSymbol)
+      !avatarHasSymbol(targetCard, requiredSymbol)
     ) {
       return `${paymentCard.card.name} ใช้เป็น Cost การอัญเชิญได้เฉพาะ Avatar {Symbol ${requiredSymbol}} เท่านั้น`;
     }

@@ -1,5 +1,5 @@
 import type { Card, CardInstance } from './types';
-import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, getEffectiveNames } from './layers';
+import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, getEffectiveNames, symbolMatches } from './layers';
 
 export interface EquipLegalityResult {
   legal: boolean;
@@ -82,7 +82,7 @@ export function checkModificationEquip(
   if (
     hostInstance?.immuneToCardSymbols?.length &&
     modification.symbol &&
-    hostInstance.immuneToCardSymbols.some(sym => modification.symbol.includes(sym))
+    hostInstance.immuneToCardSymbols.some(sym => symbolMatches(modification.symbol, sym))
   ) {
     return { legal: false, restricted: true, reason: `Avatar ใบนี้ไม่รับผลความสามารถจากการ์ด {Symbol ${modification.symbol}}` };
   }
@@ -112,11 +112,13 @@ export function checkModificationEquip(
     (!restriction.names?.length || restriction.names.some(name => candidateNames.some(candidate => name.quoted
       ? (matchesQuotedWordSequence(candidate, name.value) ||
         (name.value === 'ทหาร' && candidate.includes('ทหาร')) ||
-        (name.value === 'ผู้กล้า' && candidate.includes('ผู้กล้า')))
+        (name.value === 'ผู้กล้า' && candidate.includes('ผู้กล้า')) ||
+        (name.value === 'นาค' && candidate.includes('นาค')) ||
+        (name.value === 'อัศวินโต๊ะกลม' && candidate.includes('อัศวินโต๊ะกลม')) ||
+        (name.value === 'ดาบศักดิ์สิทธิ์' && candidate.includes('ดาบศักดิ์สิทธิ์')) ||
+        (name.value === 'มอเดรด' && candidate.includes('มอเดรด')))
       : candidate.trim() === name.value))) &&
-    (!restriction.symbol || effectiveSymbol.includes(restriction.symbol) ||
-      // Printed "เครื่องจักร" (KD04-014/015) is the machine Symbol stored as "หุ่นยนต์".
-      (restriction.symbol === 'เครื่องจักร' && effectiveSymbol.includes('หุ่นยนต์'))) &&
+    (!restriction.symbol || symbolMatches(effectiveSymbol, restriction.symbol)) &&
     (!restriction.color || normalizeColorToken(effectiveColor) === normalizeColorToken(restriction.color)) &&
     (restriction.costAtMost === undefined || effectiveCost <= restriction.costAtMost) &&
     (restriction.costAtLeast === undefined || effectiveCost >= restriction.costAtLeast) &&

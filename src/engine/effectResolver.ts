@@ -8,6 +8,8 @@ import {
   getOriginalOwnerId,
   getRemainingAvatarSlots,
   hasUsedOncePerGame,
+  isAvatarLockedByArthurThisTurn,
+  isDeckToHandLockedByEffect,
   isPlayerInCriticalState,
   moveCardBetweenZones,
   normalizeCardNameText,
@@ -24,7 +26,7 @@ import { appendGameEvents } from './gameEvents';
 import { countDistinctNamedAvatarsInHell, isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { resolveDeckChoice, scoutCards, searchDeck } from './deckOperations';
 import { beginHellChoice, resolveHellChoice } from './hellChoice';
-import { calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, isMagicalBeastSymbol, isOneForAllCard } from './layers';
+import { avatarHasSymbol, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, isOneForAllCard } from './layers';
 import { checkModificationEquip } from './equipLegality';
 import {
   advanceBt07027Resolution,
@@ -250,7 +252,7 @@ export type EffectDefinition =
   | { kind: 'bt09_026_black_cat_ability'; sourceInstanceId: string; playerId: string; opponentPlayerId?: string }
   | { kind: 'bt11_003_negate_opponent_ability'; sourceInstanceId: string; playerId: string; exileAttachedIds?: string[] }
   | { kind: 'modify_power_per_named_avatar'; targetId: string; playerId: string; names: string[]; amountPerCard: number; expiresAt: 'END_OF_TURN' }
-  | { kind: 'equip_self_from_hell'; playerId: string; sourceInstanceId: string; targetNames: string[]; hostTargetId?: string }
+  | { kind: 'equip_self_from_hell'; playerId: string; sourceInstanceId: string; targetNames: string[]; hostTargetId?: string; exactTargetName?: boolean; millCount?: number }
   | { kind: 'change_battle_opponent_color'; sourceInstanceId: string; color: string; expiresAt: 'END_OF_BATTLE' }
   | { kind: 'bt11_024_penguin_hut_end_turn'; playerId: string; sourceInstanceId: string }
   | { kind: 'bt11_057_shining_world'; playerId: string; selectedAvatarId: string; hellSummonId?: string }
@@ -378,7 +380,11 @@ export type EffectDefinition =
   | { kind: 'bt09_001_shiva_wheelchair_summon'; playerId: string; sourceInstanceId: string; hellShivaId?: string; debuffTargetId?: string }
   | { kind: 'cc03_042_equivalent_exchange'; playerId: string; sourceInstanceId?: string; selectedIds?: string[] }
   | { kind: 'bt06_004_naga_match_power'; playerId: string; sourceInstanceId: string }
-  | { kind: 'bt07_001_flip_own_life_activate'; playerId: string; sourceInstanceId: string };
+  | { kind: 'bt07_001_flip_own_life_activate'; playerId: string; sourceInstanceId: string }
+  | { kind: 'bt05_004_tristan_destroy_field'; playerId: string; sourceInstanceId: string; targetId?: string }
+  | { kind: 'bt05_014_lancelot_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'rm01_006_arthur_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'bt10_057_one_two_two'; playerId: string; sourceInstanceId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -566,7 +572,7 @@ export function evaluateEffectCondition(state: GameState, condition: EffectCondi
           ? matchesExpectedName(avatar.card.name, condition.nameIncludes, 'DELIMITED_WORD_SEQUENCE')
           : avatar.card.name.includes(condition.nameIncludes));
     case 'player_has_avatar_symbol':
-      return !!player?.avatarZone.some(avatar => calculateEffectiveSymbol(avatar)?.includes(condition.symbol));
+      return !!player?.avatarZone.some(avatar => avatarHasSymbol(avatar, condition.symbol));
     case 'player_has_avatar_color':
       return !!player?.avatarZone.some(avatar => avatar.card.color === condition.color);
     case 'player_hell_count': {
@@ -644,6 +650,21 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (effect.kind !== 'draw' || !Number.isInteger(effect.count) || effect.count < 0) return null;
     const player = state.players[effect.playerId];
     if (!player) return null;
+    const sourceType = resolvePlanSourceType(state, plan);
+    if (isDeckToHandLockedByEffect(state, effect.playerId, sourceType)) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_PREVENTED',
+            description: `1 - 2 - 2: ไม่สามารถจั่วการ์ดจาก Deck ด้วยความสามารถของ ${sourceType ?? 'การ์ด'} ได้`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
     const deck = player.deck.filter(card => card.card.type !== 'Life');
     if (deck.length < effect.count) return null;
     let next = state;
@@ -798,6 +819,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
   search_to_hand: ({ state, plan, effect }) => {
     if (effect.kind !== 'search_to_hand' || !state.players[effect.playerId] || !effect.instanceIds.length ||
       new Set(effect.instanceIds).size !== effect.instanceIds.length) return null;
+    if (isDeckToHandLockedByEffect(state, effect.playerId, resolvePlanSourceType(state, plan))) return null;
     const owner = state.players[effect.playerId];
     const selected = effect.instanceIds.map(id => owner.deck.find(card => card.instanceId === id));
     if (selected.some(card => !card || card.card.type !== effect.cardType || !matchesExpectedName(card.card.name, effect.name, effect.matching))) return null;
@@ -1095,6 +1117,9 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (effect.kind !== 'scout_cards') return null;
     const actor = state.players[plan.actorId];
     if (plan.sourceCardType === 'Avatar' && actor?.activeActionLocks?.blockAvatarScout) return null;
+    if (effect.destination === 'hand' && isDeckToHandLockedByEffect(state, effect.playerId, resolvePlanSourceType(state, plan))) {
+      return null;
+    }
     const owner = state.players[effect.playerId];
     if (!owner) return null;
     // SD06-019 วัดคู่บ้านคู่เมือง: increases scout count of own Constructs by +2 while on Construct Zone.
@@ -2618,6 +2643,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
     if (effect.kind !== 'search_deck' || !Number.isInteger(effect.count) || effect.count < 1 ||
       (effect.instanceIds.length !== 0 && effect.instanceIds.length !== effect.count) ||
       new Set(effect.instanceIds).size !== effect.instanceIds.length) return null;
+    if (isDeckToHandLockedByEffect(state, effect.playerId, resolvePlanSourceType(state, plan))) return null;
     const owner = state.players[effect.playerId];
     if (!owner) return null;
     const matchesSearchCard = (card: CardInstance): boolean =>
@@ -3180,41 +3206,78 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       }
     };
   },
-  equip_self_from_hell: ({ state, effect }) => {
+  equip_self_from_hell: ({ state, plan, effect }) => {
     if (effect.kind !== 'equip_self_from_hell') return null;
     const player = state.players[effect.playerId];
     if (!player) return null;
     if (player.usedMagicTypesThisTurn.has('Modification')) return null;
+    const millCount = effect.millCount ?? 0;
+    if (millCount > 0 && player.deck.length < millCount) return null;
     const source = player.hell.find(card => card.instanceId === effect.sourceInstanceId);
     if (!source) return null;
-    const hosts = player.avatarZone.filter(avatar =>
-      effect.targetNames.some(name => cardMatchesName(avatar, name, false)));
+    const hosts = player.avatarZone.filter(avatar => {
+      const nameMatches = effect.targetNames.some(name =>
+        effect.exactTargetName
+          ? (avatar.nameOverride ?? avatar.card.name).trim() === name.trim()
+          : cardMatchesName(avatar, name, false)
+      );
+      return nameMatches && checkModificationEquip(source.card, avatar.card, avatar, effect.playerId).legal;
+    });
     const host = effect.hostTargetId
       ? hosts.find(avatar => avatar.instanceId === effect.hostTargetId)
       : hosts[0];
     if (!host) return null;
-    const usedTypes = new Set(player.usedMagicTypesThisTurn);
+
+    let next = state;
+    if (millCount > 0) {
+      const milled = executeMillWithHooks(next, {
+        actorId: plan.actorId,
+        targetPlayerId: effect.playerId,
+        count: millCount,
+        sourceCardName: source.card.name,
+        sourceCardType: source.card.type
+      });
+      if (!milled) return null;
+      next = milled;
+    }
+
+    const postMillPlayer = next.players[effect.playerId];
+    if (!postMillPlayer) return null;
+    const liveSource = postMillPlayer.hell.find(card => card.instanceId === source.instanceId);
+    const liveHost = postMillPlayer.avatarZone.find(avatar => avatar.instanceId === host.instanceId);
+    if (!liveSource || !liveHost) return null;
+
+    const usedTypes = new Set(postMillPlayer.usedMagicTypesThisTurn);
     usedTypes.add('Modification');
     const attachedCard: CardInstance = {
-      ...source,
+      ...liveSource,
       isFaceUp: true,
       isRested: false,
       attachedInstances: [],
       layerModifiers: []
     };
     return recomputeContinuousEffects({
-      ...state,
+      ...next,
       players: {
-        ...state.players,
+        ...next.players,
         [effect.playerId]: {
-          ...player,
+          ...postMillPlayer,
           usedMagicTypesThisTurn: usedTypes,
-          hell: player.hell.filter(card => card.instanceId !== source.instanceId),
-          avatarZone: player.avatarZone.map(avatar => avatar.instanceId === host.instanceId
+          hell: postMillPlayer.hell.filter(card => card.instanceId !== liveSource.instanceId),
+          avatarZone: postMillPlayer.avatarZone.map(avatar => avatar.instanceId === liveHost.instanceId
             ? { ...avatar, attachedInstances: [...avatar.attachedInstances, attachedCard] }
             : avatar)
         }
-      }
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${liveSource.card.name}: ${millCount > 0 ? `ธรณีสูบ ${millCount} ใบ และ` : ''}สวมใส่จากนรกให้ "${liveHost.card.name}" (นับเป็นการใช้ Modification Magic)`,
+          actorId: plan.actorId
+        }
+      ]
     });
   },
   change_battle_opponent_color: ({ state, effect }) => {
@@ -10916,7 +10979,7 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       av.instanceId !== source.instanceId &&
       av.card.type === 'Avatar' &&
       cardMatchesName(av, 'นาค', false) &&
-      isMagicalBeastSymbol(calculateEffectiveSymbol(av))
+      avatarHasSymbol(av, 'สัตว์มหัศจรรย์')
     );
     if (matchingAllies.length === 0) return null;
     const anantaPower = calculateNetPower(source);
@@ -11024,8 +11087,316 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
       next = recomputeContinuousEffects(next);
     }
     return next;
+  },
+  bt05_004_tristan_destroy_field: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt05_004_tristan_destroy_field') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const source = player.avatarZone.find(av => av.instanceId === effect.sourceInstanceId);
+    if (!source || isCardAbilitiesBlanked(source, state.turnNumber) || isAvatarLockedByArthurThisTurn(state, effect.playerId, source)) {
+      return state;
+    }
+    const summonedByKnightAvatar =
+      source.summonedByCardType === 'Avatar' &&
+      Boolean(source.summonedByCardName && source.summonedByCardName.includes('อัศวินโต๊ะกลม'));
+    if (!summonedByKnightAvatar) return state;
+
+    const opponentTargets: Array<{ card: CardInstance; label: string; zone: 'avatarZone' | 'attached' | 'constructZone' | 'magicZone' | 'landMagicZone' }> = [];
+    for (const pid of state.playerOrder) {
+      if (pid === effect.playerId) continue;
+      const opp = state.players[pid];
+      if (!opp) continue;
+      for (const av of opp.avatarZone) {
+        opponentTargets.push({ card: av, label: `[Avatar] ${av.card.name}`, zone: 'avatarZone' });
+        for (const att of av.attachedInstances) {
+          opponentTargets.push({ card: att, label: `[สวมใส่บน ${av.card.name}] ${att.card.name}`, zone: 'attached' });
+        }
+      }
+      for (const con of opp.constructZone) {
+        opponentTargets.push({ card: con, label: `[Construct] ${con.card.name}`, zone: 'constructZone' });
+      }
+      for (const mag of opp.magicZone) {
+        opponentTargets.push({ card: mag, label: `[Magic Zone] ${mag.card.name}`, zone: 'magicZone' });
+      }
+    }
+    if (state.landMagicZone && state.landMagicZone.controllerId !== effect.playerId) {
+      opponentTargets.push({
+        card: state.landMagicZone,
+        label: `[Land Magic] ${state.landMagicZone.card.name}`,
+        zone: 'landMagicZone'
+      });
+    }
+    if (opponentTargets.length === 0) return state;
+
+    if (effect.targetId) {
+      const match = opponentTargets.find(item => item.card.instanceId === effect.targetId);
+      if (!match) return null;
+      const moved = moveCardBetweenZones(state, {
+        instanceId: match.card.instanceId,
+        actorId: plan.actorId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(match.card),
+        effectMove: true,
+        cause: 'EFFECT',
+        preventionContext: {
+          sourceCardType: 'Avatar',
+          sourceCardSymbol: calculateEffectiveSymbol(source)
+        },
+        sourceCardName: source.card.name
+      });
+      if (!moved.ok) return null;
+      return recomputeContinuousEffects(moved.state);
+    }
+
+    if (state.pendingModalChoice) return state;
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    const optionCardIds: Record<number, string> = {};
+    const options = opponentTargets.map((item, idx) => {
+      optionCardIds[idx + 1] = item.card.instanceId;
+      return { index: idx + 1, label: item.label, legal: true };
+    });
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingModalChoice: {
+        kind: 'BT05_004_TRISTAN_DESTROY',
+        actorId: effect.playerId,
+        playerId: effect.playerId,
+        authorizedViewerId: effect.playerId,
+        sourceInstanceId: source.instanceId,
+        sourceCardName: source.card.name,
+        promptLabel: `${source.card.name}: ถูกอัญเชิญด้วยความสามารถของ Avatar "อัศวินโต๊ะกลม" — เลือกทำลายการ์ด 1 ใบ บนสนามฝ่ายตรงข้าม`,
+        options,
+        optionCardIds,
+        expectedRevision
+      }
+    };
+  },
+  bt05_014_lancelot_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt05_014_lancelot_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const source = effect.sourceInstanceId ? findAnyCardInState(state, effect.sourceInstanceId) : undefined;
+    const sourceName = source?.card.name ?? 'ลานเซลอต อัศวินโต๊ะกลมแห่งการปฏิวัติ';
+    const scoutCount = Math.min(2, player.deck.length);
+    if (scoutCount === 0) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${sourceName}: Deck ว่าง — ไม่สามารถสอดแนมได้`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+
+    const scouted = player.deck.slice(0, scoutCount);
+    const scoutedIds = scouted.map(c => c.instanceId);
+    let next = appendGameEvents(state, [{
+      type: 'DECK_SCOUTED',
+      deckOwnerId: effect.playerId,
+      viewerId: plan.actorId,
+      cardInstanceIds: scoutedIds,
+      eventId: `${state.id}:${state.gameEvents?.length ?? 0}:bt05-014-scout:${scoutedIds.join(',')}`
+    }]);
+
+    const eligibleKnights = scouted.filter(card =>
+      card.card.type === 'Avatar' &&
+      cardMatchesName(card, 'อัศวินโต๊ะกลม', false) &&
+      validateAvatarZone({ avatarZone: [...player.avatarZone, card] }) === null &&
+      validateAvatarSummonRules(next, effect.playerId, card, { fromZone: 'deck' }) === null
+    );
+
+    if (eligibleKnights.length === 0) {
+      const shuffledDeck = shuffleCardsDeterministic(
+        player.deck,
+        `${next.id}:${next.turnNumber}:${next.eventLog.length}:bt05-014-miss:${scoutedIds.join(',')}`
+      );
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [effect.playerId]: {
+            ...next.players[effect.playerId],
+            deck: shuffledDeck
+          }
+        },
+        eventLog: [
+          ...next.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${sourceName}: สอดแนม ${scoutCount} ใบ ไม่พบ Avatar "อัศวินโต๊ะกลม" ที่อัญเชิญได้ — นำการ์ดกลับเข้า Deck แล้วสับ`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+      return appendGameEvents(next, [{
+        type: 'DECK_SHUFFLED',
+        playerId: effect.playerId,
+        cardCount: shuffledDeck.length,
+        eventId: `${next.id}:${next.gameEvents?.length ?? 0}:bt05-014-miss-shuffle`
+      }]);
+    }
+
+    const expectedRevision = (next.stateRevision ?? 0) + 1;
+    return {
+      ...next,
+      stateRevision: expectedRevision,
+      pendingDeckChoice: {
+        kind: 'SCOUT',
+        deckOwnerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        candidateInstanceIds: scoutedIds,
+        selectableInstanceIds: eligibleKnights.map(c => c.instanceId),
+        minSelect: 1,
+        maxSelect: 1,
+        destination: 'avatarZone',
+        unselectedDeckPosition: 'shuffle',
+        expectedRevision
+      },
+      pendingChoiceContinuation: {
+        kind: 'BT05_014_LANCELOT_POST_SUMMON',
+        actorId: plan.actorId,
+        playerId: effect.playerId,
+        sourceCardName: sourceName
+      }
+    };
+  },
+  rm01_006_arthur_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'rm01_006_arthur_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const source = effect.sourceInstanceId ? findAnyCardInState(state, effect.sourceInstanceId) : undefined;
+    const sourceName = source?.card.name ?? 'อาเธอร์ ราชาแห่งอัศวินโต๊ะกลม';
+
+    const swordsInDeck = player.deck.filter(card =>
+      card.card.type === 'Magic' &&
+      card.card.subtype === 'Modification' &&
+      cardMatchesName(card, 'ดาบศักดิ์สิทธิ์', false)
+    );
+    const knightsInDeck = player.deck.filter(card =>
+      card.card.type === 'Avatar' &&
+      cardMatchesName(card, 'อัศวินโต๊ะกลม', false) &&
+      validateAvatarZone({ avatarZone: [...player.avatarZone, card] }) === null &&
+      validateAvatarSummonRules(state, effect.playerId, card, { fromZone: 'deck' }) === null
+    );
+
+    if (swordsInDeck.length < 2 || knightsInDeck.length < 1) {
+      return {
+        ...state,
+        eventLog: [
+          ...state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${sourceName}: เงื่อนไขจุติไม่ครบ (ต้องการ Modification "ดาบศักดิ์สิทธิ์" 2 ใบใน Deck และ Avatar "อัศวินโต๊ะกลม" ที่อัญเชิญได้ 1 ใบ) — ไม่มีการเปลี่ยนแปลง`,
+            actorId: plan.actorId
+          }
+        ]
+      };
+    }
+
+    const expectedRevision = (state.stateRevision ?? 0) + 1;
+    return {
+      ...state,
+      stateRevision: expectedRevision,
+      pendingDeckChoice: {
+        kind: 'SEARCH',
+        deckOwnerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        candidateInstanceIds: swordsInDeck.map(c => c.instanceId),
+        minSelect: 2,
+        maxSelect: 2,
+        destination: 'hell',
+        expectedRevision
+      },
+      pendingChoiceContinuation: {
+        kind: 'RM01_006_ARTHUR_STEP2_SUMMON',
+        actorId: plan.actorId,
+        playerId: effect.playerId,
+        sourceCardName: sourceName
+      }
+    };
+  },
+  bt10_057_one_two_two: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt10_057_one_two_two') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    if (state.currentPhase !== 'MAIN') return null;
+    if (player.mainPhaseActionTakenOnTurn === state.turnNumber) return null;
+    const deck = player.deck.filter(card => card.card.type !== 'Life');
+    if (deck.length < 3) return null;
+
+    let next = state;
+    for (const card of deck.slice(0, 3)) {
+      const moved = moveCardBetweenZones(next, {
+        instanceId: card.instanceId,
+        actorId: plan.actorId,
+        destination: 'hand',
+        destinationPlayerId: effect.playerId,
+        effectMove: true
+      });
+      if (!moved.ok) return null;
+      next = moved.state;
+      const recipient = next.players[effect.playerId];
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [effect.playerId]: {
+            ...recipient,
+            hand: recipient.hand.map(item =>
+              item.instanceId === card.instanceId ? { ...item, isFaceUp: true } : item
+            )
+          }
+        }
+      };
+    }
+
+    const updatedPlayer = next.players[effect.playerId];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: {
+          ...updatedPlayer,
+          skipNextDrawPhase: true,
+          noDeckToHandLockOwnTurnsRemaining: 2,
+          mainPhaseActionTakenOnTurn: next.turnNumber
+        }
+      },
+      eventLog: [
+        ...next.eventLog,
+        {
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `1 - 2 - 2: จั่วการ์ด 3 ใบ — ติดสถานะห้ามนำการ์ดจาก Deck ขึ้นมือด้วยความสามารถของ Avatar, Magic, Construct และงดจั่วใน Draw Phase ถัดไป (จนจบเทิร์นถัดไปของเรา)`,
+          actorId: plan.actorId
+        }
+      ]
+    };
+    return recomputeContinuousEffects(next);
   }
 };
+
+function resolvePlanSourceType(state: GameState, plan: EffectPlan): Card['type'] | undefined {
+  if (
+    plan.sourceCardType === 'Avatar' ||
+    plan.sourceCardType === 'Magic' ||
+    plan.sourceCardType === 'Construct' ||
+    plan.sourceCardType === 'Life'
+  ) {
+    return plan.sourceCardType;
+  }
+  return plan.sourceInstanceId ? findAnyCardInState(state, plan.sourceInstanceId)?.card.type : undefined;
+}
 
 function findAnyCardInState(state: GameState, instanceId: string): CardInstance | undefined {
   if (state.landMagicZone?.instanceId === instanceId) return state.landMagicZone;
@@ -11403,7 +11774,10 @@ export function resolveEffectPlan(
     effect.kind === 'cc03_003_indra_hell_end' ||
     effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
     effect.kind === 'cc03_042_equivalent_exchange' ||
-    effect.kind === 'bt07_001_flip_own_life_activate'
+    effect.kind === 'bt07_001_flip_own_life_activate' ||
+    (effect.kind === 'bt05_004_tristan_destroy_field' && !effect.targetId) ||
+    effect.kind === 'bt05_014_lancelot_juti' ||
+    effect.kind === 'rm01_006_arthur_juti'
   );
   const events: import('./gameEvents').GameEvent[] = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -11449,7 +11823,10 @@ export function resolveEffectPlan(
       effect.kind === 'cc03_003_indra_hell_end' ||
       effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
       effect.kind === 'cc03_042_equivalent_exchange' ||
-      effect.kind === 'bt07_001_flip_own_life_activate';
+      effect.kind === 'bt07_001_flip_own_life_activate' ||
+      (effect.kind === 'bt05_004_tristan_destroy_field' && !effect.targetId) ||
+      effect.kind === 'bt05_014_lancelot_juti' ||
+      effect.kind === 'rm01_006_arthur_juti';
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });
@@ -11503,7 +11880,10 @@ export function resolveEffectPlan(
           effect.kind === 'cc03_003_indra_hell_end' ||
           effect.kind === 'bt09_001_shiva_wheelchair_summon' ||
           effect.kind === 'cc03_042_equivalent_exchange' ||
-          effect.kind === 'bt07_001_flip_own_life_activate') {
+          effect.kind === 'bt07_001_flip_own_life_activate' ||
+          (effect.kind === 'bt05_004_tristan_destroy_field' && !effect.targetId) ||
+          effect.kind === 'bt05_014_lancelot_juti' ||
+          effect.kind === 'rm01_006_arthur_juti') {
           events.push({
             type: 'EFFECT_RESOLVED' as const,
             actorId: plan.actorId,
@@ -11513,7 +11893,28 @@ export function resolveEffectPlan(
         }
       });
     }
-    return result.state;
+    let finalizedState = result.state;
+    const activePlayerId = finalizedState.playerOrder[finalizedState.currentTurnPlayerIndex];
+    const sourceType = resolvePlanSourceType(state, plan);
+    if (
+      finalizedState.currentPhase === 'MAIN' &&
+      plan.actorId === activePlayerId &&
+      sourceType !== 'Life' &&
+      finalizedState.players[plan.actorId] &&
+      finalizedState.players[plan.actorId].mainPhaseActionTakenOnTurn !== finalizedState.turnNumber
+    ) {
+      finalizedState = {
+        ...finalizedState,
+        players: {
+          ...finalizedState.players,
+          [plan.actorId]: {
+            ...finalizedState.players[plan.actorId],
+            mainPhaseActionTakenOnTurn: finalizedState.turnNumber
+          }
+        }
+      };
+    }
+    return finalizedState;
   }, events);
   if (transaction.ok === false) return fail(state, failure?.reason ?? transaction.reason);
   return { ok: true, state: abortCombatIfParticipantsMissing(transaction.state), logs: [] };

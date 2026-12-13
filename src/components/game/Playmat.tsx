@@ -3368,6 +3368,19 @@ export const Playmat: React.FC<PlaymatProps> = ({
       });
       return;
     }
+    if (!isHost && link && !gameState.reactionWindow) {
+      const actionId = globalThis.crypto.randomUUID();
+      dispatchGuestPlayerAction({
+        kind: 'ACTIVATE_ABILITY',
+        actionId,
+        playerId: meId,
+        cardInstanceId: sourceCard.instanceId,
+        abilityIndex: ability.abilityIndex,
+        ...(bindings.costInstanceIds?.length ? { costInstanceIds: bindings.costInstanceIds } : {}),
+        ...(bindings.targetInstanceIds?.length ? { targetInstanceIds: bindings.targetInstanceIds } : {})
+      });
+      return;
+    }
     const abilityWindow = openOnlineAwareReactionWindow(
       gameState,
       {
@@ -3973,7 +3986,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
       } else if (subtype === 'Modification') {
         const currentActor = nextState.players[action.actorId];
         const targetAvatar = currentActor?.avatarZone.find(a => a.instanceId === action.targetAvatarId);
-        if (!currentActor || !targetAvatar || !checkModificationEquip(action.sourceCard.card, targetAvatar.card, targetAvatar).legal) {
+        if (!currentActor || !targetAvatar || !checkModificationEquip(action.sourceCard.card, targetAvatar.card, targetAvatar, action.actorId).legal) {
           nextState = sendResolvedMagicToHell(nextState, action.actorId, action.sourceCard);
           nextState = appendLogs(nextState, [`${action.sourceCard.card.name}: ไม่มี Avatar เป้าหมายที่สวมใส่ได้ — ส่งการ์ดลงนรก`], 'EQUIP', action.actorId);
           setGameState(nextState);
@@ -5552,6 +5565,12 @@ export const Playmat: React.FC<PlaymatProps> = ({
           showNotification('ต้องมี Avatar บนสนามก่อนจึงจะสวมใส่ Modification Magic ได้');
           return;
         }
+        const legalTargets = me.avatarZone.filter(av => checkModificationEquip(handCard.card, av.card, av, meId).legal);
+        if (legalTargets.length === 0) {
+          const sampleReason = checkModificationEquip(handCard.card, me.avatarZone[0].card, me.avatarZone[0], meId).reason;
+          showNotification(sampleReason ?? `ไม่มี Avatar ที่สามารถสวมใส่ "${handCard.card.name}" ได้`);
+          return;
+        }
         // Validate-before-commit: keep the Modification Magic in hand until the player selects a target Avatar.
         setPendingAbility({
           sourceCard: handCard,
@@ -5772,7 +5791,7 @@ export const Playmat: React.FC<PlaymatProps> = ({
           hand: me.hand.filter(c => c.instanceId !== liveHandCard.instanceId),
           usedMagicTypesThisTurn: nextUsedMagicTypes
         };
-        const legality = checkModificationEquip(liveHandCard.card, avatar.card, avatar);
+        const legality = checkModificationEquip(liveHandCard.card, avatar.card, avatar, meId);
         if (!legality.legal) {
           const requestedOwnerId = liveHandCard.originalOwnerId ?? liveHandCard.ownerId;
           const ownerId = gameState.players[requestedOwnerId] ? requestedOwnerId : meId;

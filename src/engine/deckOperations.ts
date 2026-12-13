@@ -1,9 +1,9 @@
 import { recomputeContinuousEffects } from './continuousEffects';
 import { isKd04012TheEnd } from './evolveTransfer';
 import type { GameEvent } from './gameEvents';
-import { getOriginalOwnerId, moveCardBetweenZones } from './gameRules';
+import { getOriginalOwnerId, isAvatarLockedByArthurThisTurn, isDeckToHandLockedByEffect, moveCardBetweenZones, validateAvatarZone } from './gameRules';
 import { runGameTransaction, type TransactionResult } from './gameTransaction';
-import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { avatarHasColor, avatarHasSymbol, calculateEffectiveSymbol, cardMatchesName } from './layers';
 import { cleanupResolvingMagicToHell } from './modalContinuation';
 import type { Card, CardInstance, GameState, PendingDeckChoice } from './types';
 
@@ -209,7 +209,7 @@ function criteriaMatch(card: Card, instance: CardInstance, criteria: DeckSearchC
     (criteria.maxCost === undefined || card.cost <= criteria.maxCost) &&
     (criteria.exactName === undefined || card.name === criteria.exactName) &&
     (criteria.nameIncludes === undefined || card.name.includes(criteria.nameIncludes)) &&
-    (!criteria.symbols || criteria.symbols.includes(card.symbol ?? '')) &&
+    (!criteria.symbols || criteria.symbols.some(sym => avatarHasSymbol(instance, sym))) &&
     (!criteria.predicate || criteria.predicate(structuredClone(card), structuredClone(instance)));
 }
 
@@ -501,6 +501,219 @@ function applyChoice(
           }
         };
       }
+    }
+  }
+  if (continuation?.kind === 'BT05_014_LANCELOT_POST_SUMMON' && selectedIds.length === 1) {
+    const summonedId = selectedIds[0];
+    const owner = next.players[continuation.playerId];
+    const summoned = owner?.avatarZone.find(av => av.instanceId === summonedId);
+    if (owner && summoned) {
+      const isRed = avatarHasColor(summoned, 'แดง');
+      const isBlue = avatarHasColor(summoned, 'ฟ้า');
+      const buffSourceId = `bt05-014-red-buff:${summonedId}:${next.turnNumber}:${next.gameEvents?.length ?? 0}`;
+      const updatedAvatarZone = owner.avatarZone.map(av => {
+        let updated = av.instanceId === summonedId
+          ? { ...av, summonedByCardName: continuation.sourceCardName, summonedByCardType: 'Avatar' as const }
+          : av;
+        if (isRed && cardMatchesName(updated, 'อัศวินโต๊ะกลม', false)) {
+          updated = {
+            ...updated,
+            layerModifiers: [
+              ...updated.layerModifiers,
+              { layer: 1 as const, powerMod: 1, sourceCardId: buffSourceId, expiresAt: 'END_OF_TURN' as const }
+            ]
+          };
+        }
+        return updated;
+      });
+      const extraLogs: GameState['eventLog'] = [];
+      if (isRed) {
+        extraLogs.push({
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${continuation.sourceCardName}: อัญเชิญ Avatar สีแดง "${summoned.card.name}" — Avatar "อัศวินโต๊ะกลม" ทุกใบบน Avatar Zone เรา POWER +1 จนจบเทิร์น`,
+          actorId: continuation.actorId
+        });
+      }
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [owner.id]: {
+            ...owner,
+            avatarZone: updatedAvatarZone
+          }
+        },
+        eventLog: [...next.eventLog, ...extraLogs]
+      };
+      if (isBlue) {
+        if (isDeckToHandLockedByEffect(next, owner.id, 'Avatar')) {
+          next = {
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_PREVENTED',
+                description: `${continuation.sourceCardName}: ไม่สามารถจั่วการ์ด 1 ใบได้ (ผลจาก "1 - 2 - 2")`,
+                actorId: continuation.actorId
+              }
+            ]
+          };
+        } else {
+          const topCard = next.players[owner.id]?.deck.find(c => c.card.type !== 'Life');
+          if (topCard) {
+            const movedDraw = moveCardBetweenZones(next, {
+              instanceId: topCard.instanceId,
+              actorId: continuation.actorId,
+              destination: 'hand',
+              destinationPlayerId: owner.id,
+              effectMove: true
+            });
+            if (movedDraw.ok) {
+              next = {
+                ...movedDraw.state,
+                eventLog: [
+                  ...movedDraw.state.eventLog,
+                  {
+                    timestamp: Date.now(),
+                    type: 'EFFECT_RESOLVED',
+                    description: `${continuation.sourceCardName}: อัญเชิญ Avatar สีฟ้า "${summoned.card.name}" — จั่วการ์ด 1 ใบ`,
+                    actorId: continuation.actorId
+                  }
+                ]
+              };
+            }
+          }
+        }
+      }
+      // BT05-004 ทริสทัน: if summoned to Avatar Zone by a Round Table Knight Avatar's ability (and not blanked/locked),
+      // destroy 1 card on opponent's field.
+      const isTristan =
+        summoned.card.printId === 'BT05-004' ||
+        summoned.card.printId.startsWith('BT05-004-') ||
+        /ถ้า\s*Avatar\s*ใบนี้\s*ถูกอัญเชิญ\s*ลง\s*Avatar Zone\s*ด้วยความสามารถของ\s*Avatar\s*["“]อัศวินโต๊ะกลม["”]\s*ทำลายการ์ด\s*1\s*ใบ\s*บนสนามฝ่ายตรงข้าม/.test(summoned.card.mainEffect ?? '');
+      if (
+        isTristan &&
+        !isAvatarLockedByArthurThisTurn(next, owner.id, summoned) &&
+        !next.pendingModalChoice
+      ) {
+        const oppFieldCards: Array<{ card: CardInstance; label: string }> = [];
+        for (const oppId of next.playerOrder) {
+          if (oppId === owner.id) continue;
+          const opp = next.players[oppId];
+          if (!opp) continue;
+          for (const av of opp.avatarZone) {
+            oppFieldCards.push({ card: av, label: `${av.card.name} (Avatar)` });
+            for (const att of av.attachedInstances) {
+              oppFieldCards.push({ card: att, label: `${att.card.name} (สวมใส่บน ${av.card.name})` });
+            }
+          }
+          for (const con of opp.constructZone) {
+            oppFieldCards.push({ card: con, label: `${con.card.name} (Construct)` });
+          }
+          for (const mz of opp.magicZone) {
+            oppFieldCards.push({ card: mz, label: `${mz.card.name} (Magic Zone)` });
+          }
+        }
+        if (next.landMagicZone && next.landMagicZone.controllerId !== owner.id) {
+          oppFieldCards.push({ card: next.landMagicZone, label: `${next.landMagicZone.card.name} (Land Magic)` });
+        }
+        if (oppFieldCards.length > 0) {
+          const modalRev = (initial.stateRevision ?? 0) + 1;
+          const optionCardIds: Record<number, string> = {};
+          const options = oppFieldCards.map((entry, idx) => {
+            const optionIndex = idx + 1;
+            optionCardIds[optionIndex] = entry.card.instanceId;
+            return { index: optionIndex, label: `ทำลาย "${entry.label}"`, legal: true };
+          });
+          next = {
+            ...next,
+            pendingModalChoice: {
+              kind: 'BT05_004_TRISTAN_DESTROY',
+              playerId: owner.id,
+              actorId: continuation.actorId,
+              authorizedViewerId: owner.id,
+              sourceCardInstanceId: summoned.instanceId,
+              sourceCardName: summoned.card.name,
+              promptLabel: `${summoned.card.name}: ถูกอัญเชิญด้วยความสามารถของ Avatar "อัศวินโต๊ะกลม" — เลือกทำลายการ์ด 1 ใบ บนสนามฝ่ายตรงข้าม`,
+              options,
+              optionCardIds,
+              expectedRevision: modalRev
+            }
+          };
+        }
+      }
+    }
+  }
+  if (continuation?.kind === 'RM01_006_ARTHUR_STEP2_SUMMON' && selectedIds.length === 2) {
+    const owner = next.players[continuation.playerId];
+    if (owner) {
+      const legalKnights = owner.deck.filter(card =>
+        card.card.type === 'Avatar' &&
+        cardMatchesName(card, 'อัศวินโต๊ะกลม', false) &&
+        validateAvatarZone({ avatarZone: [...owner.avatarZone, card] }) === null
+      );
+      if (legalKnights.length > 0) {
+        const step2Rev = (initial.stateRevision ?? 0) + 1;
+        next = {
+          ...next,
+          pendingDeckChoice: {
+            kind: 'SEARCH',
+            deckOwnerId: continuation.playerId,
+            actorId: continuation.actorId,
+            authorizedViewerId: continuation.actorId,
+            candidateInstanceIds: legalKnights.map(c => c.instanceId),
+            minSelect: 1,
+            maxSelect: 1,
+            destination: 'avatarZone',
+            unselectedDeckPosition: 'shuffle',
+            scoutSourceName: `${continuation.sourceCardName} (ขั้น 2/2: เลือก Avatar "อัศวินโต๊ะกลม" 1 ใบอัญเชิญ)`,
+            expectedRevision: step2Rev
+          },
+          pendingChoiceContinuation: {
+            kind: 'RM01_006_ARTHUR_POST_SUMMON',
+            actorId: continuation.actorId,
+            playerId: continuation.playerId,
+            sourceCardName: continuation.sourceCardName
+          }
+        };
+      }
+    }
+  }
+  if (continuation?.kind === 'RM01_006_ARTHUR_POST_SUMMON' && selectedIds.length === 1) {
+    const summonedId = selectedIds[0];
+    const owner = next.players[continuation.playerId];
+    const summoned = owner?.avatarZone.find(av => av.instanceId === summonedId);
+    if (owner && summoned) {
+      const lockedName = (summoned.nameOverride ?? summoned.card.name).trim();
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [owner.id]: {
+            ...owner,
+            arthurLockedAvatarNamesUntilTurn: {
+              ...(owner.arthurLockedAvatarNamesUntilTurn ?? {}),
+              [lockedName]: next.turnNumber
+            },
+            avatarZone: owner.avatarZone.map(av =>
+              av.instanceId === summonedId
+                ? { ...av, summonedByCardName: continuation.sourceCardName, summonedByCardType: 'Avatar' as const }
+                : av
+            )
+          }
+        },
+        eventLog: [
+          ...next.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'EFFECT_RESOLVED',
+            description: `${continuation.sourceCardName}: อัญเชิญ "${summoned.card.name}" จาก Deck — จนกว่าจะจบเทิร์นนี้ Avatar ฝ่ายเราชื่อ "${lockedName}" จะไม่สามารถสั่งโจมตีและใช้ความสามารถได้`,
+            actorId: continuation.actorId
+          }
+        ]
+      };
     }
   }
   if (pending.kind === 'SCOUT' && pending.scoutSourceName === 'สุวรรณ') {

@@ -11,7 +11,7 @@ import {
 } from './gameRules';
 import { isNormalMagicTreatedAsReact, openReactionWindow } from './reactionEngine';
 import { classifyCard, deckViolatesAutoStrict } from './hybridMode';
-import { parseCardText } from './cardTextAdapter';
+import { activateRegisteredCardTextAbility, parseCardText } from './cardTextAdapter';
 import { validateGemPayment } from './gemPayment';
 import {
   executeCardAbility,
@@ -737,6 +737,15 @@ export type GuestPlayerAction =
       kind: 'ADVANCE_PHASE';
       actionId: string;
       playerId: string;
+    }
+  | {
+      kind: 'ACTIVATE_ABILITY';
+      actionId: string;
+      playerId: string;
+      cardInstanceId: string;
+      abilityIndex: number;
+      costInstanceIds?: string[];
+      targetInstanceIds?: string[];
     };
 
 export interface AuthoritativeGuestActionSuccess {
@@ -1122,6 +1131,71 @@ export function executeAuthoritativeGuestAction(
       action.actionId
     );
     return { ok: true, state: nextState, logs: [logLine] };
+  }
+
+  if (action.kind === 'ACTIVATE_ABILITY') {
+    const ownPools = [
+      ...actor.avatarZone,
+      ...actor.constructZone,
+      ...actor.magicZone,
+      ...actor.hand,
+      ...actor.hell,
+      ...actor.darkDimension,
+      ...(state.landMagicZone && state.landMagicZone.controllerId === authenticatedPlayerId ? [state.landMagicZone] : [])
+    ];
+    const sourceCard = ownPools.find(c => c.instanceId === action.cardInstanceId);
+    if (!sourceCard) {
+      return { ok: false, reason: 'ไม่พบการ์ดที่ต้องการสั่งใช้ความสามารถ' };
+    }
+    if ((state.ruleMode ?? 'HYBRID') === 'AUTO_STRICT' && classifyCard(sourceCard.card).status !== 'VERIFIED_WORKING') {
+      return { ok: false, reason: 'โหมด Auto-Strict: การ์ดนี้ยังไม่รองรับการเล่นอัตโนมัติ' };
+    }
+    const cardLabel = sourceCard.nameOverride ?? sourceCard.card.name;
+    const bindings = {
+      ...(action.costInstanceIds?.length ? { costInstanceIds: action.costInstanceIds } : {}),
+      ...(action.targetInstanceIds?.length ? { targetInstanceIds: action.targetInstanceIds } : {})
+    };
+    const withWindow = openReactionWindow(
+      state,
+      {
+        type: 'ABILITY_USED',
+        actorId: authenticatedPlayerId,
+        sourceCardName: cardLabel,
+        sourceInstanceId: sourceCard.instanceId
+      },
+      {
+        type: 'RESOLVE_ABILITY',
+        actorId: authenticatedPlayerId,
+        sourceCard,
+        abilityTrigger: 'CARD_TEXT_ACTIVATE',
+        abilityIndex: action.abilityIndex,
+        ...bindings
+      }
+    );
+    if (withWindow !== state) {
+      return {
+        ok: true,
+        state: recordProcessedActionId(withWindow, action.actionId),
+        logs: [`สั่งใช้ความสามารถ "${cardLabel}" — เปิด Reaction Window`]
+      };
+    }
+    const res = activateRegisteredCardTextAbility(state, sourceCard.instanceId, action.abilityIndex, {
+      actorId: authenticatedPlayerId,
+      ...bindings
+    });
+    if (!res.ok) {
+      return { ok: false, reason: res.reason ?? 'ไม่สามารถสั่งใช้ความสามารถได้' };
+    }
+    const logs = [`⚡ ${actor.name} สั่งใช้ความสามารถของ "${cardLabel}"`];
+    let nextState = appendActionLogs(recomputeContinuousAuras(res.state), logs, 'ABILITY', authenticatedPlayerId);
+    const deckOut = eliminateDeckedOutPlayers(nextState, 'การ์ดในเด็คหมดและถูกกำจัดออกจากเกม');
+    nextState = recordProcessedActionId(deckOut.state, action.actionId);
+    return {
+      ok: true,
+      state: nextState,
+      ...(deckOut.winnerId ? { winnerId: deckOut.winnerId } : {}),
+      logs
+    };
   }
 
   return { ok: false, reason: 'ไม่รองรับคำสั่งผู้เล่นประเภทนี้' };
@@ -1860,6 +1934,23 @@ export function decodeNetMessage(raw: unknown): NetMessage | null {
           !action.discardInstanceIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) ||
           new Set(action.discardInstanceIds).size !== action.discardInstanceIds.length ||
           typeof action.paidCost !== 'boolean'
+        ) return null;
+        return decoded as NetMessage;
+      }
+      if (action.kind === 'ACTIVATE_ABILITY') {
+        if (
+          typeof action.cardInstanceId !== 'string' || action.cardInstanceId.length === 0 || action.cardInstanceId.length > 128 ||
+          !Number.isSafeInteger(action.abilityIndex) || (action.abilityIndex as number) < 0 || (action.abilityIndex as number) > 20 ||
+          (action.costInstanceIds !== undefined && (
+            !Array.isArray(action.costInstanceIds) ||
+            !action.costInstanceIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) ||
+            new Set(action.costInstanceIds).size !== action.costInstanceIds.length
+          )) ||
+          (action.targetInstanceIds !== undefined && (
+            !Array.isArray(action.targetInstanceIds) ||
+            !action.targetInstanceIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) ||
+            new Set(action.targetInstanceIds).size !== action.targetInstanceIds.length
+          ))
         ) return null;
         return decoded as NetMessage;
       }

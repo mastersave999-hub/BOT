@@ -3,7 +3,7 @@ import { appendGameEvents, type GameEvent } from './gameEvents';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
-import { avatarHasColor, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, isMagicalBeastSymbol } from './layers';
+import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, symbolMatches } from './layers';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { findDestructionReplacementCandidates, findMandatoryDestructionRedirect } from './replacement';
 
@@ -111,8 +111,7 @@ export function validateAvatarSummonRules(
   }
   const restriction = player.summonRestriction;
   if (restriction && card.card.type === 'Avatar') {
-    const symbol = calculateEffectiveSymbol(card as CardInstance) ?? '';
-    if (card.card.color !== restriction.color || !symbol.includes(restriction.symbol)) {
+    if (card.card.color !== restriction.color || !avatarHasSymbol(card as CardInstance, restriction.symbol)) {
       return `ความสามารถ "คำสั่งเสีย" จำกัดให้อัญเชิญได้แค่ Avatar {symbol ${restriction.symbol}} สี${restriction.color} เท่านั้น`;
     }
   }
@@ -278,6 +277,45 @@ export function normalizeSymbolText(symbol: string): string {
   return symbol.replace(/ฤ[าษ]ี/g, 'ฤาษี').trim();
 }
 
+export function isBt10057OneTwoTwo(card: Pick<Card, 'printId' | 'mainEffect'> | undefined): boolean {
+  if (!card) return false;
+  return (
+    card.printId === 'BT10-057' ||
+    card.printId.startsWith('BT10-057-') ||
+    card.printId === 'PRMO-156' ||
+    card.printId.startsWith('PRMO-156-') ||
+    /ถ้าจะใช้การ์ดใบนี้จะต้องใช้เป็นใบแรกสุดของ\s*Main Phase\s*เท่านั้น/.test(card.mainEffect ?? '')
+  );
+}
+
+/** True when player is locked by BT10-057 ("1 - 2 - 2") from moving cards from Deck to Hand via Avatar/Magic/Construct effects. */
+export function isDeckToHandLockedByEffect(
+  state: GameState,
+  playerId: string,
+  sourceCardType?: Card['type']
+): boolean {
+  const player = state.players[playerId];
+  if (!player || (player.noDeckToHandLockOwnTurnsRemaining ?? 0) <= 0) return false;
+  // Rule text explicitly blocks Avatar, Magic, and Construct effects; LIFE Card effects remain allowed.
+  if (sourceCardType === 'Life') return false;
+  return true;
+}
+
+/** True when RM01-006 / BT06-006 Arthur locked this Avatar name from attacking and using abilities this turn. */
+export function isAvatarLockedByArthurThisTurn(
+  state: GameState,
+  playerId: string,
+  card: Pick<CardInstance, 'card' | 'nameOverride'> | string
+): boolean {
+  const locked = state.players[playerId]?.arthurLockedAvatarNamesUntilTurn;
+  if (!locked) return false;
+  const name = typeof card === 'string'
+    ? card.trim()
+    : (card.nameOverride ?? card.card.name).trim();
+  const lockTurn = locked[name];
+  return lockTurn !== undefined && lockTurn >= state.turnNumber;
+}
+
 export function canUseMagicTypeThisTurn(
   player: Pick<PlayerState, 'usedMagicTypesThisTurn' | 'magicRuleOverrides' | 'extraNormalMagicUsesThisTurn'>,
   subtype: NonNullable<import('./types').MagicSubtype>,
@@ -396,6 +434,14 @@ export function validateMagicPlay(
     }
     if (getRemainingAvatarSlots(player) <= 0) {
       return 'Avatar Zone เต็ม ไม่สามารถอัญเชิญ "เครื่องบิน Super Air" ลงสนามได้';
+    }
+  }
+  if (card && isBt10057OneTwoTwo(card.card)) {
+    if (state.currentPhase !== 'MAIN') {
+      return 'สามารถใช้ "1 - 2 - 2" ได้ในช่วง Main Phase เท่านั้น';
+    }
+    if (player.mainPhaseActionTakenOnTurn === state.turnNumber) {
+      return 'ต้องใช้ "1 - 2 - 2" เป็นใบแรกสุดของ Main Phase เท่านั้น';
     }
   }
   if (card && (card.card.printId === 'CC03-042' || card.card.printId.startsWith('CC03-042-') ||
@@ -726,7 +772,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE', 'BT10_031_CHOICE', 'BT10_031_HELL_TO_MAGIC', 'BT07_027_DISCARD_TO_5', 'BT07_027_REWARD_CHOICE', 'BT07_027_STEAL_TARGET', 'BT02_043_RPS_CASTER', 'BT02_043_RPS_OPPONENT', 'BT02_043_DESTROY_TARGET', 'BT11_068_TRANSFER_TARGET', 'CC03_001_SUMMON_NARAI', 'CC03_001_DESTROY_TARGET', 'CC03_001_BUFF_ALLY', 'CC03_003_HELL_RECOVER', 'CC03_003_ONLY_DISCARD', 'BT09_001_PICK_HELL_SHIVA', 'BT09_001_DEBUFF_TARGET', 'CC03_042_SELECT_AVATAR_1', 'CC03_042_SELECT_AVATAR_2'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE', 'BT10_031_CHOICE', 'BT10_031_HELL_TO_MAGIC', 'BT07_027_DISCARD_TO_5', 'BT07_027_REWARD_CHOICE', 'BT07_027_STEAL_TARGET', 'BT02_043_RPS_CASTER', 'BT02_043_RPS_OPPONENT', 'BT02_043_DESTROY_TARGET', 'BT11_068_TRANSFER_TARGET', 'CC03_001_SUMMON_NARAI', 'CC03_001_DESTROY_TARGET', 'CC03_001_BUFF_ALLY', 'CC03_003_HELL_RECOVER', 'CC03_003_ONLY_DISCARD', 'BT09_001_PICK_HELL_SHIVA', 'BT09_001_DEBUFF_TARGET', 'CC03_042_SELECT_AVATAR_1', 'CC03_042_SELECT_AVATAR_2', 'BT05_004_TRISTAN_DESTROY', 'BT08_059_CLARENT_DESTROY_MAGIC'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -748,6 +794,9 @@ export function validateGameState(state: GameState): string | null {
       (cont.kind === 'POST_SUMMON_COST_FOLLOWUP' && !state.players[cont.playerId]) ||
       (cont.kind === 'CC02_035_DRAW' && (!state.players[cont.playerId] || !Number.isInteger(cont.count) || cont.count < 1)) ||
       (cont.kind === 'BT10_040_FOLLOWUP' && !state.players[cont.playerId]) ||
+      (cont.kind === 'BT05_014_LANCELOT_POST_SUMMON' && !state.players[cont.playerId]) ||
+      (cont.kind === 'RM01_006_ARTHUR_STEP2_SUMMON' && !state.players[cont.playerId]) ||
+      (cont.kind === 'RM01_006_ARTHUR_POST_SUMMON' && !state.players[cont.playerId]) ||
       (cont.kind === 'MAGIC_CLEANUP_TO_HELL' && (typeof cont.sourceCardInstanceId !== 'string' || !cont.sourceCardInstanceId))) {
       return 'Invalid pending choice continuation';
     }
@@ -985,18 +1034,20 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         return { ok: true, state: { ...workingState, stateRevision: revision, pendingExitPrevention: pending }, reason: 'Exit-prevention choice is pending' };
       }
     }
-    if (!request.skipReplacement && request.destination === 'hell' && sourceZone === 'avatarZone' && sourcePlayerId) {
-      const redirect = findMandatoryDestructionRedirect(workingState, card);
-      if (redirect) {
-        return moveCardBetweenZones(workingState, {
-          ...request,
-          destination: redirect.destination,
-          destinationPlayerId: redirect.destinationPlayerId,
-          skipExitPrevention: true,
-          skipReplacement: true
-        });
+    if (!request.skipReplacement && sourceZone === 'avatarZone' && request.destination !== 'avatarZone' && sourcePlayerId) {
+      if (request.destination === 'hell') {
+        const redirect = findMandatoryDestructionRedirect(workingState, card);
+        if (redirect) {
+          return moveCardBetweenZones(workingState, {
+            ...request,
+            destination: redirect.destination,
+            destinationPlayerId: redirect.destinationPlayerId,
+            skipExitPrevention: true,
+            skipReplacement: true
+          });
+        }
       }
-      const candidates = findDestructionReplacementCandidates(workingState, card, sourcePlayerId);
+      const candidates = findDestructionReplacementCandidates(workingState, card, sourcePlayerId, request.destination);
       if (candidates.length > 0) {
         const revision = (workingState.stateRevision ?? 0) + 1;
         return {
@@ -1009,8 +1060,9 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
               targetOwnerId: getOriginalOwnerId(card),
               decisionPlayerId: card.controllerId,
               actorId: request.actorId,
-              destination: 'hell',
+              destination: request.destination,
               destinationPlayerId: request.destinationPlayerId,
+              ...(request.deckPosition ? { deckPosition: request.deckPosition } : {}),
               effectMove: request.effectMove,
               cause: exitCause,
               candidates,
@@ -1020,6 +1072,40 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
           reason: 'Destruction replacement choice is pending'
         };
       }
+    }
+  }
+  // BT08-060 Excalibur also replaces relocating the equipped Avatar from Avatar Zone to Magic Zone.
+  if (
+    !request.playerMandated &&
+    !request.skipReplacement &&
+    sourceZone === 'avatarZone' &&
+    request.destination === 'magicZone' &&
+    sourcePlayerId &&
+    (exitCause === 'EFFECT' || exitCause === 'COMBAT')
+  ) {
+    const candidates = findDestructionReplacementCandidates(workingState, card, sourcePlayerId, 'magicZone');
+    if (candidates.length > 0) {
+      const revision = (workingState.stateRevision ?? 0) + 1;
+      return {
+        ok: true,
+        state: {
+          ...workingState,
+          stateRevision: revision,
+          pendingDestructionReplacement: {
+            targetCardId: card.instanceId,
+            targetOwnerId: getOriginalOwnerId(card),
+            decisionPlayerId: card.controllerId,
+            actorId: request.actorId,
+            destination: 'magicZone',
+            destinationPlayerId: request.destinationPlayerId,
+            effectMove: request.effectMove,
+            cause: exitCause,
+            candidates,
+            expectedRevision: revision
+          }
+        },
+        reason: 'Destruction replacement choice is pending'
+      };
     }
   }
   state = workingState;
@@ -1092,6 +1178,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       nameOverride: undefined,
       symbolOverride: undefined,
       summonedByCardName: undefined,
+      summonedByCardType: undefined,
       basePowerMod: undefined,
       basePowerOverride: undefined,
       usedDestructionReplacementOncePerSummon: undefined,
@@ -1177,6 +1264,18 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
   const effectiveDeckPosition = bt06030BottomReplace ? 'bottom' : request.deckPosition;
   if (effectiveDestination === 'landMagicZone') {
     landMagicZone = destinationCard;
+    if (
+      state.currentPhase === 'MAIN' &&
+      request.actorId === state.playerOrder[state.currentTurnPlayerIndex] &&
+      sourceZone === 'hand' &&
+      !isBt10057OneTwoTwo(card.card) &&
+      players[request.actorId]
+    ) {
+      players[request.actorId] = {
+        ...players[request.actorId],
+        mainPhaseActionTakenOnTurn: state.turnNumber
+      };
+    }
   } else if (effectiveDestination !== 'removedFromGame') {
     const destinationPlayer = players[destinationPlayerId];
     const currentZone = destinationPlayer[effectiveDestination];
@@ -1196,11 +1295,24 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       effectiveDestination === 'avatarZone' && sourceZone !== 'avatarZone' && cardToPlace.card.type === 'Avatar'
         ? [...(destinationPlayer.summonedAvatarNamesThisTurn ?? []), getEffectiveCardName(cardToPlace)]
         : destinationPlayer.summonedAvatarNamesThisTurn;
+    const markMainAction =
+      state.currentPhase === 'MAIN' &&
+      request.actorId === state.playerOrder[state.currentTurnPlayerIndex] &&
+      sourceZone === 'hand' &&
+      ['avatarZone', 'constructZone', 'magicZone'].includes(effectiveDestination) &&
+      !isBt10057OneTwoTwo(card.card);
     players[destinationPlayerId] = {
       ...destinationPlayer,
       [effectiveDestination]: destinationCards,
-      ...(nextSummonedNames !== undefined ? { summonedAvatarNamesThisTurn: nextSummonedNames } : {})
+      ...(nextSummonedNames !== undefined ? { summonedAvatarNamesThisTurn: nextSummonedNames } : {}),
+      ...(markMainAction && destinationPlayerId === request.actorId ? { mainPhaseActionTakenOnTurn: state.turnNumber } : {})
     };
+    if (markMainAction && destinationPlayerId !== request.actorId && players[request.actorId]) {
+      players[request.actorId] = {
+        ...players[request.actorId],
+        mainPhaseActionTakenOnTurn: state.turnNumber
+      };
+    }
   }
   const hostWasDestroyed =
     sourceZone === 'avatarZone' &&
@@ -1589,8 +1701,7 @@ export function applySummonCostHooks(
   if (bridgeCard) {
     const bridgeGrant = [...(bridgeCard.card.mainEffect ?? '').matchAll(/เป็น\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*ได้รับ\s*(สามัคคี|โล่มนุษย์|เตะไข่|ลูกฮึด|แทงหลัง)/g)]
       .map(match => ({ symbol: match[1].trim(), keyword: match[2] }));
-    const effectiveSymbol = calculateEffectiveSymbol(summonedAvatar) ?? '';
-    const grantedKeyword = bridgeGrant.find(grant => effectiveSymbol.includes(grant.symbol))?.keyword;
+    const grantedKeyword = bridgeGrant.find(grant => avatarHasSymbol(summonedAvatar, grant.symbol))?.keyword;
     if (grantedKeyword) {
       const player = nextState.players[actorId];
       if (player) {
@@ -1639,7 +1750,7 @@ export function applySummonCostHooks(
         .map(token => token.trim())
         .filter(Boolean);
       const sharesSymbol = top.card.type === 'Avatar' &&
-        summonedSymbols.some(sym => topSymbols.includes(sym));
+        summonedSymbols.some(sym => topSymbols.some(topSym => symbolMatches(topSym, sym)));
       if (sharesSymbol) {
         const moved = moveCardBetweenZones(nextState, {
           instanceId: top.instanceId,
@@ -1729,18 +1840,14 @@ export function applySummonCostHooks(
   // เมื่อการ์ดใบนี้ถูกใช้เป็น Cost เพื่ออัญเชิญ Avatar "นาค" ที่เป็น {symbol สัตว์วิเศษ} : POWER + 3 ให้กับ Avatar ที่อัญเชิญ จนจบเทิร์น
   for (const paidCard of paidCards) {
     const anantawadiMatch = (paidCard.card.mainEffect ?? '').match(
-      /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*["“]([^"”]+)["”]\s*ที่เป็น\s*\{\s*[Ss]ymbol\s+([^}]+)\}\s*:\s*POWER\s*\+\s*(\d+)\s*ให้กับ\s*Avatar\s*ที่(?:ถูก)?อัญเชิญ\s*จนจบเทิร์น/u
+      /เมื่อการ์ดใบนี้ถูกใช้เป็น(?:ค่า)?\s*Cost\s*เพื่ออัญเชิญ\s*Avatar\s*["“]([^"”]+)["”]\s*ที่เป็น\s*(?:\{\s*[Ss]ymbol\s+([^}]+)\}|[Ss]ymbol\s+([^\s:]+))\s*:\s*POWER\s*\+\s*(\d+)\s*ให้กับ\s*Avatar\s*ที่(?:ถูก)?อัญเชิญ\s*จนจบเทิร์น/u
     );
-    const isBt07006 = paidCard.card.printId === 'BT07-006' || paidCard.card.printId.startsWith('BT07-006-');
+    const isBt07006 = paidCard.card.printId === 'BT07-006' || paidCard.card.printId.startsWith('BT07-006-') || paidCard.card.printId === 'SL02-001';
     if (!anantawadiMatch && !isBt07006) continue;
     const requiredName = anantawadiMatch?.[1]?.trim() ?? 'นาค';
-    const requiredSymbol = anantawadiMatch?.[2]?.trim() ?? 'สัตว์วิเศษ';
-    const powerBonus = anantawadiMatch?.[3] ? Number(anantawadiMatch[3]) : 3;
-    const effSym = calculateEffectiveSymbol(summonedAvatar);
-    const symOk = isMagicalBeastSymbol(requiredSymbol)
-      ? isMagicalBeastSymbol(effSym)
-      : (effSym ?? '').includes(requiredSymbol);
-    if (!cardMatchesName(summonedAvatar, requiredName, false) || !symOk) continue;
+    const requiredSymbol = (anantawadiMatch?.[2] ?? anantawadiMatch?.[3])?.trim() ?? 'สัตว์วิเศษ';
+    const powerBonus = anantawadiMatch?.[4] ? Number(anantawadiMatch[4]) : 3;
+    if (!cardMatchesName(summonedAvatar, requiredName, false) || !avatarHasSymbol(summonedAvatar, requiredSymbol)) continue;
     const player = nextState.players[actorId];
     if (!player) continue;
     nextState = {

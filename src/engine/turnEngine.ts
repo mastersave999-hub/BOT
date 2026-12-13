@@ -1,6 +1,6 @@
 import { GameState, PlayerState, CardInstance, MagicSubtype, PendingInteractiveTrigger } from './types';
 import { executeCardAbility, expireModifiersAt, clearEndOfTurnModifiers } from './abilityEngine';
-import { changeAvatarControl, moveCardBetweenZones } from './gameRules';
+import { changeAvatarControl, isDeckToHandLockedByEffect, moveCardBetweenZones } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { appendGameEvents } from './gameEvents';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
@@ -218,7 +218,9 @@ export function executeDrawPhase(inputState: GameState): GameState {
         extraNormalMagicUsesThisTurn: undefined,
         handCostModifiersThisTurn: [],
         reactMagicLockedTurn: undefined,
-        battleDestroyedOpponentAvatarSymbolsThisTurn: undefined
+        battleDestroyedOpponentAvatarSymbolsThisTurn: undefined,
+        mainPhaseActionTakenOnTurn: undefined,
+        arthurLockedAvatarNamesUntilTurn: undefined
       }]))
     };
     const player = state.players[currentTurnPlayerId];
@@ -229,6 +231,28 @@ export function executeDrawPhase(inputState: GameState): GameState {
     else if (player.hand.length < 3) drawCount = 3 - player.hand.length;
 
     let nextState = state;
+    if (player.skipNextDrawPhase) {
+      drawCount = 0;
+      nextState = {
+        ...nextState,
+        players: {
+          ...nextState.players,
+          [currentTurnPlayerId]: {
+            ...nextState.players[currentTurnPlayerId],
+            skipNextDrawPhase: false
+          }
+        },
+        eventLog: [
+          ...nextState.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'DRAW',
+            description: `${player.name}: ไม่ได้จั่วการ์ดใน Draw Phase นี้ (ผลจาก "1 - 2 - 2")`,
+            actorId: currentTurnPlayerId
+          }
+        ]
+      };
+    }
     const misplacedLifeIds = player.deck.filter(card => card.card.type === 'Life').map(card => card.instanceId);
     for (const instanceId of misplacedLifeIds) {
       const movement = moveCardBetweenZones(nextState, {
@@ -719,9 +743,18 @@ export function finishEndPhaseTurn(state: GameState): GameState {
         const remainingHospital = player.hospitalRestrictedCardNamesThisTurn
           ? Object.fromEntries(Object.entries(player.hospitalRestrictedCardNamesThisTurn).filter(([, turn]) => turn > state.turnNumber))
           : undefined;
+        const remainingArthurLocks = player.arthurLockedAvatarNamesUntilTurn
+          ? Object.fromEntries(Object.entries(player.arthurLockedAvatarNamesUntilTurn).filter(([, turn]) => turn > state.turnNumber))
+          : undefined;
+        const nextDeckToHandLock =
+          pid === activePlayerId && (player.noDeckToHandLockOwnTurnsRemaining ?? 0) > 0
+            ? (player.noDeckToHandLockOwnTurnsRemaining! - 1 > 0 ? player.noDeckToHandLockOwnTurnsRemaining! - 1 : undefined)
+            : player.noDeckToHandLockOwnTurnsRemaining;
         return [pid, {
           ...player,
           hospitalRestrictedCardNamesThisTurn: remainingHospital && Object.keys(remainingHospital).length > 0 ? remainingHospital : undefined,
+          arthurLockedAvatarNamesUntilTurn: remainingArthurLocks && Object.keys(remainingArthurLocks).length > 0 ? remainingArthurLocks : undefined,
+          noDeckToHandLockOwnTurnsRemaining: nextDeckToHandLock,
           avatarZone: player.avatarZone.map(avatar => {
             const expireKeywords = avatar.keywordGrants?.some(grant => grant.expiresAtTurnNumber !== undefined && grant.expiresAtTurnNumber <= state.turnNumber);
             const expireBattleLife = avatar.grantedBattleKillLifeDamageUntilTurnNumber !== undefined && avatar.grantedBattleKillLifeDamageUntilTurnNumber <= state.turnNumber;
@@ -749,6 +782,7 @@ export function finishEndPhaseTurn(state: GameState): GameState {
     const talkShow = nextState.players[activePlayerId]?.constructZone.find(card => card.card.printId === 'BT07-072');
     const talkShowPlayer = nextState.players[activePlayerId];
     const talkShowConditionMet = !!talkShow && !!talkShowPlayer &&
+      !isDeckToHandLockedByEffect(nextState, activePlayerId, 'Construct') &&
       talkShowPlayer.avatarZone.some(avatar => avatar.card.name.includes('พี่หน่วง')) &&
       talkShowPlayer.magicZone.some(card => card.card.type === 'Avatar' && card.controllerId !== activePlayerId);
     if (talkShowConditionMet && talkShowPlayer.deck.some(card => card.card.type !== 'Life')) {

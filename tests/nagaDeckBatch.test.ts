@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Card, CardInstance, GameState, PlayerState } from '../src/engine/types';
-import { avatarHasKeyword } from '../src/engine/abilityEngine';
+import { avatarHasKeyword, executeCardAbility, recomputeContinuousAuras } from '../src/engine/abilityEngine';
 import { runAiTurnStep } from '../src/engine/ai/aiDriver';
 import { getVerifiedStaticAst } from '../src/engine/ai/verifiedStaticAsts';
 import { activateRegisteredCardTextAbility } from '../src/engine/cardTextAdapter';
@@ -9,6 +9,7 @@ import { declareAttack, resolveDeclaredBattle } from '../src/engine/combatKeywor
 import { recomputeContinuousEffects } from '../src/engine/continuousEffects';
 import { resolveDeckChoice } from '../src/engine/deckOperations';
 import { resolveEffectPlan } from '../src/engine/effectResolver';
+import { checkModificationEquip } from '../src/engine/equipLegality';
 import {
   applySummonCostHooks,
   moveCardBetweenZones,
@@ -20,12 +21,20 @@ import { classifyCard } from '../src/engine/hybridMode';
 import {
   ALL_AVATAR_COLORS,
   avatarHasColor,
+  avatarHasSymbol,
   calculateLayer0BasePower,
   calculateNetPower,
-  getEffectiveColors
+  getEffectiveColors,
+  normalizeSymbolToken,
+  symbolMatches
 } from '../src/engine/layers';
 import { deriveLegalActivatedAbilities } from '../src/engine/legalActions';
-import { redactLifeCardsForViewer } from '../src/engine/multiplayer';
+import {
+  decodeNetMessage,
+  encodeNetMessage,
+  executeAuthoritativeGuestAction,
+  redactLifeCardsForViewer
+} from '../src/engine/multiplayer';
 import { passReactionPriority } from '../src/engine/reactionEngine';
 import { resolveDestructionReplacement } from '../src/engine/replacement';
 import { finishEndPhaseTurn, transitionGamePhase } from '../src/engine/turnEngine';
@@ -789,3 +798,191 @@ describe('BT04-001 จอมหักกระดูก (SCR variant)', () => {
     expect(res.state.players.p1.avatarZone.some(c => c.instanceId === boneBreakerScr.instanceId)).toBe(true);
   });
 });
+
+describe('Naga Runtime Bugfix Regressions (Real cards_clean.json Data)', () => {
+  it('centralizes Symbol normalization & bidirectional aliases (สัตว์วิเศษ <-> สัตว์มหัศจรรย์, เครื่องจักร <-> หุ่นยนต์)', () => {
+    expect(normalizeSymbolToken('{symbol สัตว์วิเศษ}')).toBe('สัตว์วิเศษ');
+    expect(normalizeSymbolToken('Symbol สัตว์มหัศจรรย์')).toBe('สัตว์มหัศจรรย์');
+    expect(symbolMatches('สัตว์วิเศษ', 'สัตว์มหัศจรรย์')).toBe(true);
+    expect(symbolMatches('สัตว์มหัศจรรย์', '{symbol สัตว์วิเศษ}')).toBe(true);
+    expect(symbolMatches('หุ่นยนต์', 'เครื่องจักร')).toBe(true);
+    expect(symbolMatches('เครื่องจักร', '{Symbol หุ่นยนต์}')).toBe(true);
+    expect(symbolMatches('ผี', 'สัตว์มหัศจรรย์')).toBe(false);
+    expect(symbolMatches('เทพ', 'สัตว์วิเศษ')).toBe(false);
+
+    // Real cards from cards_clean.json
+    const nagaIds = ['BT06-001', 'BT06-002', 'BT06-003', 'BT06-004', 'BT07-006', 'SL02-001'] as const;
+    for (const id of nagaIds) {
+      const inst = makeInstance(id, `sym-${id}`, 'p1');
+      expect(inst.card.symbol).toBe('สัตว์วิเศษ');
+      expect(avatarHasSymbol(inst, 'สัตว์มหัศจรรย์'), `${id} must match สัตว์มหัศจรรย์`).toBe(true);
+      expect(avatarHasSymbol(inst, 'Symbol สัตว์มหัศจรรย์'), `${id} must match Symbol สัตว์มหัศจรรย์`).toBe(true);
+      expect(avatarHasSymbol(inst.card, '{symbol สัตว์มหัศจรรย์}'), `${id} Card must match`).toBe(true);
+    }
+
+    // Negative real "นาค" Avatars with different Symbols
+    const maeNak = makeInstance('BT03-022', 'mae-nak', 'p1'); // แม่นาค พระประแดง, symbol: ผี
+    const robotNaga = makeInstance('BT09-043', 'robot-naga', 'p1'); // ขวัญตา เรื่องราว ราชาแห่งนาค, symbol: หุ่นยนต์
+    expect(avatarHasSymbol(maeNak, 'สัตว์มหัศจรรย์')).toBe(false);
+    expect(avatarHasSymbol(robotNaga, 'สัตว์มหัศจรรย์')).toBe(false);
+    expect(avatarHasSymbol(robotNaga, 'เครื่องจักร')).toBe(true);
+  });
+
+  it('BT06-054 (ลูกแก้วนาคา) equips legally onto all real Naga Avatars, rejects non-Naga / wrong-Symbol "นาค", stays attached on recompute, and grants POWER +2', () => {
+    const orb = getRealCard('BT06-054');
+    const orbReprint = getRealCard('RM01-054');
+    const legalHostIds = ['BT06-001', 'BT06-002', 'BT06-003', 'BT06-004', 'BT07-006'] as const;
+
+    for (const id of legalHostIds) {
+      const host = makeInstance(id, `legal-${id}`, 'p1');
+      expect(checkModificationEquip(orb, host.card, host, 'p1').legal, `BT06-054 must equip on ${id}`).toBe(true);
+      expect(checkModificationEquip(orbReprint, host.card, host, 'p1').legal, `RM01-054 must equip on ${id}`).toBe(true);
+    }
+
+    const illegalHostIds = ['BT05-008', 'BT05-016', 'BT03-022', 'BT09-043'] as const;
+    for (const id of illegalHostIds) {
+      const host = makeInstance(id, `illegal-${id}`, 'p1');
+      expect(checkModificationEquip(orb, host.card, host, 'p1').legal, `BT06-054 must reject ${id}`).toBe(false);
+    }
+
+    // Equip onto real BT06-001 (Base POWER 4), run BOTH aura recomputers -> stays attached & POWER becomes 6
+    const orbInst = makeInstance('BT06-054', 'orb-1', 'p1');
+    const wirunWithOrb = makeInstance('BT06-001', 'wirun-orb', 'p1', {
+      attachedInstances: [orbInst]
+    });
+    let state = makeState({ avatarZone: [wirunWithOrb] });
+    state = recomputeContinuousAuras(state);
+    state = recomputeContinuousEffects(state);
+
+    const liveWirun = state.players.p1.avatarZone.find(c => c.instanceId === 'wirun-orb')!;
+    expect(liveWirun.attachedInstances).toHaveLength(1);
+    expect(liveWirun.attachedInstances[0].instanceId).toBe('orb-1');
+    expect(state.players.p1.hell).toHaveLength(0);
+    expect(calculateNetPower(liveWirun)).toBe(6); // 4 base + 2 from BT06-054
+  });
+
+  it('BT06-003 (เอรา นาคเกล็ดเขียว) จุติ targets real Naga Avatars (วิรูฬ นาคเกล็ดทอง) and grants POWER +2', () => {
+    const era = makeInstance('BT06-003', 'era-1', 'p1');
+    const wirun = makeInstance('BT06-001', 'wirun-juti', 'p1'); // Base 4
+    const maeNak = makeInstance('BT03-022', 'mae-nak-juti', 'p1'); // ผี (must be rejected)
+    const state = makeState({ avatarZone: [era, wirun, maeNak] });
+
+    const res = executeCardAbility(state, 'p1', era, 'SUMMON_JUTI', wirun.instanceId);
+    const buffedWirun = res.state.players.p1.avatarZone.find(c => c.instanceId === wirun.instanceId)!;
+    expect(calculateNetPower(buffedWirun)).toBe(6);
+
+    const badRes = executeCardAbility(state, 'p1', era, 'SUMMON_JUTI', maeNak.instanceId);
+    const unbuffedMaeNak = badRes.state.players.p1.avatarZone.find(c => c.instanceId === maeNak.instanceId)!;
+    expect(calculateNetPower(unbuffedMaeNak)).toBe(maeNak.card.power);
+  });
+
+  it('BT06-004 (อนันต์) buffed to 10 via BT07-006 matches BT06-001 (with BT06-054), BT06-002, and BT06-003 to 10, survives recompute, triggers Battle >= 7, and reverts at End Phase', () => {
+    const ananta = makeInstance('BT06-004', 'ananta-main', 'p1', {}, 'SCR'); // Base 7
+    const anantawadi = makeInstance('BT07-006', 'anantawadi-cost', 'p1');
+    const orb = makeInstance('BT06-054', 'orb-on-wirun', 'p1');
+    const wirun = makeInstance('BT06-001', 'wirun-main', 'p1', { attachedInstances: [orb] }); // 4 + 2 = 6
+    const chappaya = makeInstance('BT06-002', 'chappaya-main', 'p1'); // Base 3
+    const era = makeInstance('BT06-003', 'era-main', 'p1'); // Base 1
+
+    // Rulebook v3.2: Max 4 Avatars in Avatar Zone
+    let state = makeState({ avatarZone: [ananta, wirun, chappaya, era] });
+    // Buff Ananta 7 -> 10 via BT07-006 summon cost hook
+    state = applySummonCostHooks(state, 'p1', [anantawadi], ananta).state;
+    state = recomputeContinuousAuras(state);
+    expect(calculateNetPower(state.players.p1.avatarZone.find(c => c.instanceId === 'ananta-main')!)).toBe(10);
+    expect(calculateNetPower(state.players.p1.avatarZone.find(c => c.instanceId === 'wirun-main')!)).toBe(6);
+
+    // Activate BT06-004 once-per-turn ability
+    const act = activateRegisteredCardTextAbility(state, 'ananta-main', 0, { actorId: 'p1' });
+    expect(act.ok).toBe(true);
+    state = recomputeContinuousEffects(recomputeContinuousAuras(act.state));
+
+    expect(calculateNetPower(state.players.p1.avatarZone.find(c => c.instanceId === 'ananta-main')!)).toBe(10);
+    expect(calculateNetPower(state.players.p1.avatarZone.find(c => c.instanceId === 'wirun-main')!)).toBe(10);
+    expect(calculateNetPower(state.players.p1.avatarZone.find(c => c.instanceId === 'chappaya-main')!)).toBe(10);
+    expect(calculateNetPower(state.players.p1.avatarZone.find(c => c.instanceId === 'era-main')!)).toBe(10);
+
+    // Enter Battle Phase -> BT06-001 & BT06-002 both qualify for POWER >= 7!
+    state = transitionGamePhase(state, 'p1', 'BATTLE');
+    expect(state.players.p1.avatarZone.find(c => c.instanceId === 'wirun-main')!.suppressLifeEffectOnAttackUntilTurnNumber).toBe(state.turnNumber);
+    expect(state.players.p1.avatarZone.find(c => c.instanceId === 'chappaya-main')!.doubleLifeDamageUntilTurnNumber).toBe(state.turnNumber);
+
+    // End Phase -> temporary match-power & BT07-006 buffs expire cleanly, BT06-054 stays!
+    const ended = finishEndPhaseTurn(transitionGamePhase(state, 'p1', 'END'));
+    expect(calculateNetPower(ended.players.p1.avatarZone.find(c => c.instanceId === 'ananta-main')!)).toBe(7);
+    expect(calculateNetPower(ended.players.p1.avatarZone.find(c => c.instanceId === 'wirun-main')!)).toBe(6); // 4 + 2 from BT06-054
+    expect(calculateNetPower(ended.players.p1.avatarZone.find(c => c.instanceId === 'chappaya-main')!)).toBe(3);
+    expect(calculateNetPower(ended.players.p1.avatarZone.find(c => c.instanceId === 'era-main')!)).toBe(1);
+
+    // Non-Naga (BT05-008) and wrong-Symbol "นาค" (BT03-022 ผี) remain untouched
+    const joey = makeInstance('BT05-008', 'joey-excl', 'p1');
+    const maeNak = makeInstance('BT03-022', 'maenak-excl', 'p1');
+    const exclState = makeState({
+      avatarZone: [
+        makeInstance('BT06-004', 'ananta-excl', 'p1'),
+        makeInstance('BT06-001', 'wirun-excl', 'p1'),
+        joey,
+        maeNak
+      ]
+    });
+    const exclAct = activateRegisteredCardTextAbility(exclState, 'ananta-excl', 0, { actorId: 'p1' });
+    expect(exclAct.ok).toBe(true);
+    expect(calculateNetPower(exclAct.state.players.p1.avatarZone.find(c => c.instanceId === 'wirun-excl')!)).toBe(7);
+    expect(calculateNetPower(exclAct.state.players.p1.avatarZone.find(c => c.instanceId === 'joey-excl')!)).toBe(joey.card.power);
+    expect(calculateNetPower(exclAct.state.players.p1.avatarZone.find(c => c.instanceId === 'maenak-excl')!)).toBe(maeNak.card.power);
+  });
+
+  it('Online Multiplayer Guest ACTIVATE_ABILITY (BT06-004) round-trips codec and executes authoritatively on Host', () => {
+    const ananta = makeInstance('BT06-004', 'guest-ananta', 'p2');
+    const wirun = makeInstance('BT06-001', 'guest-wirun', 'p2');
+    const chappaya = makeInstance('BT06-002', 'guest-chappaya', 'p2');
+    const state = makeState(
+      {},
+      { avatarZone: [ananta, wirun, chappaya] },
+      { currentTurnPlayerIndex: 1, currentPhase: 'MAIN' }
+    );
+
+    const encoded = encodeNetMessage({
+      type: 'PLAYER_ACTION',
+      action: {
+        kind: 'ACTIVATE_ABILITY',
+        actionId: 'guest-act-bt06-004-1',
+        playerId: 'p2',
+        cardInstanceId: 'guest-ananta',
+        abilityIndex: 0
+      }
+    });
+    const decoded = decodeNetMessage(encoded);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.type).toBe('PLAYER_ACTION');
+    if (!decoded || decoded.type !== 'PLAYER_ACTION') throw new Error('Expected PLAYER_ACTION');
+
+    const result = executeAuthoritativeGuestAction(state, decoded.action, 'p2');
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+    expect(calculateNetPower(result.state.players.p2.avatarZone.find(c => c.instanceId === 'guest-wirun')!)).toBe(7);
+    expect(calculateNetPower(result.state.players.p2.avatarZone.find(c => c.instanceId === 'guest-chappaya')!)).toBe(7);
+
+    // Duplicate actionId is idempotent
+    const dup = executeAuthoritativeGuestAction(result.state, decoded.action, 'p2');
+    expect(dup.ok).toBe(true);
+    if (dup.ok) expect(dup.duplicate).toBe(true);
+  });
+
+  it('SL02-001 reprint (อนันตวดี ราชินีแห่งนาค with {symbol สัตว์}มหัศจรรย์ typo) pays for real Naga Avatars and grants +3 POWER', () => {
+    const slAnantawadi = makeInstance('SL02-001', 'sl-anantawadi', 'p1');
+    const ananta = makeInstance('BT06-004', 'ananta-sl', 'p1');
+    const columbus = makeInstance('BT05-016', 'columbus-sl', 'p1');
+
+    expect(getGemPaymentCardUnavailableReason(slAnantawadi, ananta)).toBeNull();
+    expect(getGemPaymentCardUnavailableReason(slAnantawadi, columbus)).not.toBeNull();
+    const pay = validateGemPayment([ananta, slAnantawadi], ananta, [slAnantawadi.instanceId], ananta.card.cost);
+    expect(pay.valid).toBe(true);
+    expect(pay.total).toBe(6);
+
+    const state = makeState({ avatarZone: [ananta] });
+    const hooked = applySummonCostHooks(state, 'p1', [slAnantawadi], ananta);
+    expect(calculateNetPower(hooked.state.players.p1.avatarZone[0])).toBe(10);
+  });
+});
+

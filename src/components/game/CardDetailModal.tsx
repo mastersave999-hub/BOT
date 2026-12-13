@@ -6,6 +6,7 @@ import { ClassificationBadge, OrnamentDivider, getCardExecutionStatus } from './
 import { peekRuntimeCompileStatus, type ActivatedClauseInspectorEntry } from '../../engine/ai/runtimeFallback';
 import type { LegalActivatedAbility } from '../../engine/legalActions';
 import { resolveEffectiveGemColors } from '../../engine/gemPayment';
+import { calculateNetPower } from '../../engine/layers';
 import { useDialogA11y } from '../ui/useDialogA11y';
 import { useIsMobileLandscape } from '../../hooks/useIsMobileLandscape';
 import { Loader2, Play, Sparkles, X, Zap } from 'lucide-react';
@@ -193,7 +194,28 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">พลัง (POWER)</span>
-              <span className="font-bold text-red-400 text-sm">{card.power ?? 0}</span>
+              {(() => {
+                const isUnit = card.type === 'Avatar' || card.type === 'Token' || card.type === 'Construct';
+                const basePower = card.power ?? 0;
+                const effectivePower = isUnit ? calculateNetPower(cardInstance) : basePower;
+                const delta = isUnit ? effectivePower - basePower : 0;
+                return (
+                  <>
+                    <span
+                      className={`font-bold text-sm ${
+                        delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-amber-300' : 'text-red-400'
+                      }`}
+                    >
+                      {effectivePower}
+                    </span>
+                    {delta !== 0 && (
+                      <span className="block text-[9px] text-slate-400">
+                        เดิม {basePower} ({delta > 0 ? `+${delta}` : delta})
+                      </span>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
 
@@ -432,7 +454,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                     className="w-full rounded-lg bg-pink-600 hover:bg-pink-500 px-3 py-1.5 text-xs font-bold text-white transition flex items-center justify-between"
                   >
                     <span>ประกาศคู่หูกับ &quot;{partner.nameOverride ?? partner.card.name}&quot;</span>
-                    <span className="text-[10px] opacity-90">POWER {partner.card.power}</span>
+                    <span className="text-[10px] opacity-90">POWER {calculateNetPower(partner)}</span>
                   </button>
                 ))}
               </div>

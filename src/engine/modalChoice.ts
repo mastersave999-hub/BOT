@@ -2854,6 +2854,142 @@ export function resolveModalChoice(
         };
       }
 
+      if (pending.kind === 'BT05_004_TRISTAN_DESTROY') {
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenId) return null;
+        let targetCard: CardInstance | undefined;
+        let isAttachedOrZone = false;
+        if (next.landMagicZone?.instanceId === chosenId && next.landMagicZone.controllerId !== pending.playerId) {
+          targetCard = next.landMagicZone;
+          isAttachedOrZone = true;
+        }
+        if (!targetCard) {
+          for (const oppId of next.playerOrder) {
+            if (oppId === pending.playerId) continue;
+            const opp = next.players[oppId];
+            if (!opp) continue;
+            const foundDirect =
+              opp.avatarZone.find(c => c.instanceId === chosenId) ??
+              opp.constructZone.find(c => c.instanceId === chosenId) ??
+              opp.magicZone.find(c => c.instanceId === chosenId);
+            if (foundDirect) {
+              targetCard = foundDirect;
+              isAttachedOrZone = true;
+              break;
+            }
+            for (const av of opp.avatarZone) {
+              const foundAtt = av.attachedInstances.find(att => att.instanceId === chosenId);
+              if (foundAtt) {
+                targetCard = foundAtt;
+                isAttachedOrZone = true;
+                break;
+              }
+            }
+            if (targetCard) break;
+          }
+        }
+        if (!targetCard || !isAttachedOrZone) return null;
+        const sourceAvatar = next.players[pending.playerId]?.avatarZone.find(
+          av => av.instanceId === pending.sourceCardInstanceId
+        );
+        const sourceSymbol = sourceAvatar
+          ? (calculateEffectiveSymbol(sourceAvatar) ?? sourceAvatar.card.symbol ?? undefined)
+          : undefined;
+        const destroyed = moveCardBetweenZones(next, {
+          instanceId: targetCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(targetCard),
+          effectMove: true,
+          cause: 'EFFECT',
+          sourceCardName: pending.sourceCardName,
+          preventionContext: {
+            sourceCardType: 'Avatar',
+            ...(sourceSymbol ? { sourceCardSymbol: sourceSymbol } : {})
+          }
+        });
+        if (!destroyed.ok) return null;
+        next = recomputeContinuousEffects(destroyed.state);
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'bt05_004_tristan_destroy_field',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt05-004-destroy:${targetCard.instanceId}`
+        });
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `${pending.sourceCardName}: ทำลาย "${targetCard.nameOverride ?? targetCard.card.name}" บนสนามฝ่ายตรงข้าม`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
+      if (pending.kind === 'BT08_059_CLARENT_DESTROY_MAGIC') {
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        if (!chosenId) return null;
+        let targetCard: CardInstance | undefined;
+        if (next.landMagicZone?.instanceId === chosenId && next.landMagicZone.controllerId !== pending.playerId) {
+          targetCard = next.landMagicZone;
+        }
+        if (!targetCard) {
+          for (const oppId of next.playerOrder) {
+            if (oppId === pending.playerId) continue;
+            const opp = next.players[oppId];
+            if (!opp) continue;
+            const foundMz = opp.magicZone.find(c => c.instanceId === chosenId && c.card.type === 'Magic');
+            if (foundMz) {
+              targetCard = foundMz;
+              break;
+            }
+            for (const av of opp.avatarZone) {
+              const foundAtt = av.attachedInstances.find(att => att.instanceId === chosenId && att.card.type === 'Magic');
+              if (foundAtt) {
+                targetCard = foundAtt;
+                break;
+              }
+            }
+            if (targetCard) break;
+          }
+        }
+        if (!targetCard) return null;
+        const destroyed = moveCardBetweenZones(next, {
+          instanceId: targetCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(targetCard),
+          effectMove: true,
+          cause: 'EFFECT',
+          sourceCardName: pending.sourceCardName,
+          preventionContext: { sourceCardType: 'Magic' }
+        });
+        if (!destroyed.ok) return null;
+        next = recomputeContinuousEffects(destroyed.state);
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'destroy_magic_or_land_card',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:bt08-059-destroy-magic:${targetCard.instanceId}`
+        });
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `${pending.sourceCardName}: ทำลาย Magic Card "${targetCard.card.name}" บนสนามฝ่ายตรงข้าม`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
       return null;
     },
     events,

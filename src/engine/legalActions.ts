@@ -1,5 +1,6 @@
 import type { CardInstance, GameState } from './types';
-import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isHospitalRestrictedThisTurn, hasUsedOncePerGame, isPlayerInCriticalState, normalizeCardNameText } from './gameRules';
+import { validateAvatarZone, getRemainingAvatarSlots, validateMagicPlay, getEffectiveCost, getColorlessGemInstanceIds, canUseMagicTypeThisTurn, getLegalSummonSlots, validateAvatarSummonRules, isAvatarLockedByArthurThisTurn, isHospitalRestrictedThisTurn, hasUsedOncePerGame, isPlayerInCriticalState, normalizeCardNameText } from './gameRules';
+import { checkModificationEquip } from './equipLegality';
 import { canPayCost } from './gemPayment';
 import { canUseNormalMagicAsReactOnOwnBattle, effectiveMagicSubtype, hasEligibleDestroyedManaoForTrigger, hasEligibleDestroyedMigraineForPostdrome, hasEligibleDestroyedShivaForWheelchair, hasOpponentAvatarOrMagicActionForGanesha } from './reactionEngine';
 import { classifyCard } from './hybridMode';
@@ -10,7 +11,7 @@ import type { AiEffectAst } from './ai/effectAst';
 import { analyzeAstClauseRequirements, isActivatedAstClause } from './ai/astEngineAdapter';
 import { getRuntimeExecutionMode, modeAllowsAutoExecution, peekRuntimeCompileStatus } from './ai/runtimeFallback';
 import { getVerifiedStaticAst, toRawAiEffectAst } from './ai/verifiedStaticAsts';
-import { calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard, isMagicalBeastSymbol } from './layers';
+import { avatarHasSymbol, calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
 
 /**
  * Phase 6: the single source of truth for which actions the game engine currently
@@ -296,7 +297,7 @@ export function describeBlockedHandReason(
     if (subtype === 'React' && !state.reactionWindow) {
       return 'React Magic ใช้ได้เฉพาะตอนตอบโต้การ์ดฝ่ายตรงข้ามเท่านั้น (ไม่สามารถร่ายใน Main Phase ได้)';
     }
-    if (/เครื่องบิน Super Air|Avatar Zone เต็ม/.test(block)) return block;
+    if (/เครื่องบิน Super Air|Avatar Zone เต็ม|ใบแรกสุดของ Main Phase/.test(block)) return block;
     return 'เอนจินยังไม่อนุญาตการกระทำสำหรับการ์ดนี้';
   }
 
@@ -346,6 +347,7 @@ export function deriveLegalAvatarActions(
     return [];
   }
   if (isHospitalRestrictedThisTurn(state, playerId, avatar.card.name)) return [];
+  if (isAvatarLockedByArthurThisTurn(state, playerId, avatar)) return [];
   return [{ kind: 'DECLARE_ATTACK', label: AVATAR_ACTION_LABELS.DECLARE_ATTACK }];
 }
 
@@ -453,7 +455,7 @@ function findMatchingTargetsForClause(
   return pool.filter(target => {
     if (requiredType && target.card.type !== requiredType) return false;
     if (selector?.cardTypes.length && !selector.cardTypes.includes(target.card.type)) return false;
-    if (selector?.symbol !== undefined && !(target.symbolOverride ?? target.card.symbol)?.includes(selector.symbol)) return false;
+    if (selector?.symbol !== undefined && !avatarHasSymbol(target, selector.symbol)) return false;
     if (selector?.name && effect.kind !== 'recover_from_hell' &&
       !matchesCardName(target.nameOverride ?? target.card.name, selector.name, parseCardNameRules(target.card))) return false;
     if (selector?.cost && (selector.cost.comparison === 'at_most' ? target.card.cost > selector.cost.value : target.card.cost < selector.cost.value)) return false;
@@ -630,7 +632,8 @@ export function deriveLegalActivatedAbilities(
       /อัญเชิญ\s*Avatar\s*ใบนี้จากในนรกเรา/.test(clause.source) ||
       clause.effects.some(effect =>
         effect.kind === 'kd04_012_hell_exile_attach_mods' ||
-        effect.kind === 'cc03_003_indra_hell_end'
+        effect.kind === 'cc03_003_indra_hell_end' ||
+        effect.kind === 'equip_self_from_hell'
       );
     const isDarkDimensionActivation = /(?:^|\s)สั่งใช้\s+จากมิติมืด/.test(clause.source);
     const isMagicZoneActivation = /(?:^|\s)สั่งใช้\s+จาก(?:บน)?\s*Magic Zone/.test(clause.source);
@@ -685,11 +688,11 @@ export function deriveLegalActivatedAbilities(
       results.push(buildBlocked('รอแก้ผลหรือเลือกการ์ดอื่นอยู่'));
       continue;
     }
-    if (sourceZone === 'avatarZone' && sourceCard.abilitiesBlankedUntilTurnNumber !== undefined && sourceCard.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+    if (sourceZone === 'avatarZone' && ((sourceCard.abilitiesBlankedUntilTurnNumber !== undefined && sourceCard.abilitiesBlankedUntilTurnNumber >= state.turnNumber) || isAvatarLockedByArthurThisTurn(state, playerId, sourceCard))) {
       results.push(buildBlocked('Avatar สูญเสียความสามารถทั้งหมดจนจบเทิร์น'));
       continue;
     }
-    if (sourceZone === 'attached' && attachedHostAvatar && attachedHostAvatar.abilitiesBlankedUntilTurnNumber !== undefined && attachedHostAvatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) {
+    if (sourceZone === 'attached' && attachedHostAvatar && ((attachedHostAvatar.abilitiesBlankedUntilTurnNumber !== undefined && attachedHostAvatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber) || isAvatarLockedByArthurThisTurn(state, playerId, attachedHostAvatar))) {
       results.push(buildBlocked('Avatar ที่สวมใส่สูญเสียความสามารถทั้งหมดจนจบเทิร์น'));
       continue;
     }
@@ -1792,7 +1795,7 @@ export function deriveLegalActivatedAbilities(
         av =>
           av.instanceId !== sourceCard.instanceId &&
           av.card.type === 'Avatar' &&
-          (calculateEffectiveSymbol(av) ?? av.card.symbol ?? '').includes('เทพ')
+          avatarHasSymbol(av, 'เทพ')
       );
       if (otherGodAvatars.length === 0) {
         results.push(buildBlocked('ต้องมี Avatar {Symbol เทพ} ใบอื่นบน Avatar Zone ฝ่ายเราอย่างน้อย 1 ใบเพื่อเซ่นไหว้'));
@@ -1825,7 +1828,7 @@ export function deriveLegalActivatedAbilities(
           av.instanceId !== sourceCard.instanceId &&
           av.card.type === 'Avatar' &&
           cardMatchesName(av, 'นาค', false) &&
-          isMagicalBeastSymbol(calculateEffectiveSymbol(av))
+          avatarHasSymbol(av, 'สัตว์มหัศจรรย์')
       );
       if (otherNagas.length === 0) {
         results.push(buildBlocked('ต้องมี Avatar "นาค" {Symbol สัตว์มหัศจรรย์} ใบอื่นบน Avatar Zone ฝ่ายเราอย่างน้อย 1 ใบ'));
@@ -2019,12 +2022,19 @@ export function deriveLegalActivatedAbilities(
         results.push(buildBlocked('ใช้ Modification Magic ไปแล้วในเทิร์นนี้'));
         continue;
       }
+      const millCount = primaryEffect.millCount ?? 0;
+      if (millCount > 0 && player.deck.length < millCount) {
+        results.push(buildBlocked(`การ์ดใน Deck ไม่พอสำหรับธรณีสูบ ${millCount} ใบ`));
+        continue;
+      }
       const hosts = player.avatarZone.filter(avatar => {
         const name = avatar.nameOverride ?? avatar.card.name;
-        const rules = parseCardNameRules(avatar.card);
-        return primaryEffect.targetNames.some(targetName =>
-          matchesCardName(name, { kind: 'quoted-word', value: targetName, matching: 'DELIMITED_WORD_SEQUENCE' }, rules)
+        const nameMatches = primaryEffect.targetNames.some(targetName =>
+          primaryEffect.exactTargetName
+            ? name.trim() === targetName.trim()
+            : cardMatchesName(avatar, targetName, false)
         );
+        return nameMatches && checkModificationEquip(sourceCard.card, avatar.card, avatar, playerId).legal;
       });
       if (hosts.length === 0) {
         results.push(buildBlocked(`ไม่มี ${primaryEffect.targetNames.map(n => `"${n}"`).join(' หรือ ')} บน Avatar Zone ฝ่ายเรา`));
@@ -2045,7 +2055,7 @@ export function deriveLegalActivatedAbilities(
           minCount: 1,
           maxCount: 1,
           candidateIds: hosts.map(c => c.instanceId),
-          promptTh: `เลือก ${primaryEffect.targetNames.map(n => `"${n}"`).join(' หรือ ')} บน Avatar Zone ฝ่ายเราเพื่อสวมใส่`
+          promptTh: `เลือก ${primaryEffect.targetNames.map(n => `"${n}"`).join(' หรือ ')} บน Avatar Zone ฝ่ายเราเพื่อสวมใส่${millCount > 0 ? ` (ธรณีสูบ ${millCount} ใบ)` : ''}`
         }
       });
       continue;

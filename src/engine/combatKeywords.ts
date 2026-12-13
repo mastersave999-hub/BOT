@@ -1,7 +1,7 @@
 import type { CardInstance, GameState } from './types';
 import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
 import { applyPowerModifierForAvatar, avatarHasColor, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
-import { getOriginalOwnerId, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
+import { getOriginalOwnerId, isAvatarLockedByArthurThisTurn, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
 import { countDistinctNamedAvatarsInHell, isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
@@ -21,6 +21,19 @@ function applyAttackReadySuppress(avatar: CardInstance, turnNumber: number): Par
     attached.card.type === 'Magic' && attached.card.subtype === 'Modification' &&
     /จะไม่เปลี่ยนเป็นสภาพตื่นทุกกรณี/.test(attached.card.mainEffect ?? ''));
   return suppressed ? { readySuppressTurn: turnNumber } : {};
+}
+
+/** BT05-064 / RM01-051 ("ดาบศักดิ์สิทธิ์ อาลอนไดร์ท"): opponent cannot use โล่มนุษย์ when equipped Avatar attacks. */
+export function attackerBlocksHumanShield(attacker: CardInstance | undefined, turnNumber: number): boolean {
+  if (!attacker) return false;
+  return attacker.attachedInstances.some(att =>
+    !isCardAbilitiesBlanked(att, turnNumber) &&
+    (att.card.printId === 'BT05-064' ||
+      att.card.printId.startsWith('BT05-064-') ||
+      att.card.printId === 'RM01-051' ||
+      att.card.printId.startsWith('RM01-051-') ||
+      /เมื่อ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้โจมตี\s*ฝ่ายตรงข้ามจะไม่สามารถสั่งใช้\s*โล่มนุษย์\s*ได้/.test(att.card.mainEffect ?? ''))
+  );
 }
 
 function findAvatar(state: GameState, id: string): { playerId: string; avatar: CardInstance } | undefined {
@@ -441,7 +454,10 @@ export function describeShieldRedirect(state: GameState, attackerId: string, tar
   if (!found || !defender) return null;
   const readyShields = (state.players[target.playerId]?.avatarZone ?? [])
     .filter(avatar => !avatar.isRested && avatar.instanceId !== target.instanceId && avatarHasKeyword(avatar, 'โล่มนุษย์', state.turnNumber));
-  const canBypassShield = avatarHasKeyword(found.avatar, 'แทงหลัง', state.turnNumber) || avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber);
+  const canBypassShield =
+    avatarHasKeyword(found.avatar, 'แทงหลัง', state.turnNumber) ||
+    avatarHasKeyword(found.avatar, 'เตะไข่', state.turnNumber) ||
+    attackerBlocksHumanShield(found.avatar, state.turnNumber);
   if (readyShields.length > 0 && !avatarHasKeyword(defender, 'โล่มนุษย์', state.turnNumber) && !canBypassShield) {
     return `⚠️ ฝ่ายตรงข้ามมี "${readyShields[0].card.name}" (โล่มนุษย์) ต้องโจมตีตัวโล่มนุษย์ก่อน!`;
   }
@@ -462,6 +478,7 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
   const found = findAvatar(state, attackerId);
   if (!found || state.currentPhase !== 'BATTLE' || found.avatar.isRested || found.playerId !== state.playerOrder[state.currentTurnPlayerIndex]) return null;
   if (isAvatarCannotAttack(state, found.avatar)) return null;
+  if (isAvatarLockedByArthurThisTurn(state, found.playerId, found.avatar)) return null;
   if (isHospitalRestrictedThisTurn(state, found.playerId, found.avatar.card.name)) return null;
   // "มวยทะเลลลลลล" (ODY1-083): each player may declare at most 1 Avatar attack per turn.
   const isSeaBoxingActive = state.landMagicZone &&
@@ -558,8 +575,12 @@ export function declareCombatAttack(state: GameState, attackerId: string, target
   return declareAttack(state, attackerId, target);
 }
 
-/** Human Shield redirects a declared attack only when the shield Avatar is ready. */
+/** Human Shield redirects a declared attack only when the shield Avatar is ready and not blocked by BT05-064 Arondight. */
 export function applyHumanShieldRedirect(state: GameState, target: AttackTarget): { state: GameState; target: AttackTarget; redirected: boolean } {
+  const attacker = state.battleContext ? findAvatar(state, state.battleContext.attackerInstanceId)?.avatar : undefined;
+  if (attackerBlocksHumanShield(attacker, state.turnNumber)) {
+    return { state, target, redirected: false };
+  }
   const player = state.players[target.playerId];
   const shield = player?.avatarZone.find(avatar => !avatar.isRested && (target.type !== 'AVATAR' || avatar.instanceId !== target.instanceId) && avatarHasKeyword(avatar, 'โล่มนุษย์', state.turnNumber));
   if (!player || !shield) return { state, target, redirected: false };
@@ -572,6 +593,7 @@ export function payCombatKeyword(state: GameState, attackerId: string, helperId:
   const attacker = findAvatar(state, attackerId);
   const helper = findAvatar(state, helperId);
   if (!attacker || !helper || attacker.playerId !== helper.playerId || attackerId === helperId || helper.avatar.isRested) return null;
+  if (isAvatarLockedByArthurThisTurn(state, helper.playerId, helper.avatar)) return null;
   if (keyword === 'สามัคคี' && isUnityBlockedByConstruct(state, attacker.playerId)) return null;
   if (!avatarHasKeyword(helper.avatar, keyword, state.turnNumber)) return null;
   const amount = calculateNetPower(helper.avatar) + (keyword === 'แทงหลัง' ? 1 : 0);
@@ -814,6 +836,10 @@ export function activateHumanShieldInStep3(
     return { ok: false, state: guarded, reason: 'ผู้เล่นนี้ไม่ใช่ฝ่ายที่ถูกโจมตี' };
   }
 
+  const attacker = findAvatar(guarded, context.attackerInstanceId)?.avatar;
+  if (attackerBlocksHumanShield(attacker, guarded.turnNumber)) {
+    return { ok: false, state: guarded, reason: 'ไม่สามารถสั่งใช้ โล่มนุษย์ ได้ (ผลจาก "ดาบศักดิ์สิทธิ์ อาลอนไดร์ท")' };
+  }
   const shield = shieldInstanceId
     ? player.avatarZone.find(card => card.instanceId === shieldInstanceId && !card.isRested && avatarHasKeyword(card, 'โล่มนุษย์', guarded.turnNumber))
     : player.avatarZone.find(card => !card.isRested && (context.targetType !== 'AVATAR' || card.instanceId !== context.targetInstanceId) && avatarHasKeyword(card, 'โล่มนุษย์', guarded.turnNumber));
@@ -1759,6 +1785,79 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
     destroyedAttacker,
     eventId: `${eventIdBase}:ended`
   }]);
+
+  // BT08-059 / RM01-057 ("ดาบศักดิ์สิทธิ์ คาเรนต์"):
+  // "เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ทำลาย Avatar จากการต่อสู้ เลือก Magic Card บนสนาม ฝ่ายตรงข้าม 1 ใบ : ทำลายการ์ดใบนั้น"
+  const hasClarentAttached = (av: CardInstance | undefined): CardInstance | undefined =>
+    av?.attachedInstances.find(att =>
+      !isCardAbilitiesBlanked(att, finalState.turnNumber) &&
+      (att.card.printId === 'BT08-059' ||
+        att.card.printId.startsWith('BT08-059-') ||
+        att.card.printId === 'RM01-057' ||
+        att.card.printId.startsWith('RM01-057-') ||
+        /เมื่อ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้ทำลาย\s*Avatar\s*จากการต่อสู้\s*เลือก\s*Magic Card\s*บนสนาม\s*ฝ่ายตรงข้าม\s*1\s*ใบ\s*:\s*ทำลายการ์ดใบนั้น/.test(att.card.mainEffect ?? ''))
+    );
+  const clarentWinner =
+    isAvatarCombat && destroyedDefenders.length > 0 && hasClarentAttached(currentAttacker)
+      ? { controllerId: attackerPlayerId, oppPlayerId: targetPlayerId, sword: hasClarentAttached(currentAttacker)! }
+      : redirected.target.type === 'AVATAR' && resolvedTarget && destroyedAttacker && hasClarentAttached(resolvedTarget)
+        ? { controllerId: targetPlayerId, oppPlayerId: attackerPlayerId, sword: hasClarentAttached(resolvedTarget)! }
+        : null;
+  if (
+    clarentWinner &&
+    !finalState.pendingModalChoice &&
+    !finalState.pendingDestructionReplacement &&
+    !finalState.pendingExitPrevention &&
+    !finalState.pendingDeckChoice &&
+    !finalState.pendingHellChoice &&
+    !finalState.winnerId
+  ) {
+    const opp = finalState.players[clarentWinner.oppPlayerId];
+    const oppMagics: Array<{ card: CardInstance; label: string }> = [];
+    if (opp) {
+      for (const mz of opp.magicZone) {
+        if (mz.card.type === 'Magic') {
+          oppMagics.push({ card: mz, label: `${mz.card.name} (Magic Zone)` });
+        }
+      }
+      for (const av of opp.avatarZone) {
+        for (const att of av.attachedInstances) {
+          if (att.card.type === 'Magic') {
+            oppMagics.push({ card: att, label: `${att.card.name} (สวมใส่บน ${av.card.name})` });
+          }
+        }
+      }
+    }
+    if (finalState.landMagicZone && finalState.landMagicZone.controllerId === clarentWinner.oppPlayerId) {
+      oppMagics.push({ card: finalState.landMagicZone, label: `${finalState.landMagicZone.card.name} (Land Magic Zone)` });
+    }
+    if (oppMagics.length > 0) {
+      const nextRev = (finalState.stateRevision ?? 0) + 1;
+      const optionCardIds: Record<number, string> = {};
+      const options = oppMagics.map((entry, idx) => {
+        const optionIndex = idx + 1;
+        optionCardIds[optionIndex] = entry.card.instanceId;
+        return { index: optionIndex, label: `ทำลาย "${entry.label}"`, legal: true };
+      });
+      finalState = {
+        ...finalState,
+        stateRevision: nextRev,
+        pendingModalChoice: {
+          kind: 'BT08_059_CLARENT_DESTROY_MAGIC',
+          playerId: clarentWinner.controllerId,
+          actorId: clarentWinner.controllerId,
+          authorizedViewerId: clarentWinner.controllerId,
+          sourceCardInstanceId: clarentWinner.sword.instanceId,
+          sourceCardName: clarentWinner.sword.card.name,
+          promptLabel: `${clarentWinner.sword.card.name}: เลือก Magic Card บนสนามฝ่ายตรงข้าม 1 ใบเพื่อทำลาย`,
+          options,
+          optionCardIds,
+          expectedRevision: nextRev
+        }
+      };
+      logs.push(`${clarentWinner.sword.card.name}: ทำลาย Avatar จากการต่อสู้ — เลือกทำลาย Magic Card บนสนามฝ่ายตรงข้าม 1 ใบ`);
+    }
+  }
   if (isAvatarCombat && (destroyedAttacker || destroyedDefender)) {
     const destroyedControllerIds: string[] = [];
     const destroyedAvatars: NonNullable<import('./types').ReactionTrigger['destroyedAvatars']> = [];

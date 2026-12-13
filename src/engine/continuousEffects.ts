@@ -1,5 +1,5 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
-import { avatarHasColor, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard, symbolMatches } from './layers';
+import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard, symbolMatches } from './layers';
 import {
   buildBt11064NatActivatedClause,
   hasControlChangeImmunityText,
@@ -123,7 +123,7 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
       : [source.controllerId];
     const matching = targetPlayerIds.flatMap(pid => (state.players[pid]?.hell ?? []).filter(card => {
       if (req.cardType && card.card.type !== req.cardType) return false;
-      if (req.symbol && !(card.card.symbol ?? '').includes(req.symbol)) return false;
+      if (req.symbol && !avatarHasSymbol(card, req.symbol)) return false;
       if (req.nameIncludes && !cardMatchesName(card, req.nameIncludes, false)) return false;
       return true;
     }));
@@ -175,6 +175,12 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
     const allyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
       state.players[playerId]?.avatarZone.some(ally => cardMatchesName(ally, effect.requiresAllyNamed!, false)));
     if (!allyPresent) return false;
+  }
+  if (effect.requiresOtherAllyNamed) {
+    const otherAllyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
+      state.players[playerId]?.avatarZone.some(ally =>
+        ally.instanceId !== source.instanceId && cardMatchesName(ally, effect.requiresOtherAllyNamed!, false)));
+    if (!otherAllyPresent) return false;
   }
   if (effect.requiresMinMatchingAvatars) {
     const controller = state.players[source.controllerId];
@@ -230,7 +236,7 @@ function dynamicPowerMod(
       if (scope === 'opponent' && playerId === source.controllerId) return total;
       return total +
         (state.players[playerId]?.avatarZone.filter(avatar =>
-          effectiveSymbolWithActiveAdds(state, sources, avatar)?.includes(effect.perSymbolCountPower!.symbol)).length ?? 0);
+          symbolMatches(effectiveSymbolWithActiveAdds(state, sources, avatar), effect.perSymbolCountPower!.symbol)).length ?? 0);
     }, 0);
     return effect.perSymbolCountPower.amount * count;
   }
@@ -239,7 +245,7 @@ function dynamicPowerMod(
     const hell = state.players[source.controllerId]?.hell ?? [];
     const matching = hell.filter(card => {
       if (spec.cardType && card.card.type !== spec.cardType) return false;
-      if (spec.symbol && !(card.card.symbol ?? '').includes(spec.symbol)) return false;
+      if (spec.symbol && !avatarHasSymbol(card, spec.symbol)) return false;
       if (spec.nameIncludes && !cardMatchesName(card, spec.nameIncludes, false)) return false;
       return true;
     });
@@ -272,7 +278,7 @@ function isTargetImmuneToSourceCard(target: CardInstance, source: CardInstance):
   if (target.immuneToAllMagic && source.card.type === 'Magic') return true;
   if (target.immuneToCardSymbols?.length) {
     const srcSymbol = calculateEffectiveSymbol(source);
-    if (srcSymbol && target.immuneToCardSymbols.some(sym => srcSymbol.includes(sym))) return true;
+    if (srcSymbol && target.immuneToCardSymbols.some(sym => symbolMatches(srcSymbol, sym))) return true;
   }
   return false;
 }
@@ -322,7 +328,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     const isSelf = source.instanceId === target.instanceId;
     const appliesToAll = !text.includes('ชื่อ') && !text.includes('{symbol');
     const matchesSymbol = /\{symbol\s+([^}]+)\}/.exec(text)?.[1];
-    const matchesTribe = !!matchesSymbol && (calculateEffectiveSymbol(target)?.includes(matchesSymbol) ?? false);
+    const matchesTribe = !!matchesSymbol && avatarHasSymbol(target, matchesSymbol);
     if (isSelf || appliesToAll || matchesTribe) {
       result.push({ layer: 2, powerMod, sourceCardId: `aura-cont-${source.instanceId}` });
     }
@@ -337,7 +343,7 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     const powerMod = cardPowerMod(land);
     const appliesToAll = !text.includes('ชื่อ') && !text.includes('{symbol');
     const matchesSymbol = /\{symbol\s+([^}]+)\}/.exec(text)?.[1];
-    const matchesTribe = !!matchesSymbol && (calculateEffectiveSymbol(target)?.includes(matchesSymbol) ?? false);
+    const matchesTribe = !!matchesSymbol && avatarHasSymbol(target, matchesSymbol);
     const matchesNames = ['กุ่ย', 'ฮอล', 'นาย'].some(name => text.includes(name) && target.card.name.includes(name));
     if (powerMod !== 0 && (appliesToAll || matchesTribe || matchesNames)) {
       result.push({ layer: 2, powerMod, sourceCardId: `aura-land-${land.instanceId}` });
@@ -641,13 +647,20 @@ export function recomputeContinuousEffects(state: GameState): GameState {
   const anyPlayerHasMangoTreeInMagicZone = legallyEquippedState.playerOrder.some(
     pid => countMangoTreesInMagicZone(legallyEquippedState, pid) >= 1
   );
+  const isLockedByArthur = (card: CardInstance): boolean => {
+    const lockedMap = legallyEquippedState.players[card.controllerId]?.arthurLockedAvatarNamesUntilTurn;
+    if (!lockedMap) return false;
+    const lockTurn = lockedMap[(card.nameOverride ?? card.card.name).trim()];
+    return lockTurn !== undefined && lockTurn >= legallyEquippedState.turnNumber;
+  };
   const cleanShields = (card: CardInstance): CardInstance => {
     const { registeredActivatedAbilities: _oldActivated, registeredContinuousAbilities: _oldContinuous,
       cardTextContinuousEffects: _oldTextEffects, additionalNames: _oldAdditionalNames, ...base } = card;
-    const blanked = isCardAbilitiesBlanked(card, legallyEquippedState.turnNumber);
+    const onAvatarZone = avatarZoneIds.has(card.instanceId);
+    const arthurLocked = onAvatarZone && isLockedByArthur(card);
+    const blanked = isCardAbilitiesBlanked(card, legallyEquippedState.turnNumber) || arthurLocked;
     const active = activeSourceIds.has(card.instanceId) &&
       (card.card.type === 'Avatar' || card.card.type === 'Construct' || card.card.subtype === 'Land');
-    const onAvatarZone = avatarZoneIds.has(card.instanceId);
     const onMagicZone = magicZoneIds.has(card.instanceId);
     const parsed = active && !blanked ? parseCardText(card.card) : undefined;
     // Printed continuous protections ("สว นาโนแมชชีน") register typed DESTRUCTION
@@ -901,6 +914,27 @@ export function recomputeContinuousEffects(state: GameState): GameState {
           });
         }
       }
+      // BT08-059 / RM01-057 ดาบศักดิ์สิทธิ์ คาเรนต์: if equipped host is "มอเดรด", grants เตะไข่.
+      if (
+        cardMatchesName(card, 'มอเดรด', false) &&
+        card.attachedInstances.some(att =>
+          !isCardAbilitiesBlanked(att, legallyEquippedState.turnNumber) &&
+          (att.card.printId === 'BT08-059' ||
+            att.card.printId.startsWith('BT08-059-') ||
+            att.card.printId === 'RM01-057' ||
+            att.card.printId.startsWith('RM01-057-') ||
+            /ถ้า\s*Avatar\s*ที่สวมใส่การ์ดใบนี้คือ\s*["“]มอเดรด["”]\s*จะได้รับ\s*เตะไข่/.test(att.card.mainEffect ?? ''))
+        )
+      ) {
+        continuousEffectsList.push({
+          layer: 1,
+          powerMod: 0,
+          targetCardType: 'Avatar',
+          targetController: 'SOURCE_CONTROLLER',
+          targetSelf: true,
+          grantKeyword: 'เตะไข่'
+        });
+      }
     }
 
     // P1.1: Recompute continuous attack restriction ("การ์ดใบนี้โจมตีไม่ได้") and target policies.
@@ -915,7 +949,7 @@ export function recomputeContinuousEffects(state: GameState): GameState {
     const isBt12042MissingOneForAll = onAvatarZone && !blanked &&
       isBt12042AttackRestrictedCard(card) &&
       !hasOneForAllEquipped(card);
-    const hasPrintedCannotAttack = hasAiCannotAttack || isBt12042MissingOneForAll || (onAvatarZone && !blanked &&
+    const hasPrintedCannotAttack = arthurLocked || hasAiCannotAttack || isBt12042MissingOneForAll || (onAvatarZone && !blanked &&
       /(?:ต่อเนื่อง|คำสั่งเสีย|อัตโนมัติ).*?(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*(?:โจมตีไม่ได้|ไม่สามารถ(?:สั่ง)?โจมตีได้)/.test(rawText) &&
       !/เมื่อการ์ดใบนี้เปลี่ยนการควบคุม/.test(rawText) &&
       !/ไม่มี\s*หนึ่งเดียวเพื่อทุกอย่าง\s*สวมใส่อยู่/.test(rawText));

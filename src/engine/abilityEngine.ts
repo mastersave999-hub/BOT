@@ -292,10 +292,17 @@ export function avatarHasKeyword(avatar: CardInstance, keyword: string, turnNumb
     const text = att.card.mainEffect || '';
     if (keyword === 'คู่หู' && /\[\s*Link\s+[^\]\n]+\]/i.test(text)) return true;
     if (!text.includes(keyword)) return false;
-    // Ignore negation/prohibition references like "ฝ่ายตรงข้ามจะไม่สามารถสั่งใช้ โล่มนุษย์ ได้".
+    // Ignore negation/prohibition references like "ฝ่ายตรงข้ามจะไม่สามารถสั่งใช้ โล่มนุษย์ ได้"
+    // and conditional grants like "ถ้า Avatar ที่สวมใส่การ์ดใบนี้คือ \"มอเดรด\" จะได้รับ เตะไข่"
+    // (handled authoritatively by continuousEffects.ts -> grantedKeywords).
     const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const withoutProhibition = text.replace(new RegExp(`ไม่สามารถ(?:สั่ง)?ใช้\\s*["“]?${escaped}["”]?`, 'g'), '');
-    return withoutProhibition.includes(keyword);
+    const conditionalOrProhibitedRe = new RegExp(
+      `(?:ถ้า|หาก|เมื่อ|ตราบเท่าที่)[^\\n]*${escaped}|ไม่สามารถ(?:สั่ง)?ใช้\\s*["“]?${escaped}["”]?`
+    );
+    return text.split(/\r?\n/).some(rawLine => {
+      const line = rawLine.trim();
+      return Boolean(line && line.includes(keyword) && !conditionalOrProhibitedRe.test(line));
+    });
   })) {
     return true;
   }
@@ -341,7 +348,13 @@ export function recomputeContinuousAuras(state: GameState): GameState {
       // Layer 1: Attached Modification Magic
       for (const att of avatar.attachedInstances || []) {
         const attText = att.card.mainEffect ?? '';
-        if (att.card.printId === 'BT11-068' || /ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"|หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี|ทุกครั้งที่มีการเปลี่ยน\s*Avatar\s*ที่สวมใส่การ์ดใบนี้/.test(attText)) {
+        if (
+          att.card.printId === 'BT11-068' ||
+          att.card.printId === 'BT05-064' || att.card.printId.startsWith('BT05-064-') ||
+          att.card.printId === 'RM01-051' || att.card.printId.startsWith('RM01-051-') ||
+          att.card.printId === 'BT08-060' || att.card.printId.startsWith('BT08-060-') ||
+          /ถ้า Avatar ที่สวมใส่การ์ดใบนี้ชื่อว่า\s*"ฮิมไลน์"|หาก Avatar ที่สวมใส่ คือ|เมื่อ Avatar ที่สวมใส่การ์ดใบนี้ สั่งโจมตี|ทุกครั้งที่มีการเปลี่ยน\s*Avatar\s*ที่สวมใส่การ์ดใบนี้/.test(attText)
+        ) {
           continue;
         }
         const parsedAtt = parseCardAbility(att.card);
@@ -359,7 +372,9 @@ export function recomputeContinuousAuras(state: GameState): GameState {
         const eff = contAvatar.card.mainEffect || '';
         if (
           contAvatar.card.printId === 'PRMO-140' ||
-          /POWER\s*\+1\s*ตามจำนวน\s*ต้นมะม่วง\s*บน\s*Magic Zone\s*เรา/.test(eff)
+          contAvatar.card.printId === 'RM01-014' || contAvatar.card.printId.startsWith('RM01-014-') ||
+          contAvatar.card.printId === 'BT05-015' || contAvatar.card.printId.startsWith('BT05-015-') ||
+          /POWER\s*\+1\s*ตามจำนวน\s*ต้นมะม่วง\s*บน\s*Magic Zone\s*เรา|ในเทิร์นฝ่ายตรงข้าม|ในเทิร์นเรา/.test(eff)
         ) {
           continue;
         }
@@ -532,13 +547,17 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'cc03_042_equivalent_exchange': return `${source.name}: แสดง Avatar บนมือ 2 ใบ นำกลับเข้า Deck สับ Deck แล้วจั่ว 3 ใบ`;
     case 'bt06_004_naga_match_power': return `${source.name}: ปรับ POWER ของ Avatar "นาค" {Symbol สัตว์มหัศจรรย์} ใบอื่นทุกใบบน Avatar Zone เราให้เท่ากับ POWER ของการ์ดใบนี้จนจบเทิร์น`;
     case 'bt07_001_flip_own_life_activate': return `${source.name}: หงาย LIFE Card ใบบนสุดของเรา → สั่งใช้ความสามารถของ LIFE Card ใบนั้นในเทิร์นนี้ทันที`;
+    case 'bt05_004_tristan_destroy_field': return `${source.name}: ถูกอัญเชิญด้วยความสามารถของ Avatar "อัศวินโต๊ะกลม" → ทำลายการ์ด 1 ใบ บนสนามฝ่ายตรงข้าม`;
+    case 'bt05_014_lancelot_juti': return `${source.name}: จุติ สอดแนม 2 ใบ → อัญเชิญ Avatar "อัศวินโต๊ะกลม" 1 ใบ (แดง: อัศวินโต๊ะกลมทุกใบ POWER +1 / ฟ้า: จั่ว 1 ใบ)`;
+    case 'rm01_006_arthur_juti': return `${source.name}: จุติ ส่ง Modification "ดาบศักดิ์สิทธิ์" 2 ใบจาก Deck ลงนรก → อัญเชิญ Avatar "อัศวินโต๊ะกลม" 1 ใบจาก Deck แล้วสับ Deck`;
+    case 'bt10_057_one_two_two': return `${source.name}: จั่วการ์ด 3 ใบ (ใช้เป็นใบแรกสุดของ Main Phase; ห้ามนำการ์ดจาก Deck ขึ้นมือด้วยความสามารถ Avatar/Magic/Construct และงดจั่วใน Draw Phase ถัดไปจนจบเทิร์นถัดไป)`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
 
-/** True for Avatar automatic on-summon abilities that do not require จุติ (e.g. "เมื่อการ์ดใบนี้ถูกอัญเชิญ"). */
+/** True for Avatar automatic on-summon abilities that do not require จุติ (e.g. "เมื่อการ์ดใบนี้ถูกอัญเชิญ" or BT05-004 "ถ้า Avatar ใบนี้ ถูกอัญเชิญ"). */
 export function hasOnSummonAutoAbility(card: Card): boolean {
-  return card.type === 'Avatar' && /เมื่อ(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*ถูกอัญเชิญ/.test(card.mainEffect ?? '');
+  return card.type === 'Avatar' && /(?:เมื่อ|ถ้า)\s*(?:การ์ด|Avatar)\s*(?:ใบนี้|ตัวนี้)\s*ถูกอัญเชิญ/.test(card.mainEffect ?? '');
 }
 
 /**
@@ -668,8 +687,31 @@ export function executeCardAbility(
       }
     });
     const scopedParsed = { ...textParsed, clauses: filteredClauses };
-    const textPlan = toCardTextEffectPlan(scopedParsed, actorId,
-      targetAvatarId ? [{ targetInstanceIds: [targetAvatarId] }] : [], state, sourceCard.instanceId);
+    const hasOptionalTargetFallback = filteredClauses.some(clause =>
+      clause.effects.some(effect =>
+        effect.kind === 'recover_from_hell' ||
+        effect.kind === 'summon_from_hell' ||
+        effect.kind === 'hospital_recover_from_hell' ||
+        (effect.kind === 'destroy_avatar' && effect.target === 'event_subject') ||
+        effect.kind === 'bounce_from_magic_zone' ||
+        effect.kind === 'prevent_avatar_destruction' ||
+        effect.kind === 'sd06_014_go_monty' ||
+        effect.kind === 'bt11_060_hijack_react' ||
+        effect.kind === 'bt01_042_ricky_counterfeiter' ||
+        effect.kind === 'bt07_061_end_show_bounce'
+      )
+    );
+    const textPlan =
+      toCardTextEffectPlan(
+        scopedParsed,
+        actorId,
+        targetAvatarId ? [{ targetInstanceIds: [targetAvatarId] }] : [],
+        state,
+        sourceCard.instanceId
+      ) ??
+      (targetAvatarId && !hasOptionalTargetFallback
+        ? toCardTextEffectPlan(scopedParsed, actorId, [], state, sourceCard.instanceId)
+        : null);
     if (textPlan) {
       const textResolved = resolveEffectPlan(state, textPlan);
       if (textResolved.ok) {
@@ -686,6 +728,10 @@ export function executeCardAbility(
         return { state: resolvedState, logs: textPlan.effects.map(effect => describeCardTextEffect(sourceCard.card, effect)) };
       }
       logs.push(`${sourceCard.card.name}: ${textResolved.reason ?? 'ไม่สามารถแก้ผลของการ์ดได้'} จึงไม่ทำผลใด ๆ`);
+      return { state, logs };
+    }
+    if (!textPlan && targetAvatarId && filteredClauses.some(clause => clause.effects.length > 0)) {
+      logs.push(`${sourceCard.card.name}: เป้าหมายที่เลือกไม่ตรงตามเงื่อนไขของการ์ด จึงไม่ทำผลใด ๆ`);
       return { state, logs };
     }
     if (triggerType === 'LAND_MAGIC') {
@@ -906,7 +952,7 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
     if ((clause.timing.mode === 'ACTIVATED' || clause.timing.mode === 'AUTOMATIC') &&
       clause.effects.length === 0 && !clause.recognizedInherentRule) return false;
     if (clause.keywordSpecs.some(spec => (spec.kind === 'INHERENT_RULE' && !clause.recognizedInherentRule &&
-      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal' || effect.kind === 'rm01_011_mod_scout_mill' || effect.kind === 'bt12_042_juti_equip' || effect.kind === 'cc03_003_indra_field_scout')) &&
+      !(spec.keyword === 'สอดแนม' && clause.effects.some(effect => effect.kind === 'scout_cards' || effect.kind === 'bt08_039_rotc_king_scout' || effect.kind === 'guess_top_deck_police' || effect.kind === 'bt07_058_bank_portal' || effect.kind === 'rm01_011_mod_scout_mill' || effect.kind === 'bt12_042_juti_equip' || effect.kind === 'cc03_003_indra_field_scout' || effect.kind === 'bt05_014_lancelot_juti')) &&
       !(spec.keyword === 'เลือกปฏิบัติ' && clause.effects.some(effect => effect.kind === 'bt10_021_modal_search' || effect.kind === 'cc01_050_sd_plaza' || effect.kind === 'bt10_003_modal_search' || effect.kind === 'cc01_045_shop_rule' || effect.kind === 'kd04_001_critical_migraine_modal' || effect.kind === 'bt10_031_modal' || effect.kind === 'bt07_027_bgn_juti')) &&
       !((spec.keyword === 'ธรณีสูบ' || spec.keyword === 'เนรเทศ') && clause.effects.some(effect =>
         effect.kind === 'bt09_026_black_cat_ability' ||
@@ -934,7 +980,8 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
         effect.kind === 'kd04_012_hell_exile_attach_mods' ||
         effect.kind === 'bt10_031_modal' ||
         effect.kind === 'cc03_003_indra_field_scout' ||
-        effect.kind === 'cc03_003_indra_hell_end'))) ||
+        effect.kind === 'cc03_003_indra_hell_end' ||
+        effect.kind === 'equip_self_from_hell'))) ||
       (spec.kind === 'TRIGGER' && !spec.event && !['จุติ', 'คำสั่งเสีย', 'พอดี', 'อัตโนมัติ'].includes(spec.keyword) &&
         !(spec.keyword === 'สั่งใช้' && clause.effects.some(effect => effect.kind === 'kd04_004_proto_migraine_evolve'))))) return false;
     if (/เมื่อ|จุติ|คำสั่งเสีย|อัตโนมัติ|ต่อเนื่อง|เทิร์นละครั้ง|สั่งใช้/.test(clause.source) &&

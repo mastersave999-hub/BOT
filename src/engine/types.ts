@@ -133,6 +133,8 @@ export interface ContinuousPowerEffect {
   excludeSelf?: boolean;
   /** Exact name whitelist (e.g. เลอติ๊ก / เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา for BT08-010). */
   targetExactNames?: string[];
+  /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\" ใบอื่น": requires a DIFFERENT ally on own Avatar Zone. */
+  requiresOtherAllyNamed?: string;
   /** ต่อเนื่อง "จะถือว่ามีชื่อว่า X ด้วย": additional effective names while active on field (BT11-033). */
   additionalNames?: string[];
 }
@@ -209,8 +211,10 @@ export interface CardInstance {
   /** Recomputed continuous additional names while active on field ("ถือว่ามีชื่อว่า ... ด้วย", BT11-033). */
   additionalNames?: string[];
   symbolOverride?: string;
-  /** Tracks the source card name that summoned this Avatar ("ถ้า Avatar ใบนี้ถูก อัญเชิญมาด้วยความสามารถของ ...", BT09-026). */
+  /** Tracks the source card name that summoned this Avatar ("ถ้า Avatar ใบนี้ถูก อัญเชิญมาด้วยความสามารถของ ...", BT09-026, BT05-004). */
   summonedByCardName?: string;
+  /** Tracks the source card type that summoned this Avatar (e.g. 'Avatar' for BT05-004 Tristan). */
+  summonedByCardType?: CardType;
   /** Permanent field base-POWER bonus ("กัล มนุษย์ดาว R18"); cleared upon leaving the field. */
   basePowerMod?: number;
   /** Turn through which this field Avatar's abilities are blanked ("เชาว์ปัญญาลิง" / "ตัดเน็ต"). */
@@ -488,6 +492,14 @@ export interface PlayerState {
   }>;
   /** Effective Symbols of this player's Avatars that destroyed an opponent Avatar in battle this turn (e.g. CC03-003 พระอินทร์). */
   battleDestroyedOpponentAvatarSymbolsThisTurn?: string[];
+  /** RM01-006 / BT06-006 อาเธอร์: Avatar names locked from attacking and using abilities until end of the stored turnNumber. */
+  arthurLockedAvatarNamesUntilTurn?: Record<string, number>;
+  /** Turn number on which this player already took a Main Phase action (used by BT10-057 "1 - 2 - 2" first-action requirement). */
+  mainPhaseActionTakenOnTurn?: number;
+  /** BT10-057 "1 - 2 - 2": skips this player's next Draw Phase draw. */
+  skipNextDrawPhase?: boolean;
+  /** BT10-057 "1 - 2 - 2": remaining own End Phases before Deck->Hand effect lock expires (set to 2 on cast -> expires at end of next own turn). */
+  noDeckToHandLockOwnTurnsRemaining?: number;
 }
 
 export interface PendingExitPrevention {
@@ -517,10 +529,11 @@ export interface PendingDestructionReplacement {
   targetOwnerId: string;
   decisionPlayerId: string;
   actorId: string;
-  destination: 'hell';
+  destination: PendingExitPrevention['destination'];
   destinationPlayerId?: string;
+  deckPosition?: 'top' | 'bottom';
   effectMove?: boolean;
-  cause: 'EFFECT' | 'COMBAT';
+  cause: 'EFFECT' | 'COMBAT' | 'PLAYER_ACTION' | 'OTHER';
   candidates: DestructionReplacementCandidate[];
   expectedRevision: number;
 }
@@ -717,7 +730,9 @@ export interface PendingModalChoice {
     | 'BT09_001_PICK_HELL_SHIVA'
     | 'BT09_001_DEBUFF_TARGET'
     | 'CC03_042_SELECT_AVATAR_1'
-    | 'CC03_042_SELECT_AVATAR_2';
+    | 'CC03_042_SELECT_AVATAR_2'
+    | 'BT05_004_TRISTAN_DESTROY'
+    | 'BT08_059_CLARENT_DESTROY_MAGIC';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -786,6 +801,24 @@ export type PendingChoiceContinuation =
       kind: 'MAGIC_CLEANUP_TO_HELL';
       actorId: string;
       sourceCardInstanceId: string;
+    }
+  | {
+      kind: 'BT05_014_LANCELOT_POST_SUMMON';
+      actorId: string;
+      playerId: string;
+      sourceCardName: string;
+    }
+  | {
+      kind: 'RM01_006_ARTHUR_STEP2_SUMMON';
+      actorId: string;
+      playerId: string;
+      sourceCardName: string;
+    }
+  | {
+      kind: 'RM01_006_ARTHUR_POST_SUMMON';
+      actorId: string;
+      playerId: string;
+      sourceCardName: string;
     };
 
 export type TopDeckGuessType = 'Avatar' | 'Magic' | 'Construct';

@@ -809,6 +809,34 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
       return { opt, score: oppAv ? calculateNetPower(oppAv) * 10 + (oppAv.card.cost ?? 0) : -Infinity };
     }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
     if (scored[0]) chosen = scored[0].opt;
+  } else if (
+    (pending.kind === 'BT05_004_TRISTAN_DESTROY' || pending.kind === 'BT08_059_CLARENT_DESTROY_MAGIC') &&
+    legalOptions.length > 1
+  ) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      if (!cardId) return { opt, score: -Infinity };
+      if (state.landMagicZone?.instanceId === cardId) {
+        return { opt, score: 500 + (state.landMagicZone.card.cost ?? 0) * 10 };
+      }
+      for (const pid of state.playerOrder) {
+        if (pid === aiPlayerId) continue;
+        const opp = state.players[pid];
+        if (!opp) continue;
+        const av = opp.avatarZone.find(c => c.instanceId === cardId);
+        if (av) return { opt, score: 1000 + calculateNetPower(av) * 20 + (av.card.cost ?? 0) * 5 };
+        for (const host of opp.avatarZone) {
+          const att = host.attachedInstances.find(c => c.instanceId === cardId);
+          if (att) return { opt, score: 700 + (att.card.cost ?? 0) * 10 };
+        }
+        const con = opp.constructZone.find(c => c.instanceId === cardId);
+        if (con) return { opt, score: 650 + (con.card.cost ?? 0) * 10 };
+        const mag = opp.magicZone.find(c => c.instanceId === cardId);
+        if (mag) return { opt, score: 600 + (mag.card.cost ?? 0) * 10 };
+      }
+      return { opt, score: 0 };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
   }
   const result = resolveModalChoice(
     state,

@@ -46,14 +46,24 @@ export function findMandatoryDestructionRedirect(
   return null;
 }
 
+function isExcaliburExitReplacement(card: CardInstance): boolean {
+  return (
+    card.card.printId === 'BT08-060' ||
+    card.card.printId.startsWith('BT08-060-') ||
+    /เมื่อ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้จะออกจาก\s*Avatar Zone\s*ฝ่ายเรา\s*สามารถทำลายการ์ดใบนี้แทนได้/.test(card.card.mainEffect ?? '')
+  );
+}
+
 /**
- * Discovers optional "ตายแทน" (destruction replacement) candidates for an Avatar
- * about to be sent to Hell by COMBAT or EFFECT.
+ * Discovers optional "ตายแทน" / exit-replacement candidates for an Avatar
+ * about to leave Avatar Zone (e.g. sent to Hell by COMBAT/EFFECT, or Excalibur
+ * replacing ANY exit from Avatar Zone).
  */
 export function findDestructionReplacementCandidates(
   state: GameState,
   targetCard: CardInstance,
-  targetPlayerId: string
+  targetPlayerId: string,
+  destination: import('./types').PendingExitPrevention['destination'] = 'hell'
 ): DestructionReplacementCandidate[] {
   if (targetCard.card.type !== 'Avatar') return [];
   const controller = state.players[targetPlayerId];
@@ -68,7 +78,17 @@ export function findDestructionReplacementCandidates(
     if (isCardAbilitiesBlanked(attached, state.turnNumber)) continue;
     const text = attached.card.mainEffect ?? '';
     if (/นำการ์ดใบนี้กลับเข้า\s*Deck\s*แทนการถูกทำลาย/.test(text)) continue;
-    if (/(?:ลงนรกแทน|ถูกทำลายแทน|แทนการถูกทำลาย)/.test(text)) {
+    if (isExcaliburExitReplacement(attached)) {
+      candidates.push({
+        substituteInstanceId: attached.instanceId,
+        sourceZone: 'attached',
+        hostInstanceId: targetCard.instanceId,
+        label: `${attached.card.name} (สวมใส่ — ทำลายแทนการออกจาก Avatar Zone)`,
+        action: 'SEND_SUBSTITUTE_TO_HELL'
+      });
+      continue;
+    }
+    if (destination === 'hell' && /(?:ลงนรกแทน|ถูกทำลายแทน|แทนการถูกทำลาย)/.test(text)) {
       candidates.push({
         substituteInstanceId: attached.instanceId,
         sourceZone: 'attached',
@@ -77,6 +97,11 @@ export function findDestructionReplacementCandidates(
         action: 'SEND_SUBSTITUTE_TO_HELL'
       });
     }
+  }
+
+  // Only Excalibur-style exit replacements apply when leaving Avatar Zone to a non-Hell destination.
+  if (destination !== 'hell') {
+    return candidates;
   }
 
   // 1b. BT12-014 ฮิมไลน์ ผู้กล้าแห่งปาร์ตี้ผู้กล้า: once per summon, if destroyed while having NO {mod} attached,
@@ -212,8 +237,9 @@ export function resolveDestructionReplacement(
       {
         instanceId: pending.targetCardId,
         actorId: pending.actorId,
-        destination: 'hell',
+        destination: pending.destination,
         destinationPlayerId: pending.destinationPlayerId ?? pending.targetOwnerId,
+        ...(pending.deckPosition ? { deckPosition: pending.deckPosition } : {}),
         effectMove: pending.effectMove,
         cause: pending.cause,
         skipExitPrevention: true,

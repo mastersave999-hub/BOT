@@ -178,6 +178,21 @@ export function preventDestruction(
   ) {
     return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
   }
+  if (
+    cause === 'EFFECT' &&
+    context.sourceCardType === 'Magic' &&
+    !found.card.isRested &&
+    found.card.attachedInstances.some(att =>
+      !(att.abilitiesBlankedUntilTurnNumber !== undefined && att.abilitiesBlankedUntilTurnNumber >= state.turnNumber) &&
+      (att.card.printId === 'BT06-058' ||
+        att.card.printId.startsWith('BT06-058-') ||
+        att.card.printId === 'RM01-055' ||
+        att.card.printId.startsWith('RM01-055-') ||
+        /Avatar\s*ที่สวมใส่การ์ดใบนี้\s*จะไม่ถูกทำลายด้วยผลของ\s*Magic Card\s*ถ้าอยู่ในสภาพตื่น/.test(att.card.mainEffect ?? ''))
+    )
+  ) {
+    return { prevented: true, preventedAmount: 1, remainingAmount: 0, state };
+  }
   const isOpponentAction = actorId !== found.card.controllerId;
   const shields = [...(found.card.preventionShields ?? [])]
     .filter(item => item.kind === 'DESTRUCTION' && (item.mode ?? 'AUTOMATIC') === 'AUTOMATIC' && item.usesRemaining !== 0 &&

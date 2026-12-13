@@ -5,7 +5,7 @@ import { checkModificationEquip } from './equipLegality';
 import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, normalizeCardNameText, validateAvatarSummonRules } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { applyKd01015DeckStep, cleanupResolvingMagicToHell, deterministicModalRandom } from './modalContinuation';
-import { calculateEffectiveSymbol, cardMatchesName } from './layers';
+import { avatarHasSymbol, cardMatchesName } from './layers';
 import type { CardInstance, GameState, PendingHellChoice } from './types';
 
 export type HellChoiceRequest = Omit<PendingHellChoice, 'candidateInstanceIds' | 'expectedRevision' | 'commandId' | 'minSelect' | 'maxSelect'> & {
@@ -57,7 +57,7 @@ export function beginHellChoice(state: GameState, request: HellChoiceRequest): H
     (!request.textBoxIncludes || (card.card.mainEffect ?? '').includes(request.textBoxIncludes)) &&
     (!request.magicSubtype || card.card.subtype === request.magicSubtype) &&
     (!request.color || card.card.color === request.color) &&
-    (!request.symbol || (calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(request.symbol)) &&
+    (!request.symbol || avatarHasSymbol(card, request.symbol)) &&
     (request.powerAtMost === undefined || card.card.power <= request.powerAtMost) &&
     (request.gemAtLeast === undefined || (card.card.gem ?? 0) >= request.gemAtLeast) &&
     (request.costAtLeast === undefined || (card.card.cost ?? 0) >= request.costAtLeast) &&
@@ -183,7 +183,7 @@ export function resolveHellChoice(
       if (!card || (pending.cardType === 'ANY' ? card.card.type === 'Life' : card.card.type !== pending.cardType) ||
         (pending.magicSubtype && card.card.subtype !== pending.magicSubtype) ||
         (pending.color && card.card.color !== pending.color) ||
-        (pending.symbol && !(calculateEffectiveSymbol(card) ?? card.card.symbol ?? '').includes(pending.symbol)) ||
+        (pending.symbol && !avatarHasSymbol(card, pending.symbol)) ||
         (pending.powerAtMost !== undefined && card.card.power > pending.powerAtMost) ||
         (pending.gemAtLeast !== undefined && (card.card.gem ?? 0) < pending.gemAtLeast) ||
         (pending.costAtLeast !== undefined && (card.card.cost ?? 0) < pending.costAtLeast) ||

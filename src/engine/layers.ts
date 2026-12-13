@@ -1,4 +1,4 @@
-import { CardInstance } from './types';
+import { Card, CardInstance } from './types';
 
 function normalizeName(text: string | undefined | null): string {
   return (text ?? '').replace(/\s+/g, ' ').trim();
@@ -75,11 +75,22 @@ export function calculateLayer0BasePower(avatar: CardInstance): number {
   return base;
 }
 
+function compareLayerModifiers(
+  left: CardInstance['layerModifiers'][number],
+  right: CardInstance['layerModifiers'][number]
+): number {
+  if (left.layer !== right.layer) return left.layer - right.layer;
+  const leftIsSet = left.powerSet !== undefined ? 1 : 0;
+  const rightIsSet = right.powerSet !== undefined ? 1 : 0;
+  if (leftIsSet !== rightIsSet) return leftIsSet - rightIsSet;
+  return left.sourceCardId.localeCompare(right.sourceCardId);
+}
+
 export function calculateSnapshotPower(avatar: CardInstance): number {
   const basePower = calculateLayer0BasePower(avatar);
   const modifiers = avatar.layerModifiers
     .filter(modifier => modifier.layer === 1 || modifier.layer === 2)
-    .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
+    .sort(compareLayerModifiers);
   return Math.max(0, modifiers.reduce((power, modifier) => applyPowerModifierForAvatar(avatar, power, modifier), basePower));
 }
 
@@ -157,20 +168,45 @@ export function avatarHasColor(avatar: CardInstance, color: string): boolean {
   return getEffectiveColors(avatar).some(c => c.trim().replace(/^สี/, '') === normalized);
 }
 
-/** True when a Symbol string represents the Naga / Magical Beast tribe (สัตว์วิเศษ / สัตว์มหัศจรรย์ alias). */
+/** Normalizes a Symbol string by stripping braces `{}` and leading `symbol`/`Symbol` prefixes. */
+export function normalizeSymbolToken(symbol: string | null | undefined): string {
+  return (symbol ?? '')
+    .replace(/[{}]/g, ' ')
+    .replace(/\b(?:symbol)\s*:?\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** True when a Symbol string represents the Naga / Magical Beast tribe (สัตว์วิเศษ <-> สัตว์มหัศจรรย์ alias). */
 export function isMagicalBeastSymbol(symbol: string | null | undefined): boolean {
-  const s = (symbol ?? '').trim();
+  const s = normalizeSymbolToken(symbol).toLowerCase();
   return s.includes('สัตว์วิเศษ') || s.includes('สัตว์มหัศจรรย์');
 }
 
-/** Matches an effective Symbol against a required Symbol token, handling สัตว์วิเศษ <-> สัตว์มหัศจรรย์ alias. */
+/** True when a Symbol string represents the Machine / Robot tribe (เครื่องจักร <-> หุ่นยนต์ alias). */
+export function isMachineRobotSymbol(symbol: string | null | undefined): boolean {
+  const s = normalizeSymbolToken(symbol).toLowerCase();
+  return s.includes('เครื่องจักร') || s.includes('หุ่นยนต์');
+}
+
+/** Matches an effective Symbol against a required Symbol token, handling สัตว์วิเศษ <-> สัตว์มหัศจรรย์ and เครื่องจักร <-> หุ่นยนต์ aliases. */
 export function symbolMatches(actualSymbol: string | null | undefined, requiredSymbol: string): boolean {
-  const actual = (actualSymbol ?? '').trim();
-  const required = requiredSymbol.trim();
+  const actual = normalizeSymbolToken(actualSymbol).toLowerCase();
+  const required = normalizeSymbolToken(requiredSymbol).toLowerCase();
   if (!actual || !required) return false;
   if (actual.includes(required)) return true;
   if (isMagicalBeastSymbol(required) && isMagicalBeastSymbol(actual)) return true;
+  if (isMachineRobotSymbol(required) && isMachineRobotSymbol(actual)) return true;
   return false;
+}
+
+/** Shared engine-wide Symbol matcher for both CardInstance (honoring overrides/layer modifiers) and raw Card objects. */
+export function avatarHasSymbol(card: CardInstance | Card | null | undefined, requiredSymbol: string): boolean {
+  if (!card) return false;
+  const effectiveSymbol = 'card' in card
+    ? (calculateEffectiveSymbol(card) ?? card.symbolOverride ?? card.card.symbol ?? null)
+    : (card.symbol ?? null);
+  return symbolMatches(effectiveSymbol, requiredSymbol);
 }
 
 /** All effective names of a card instance (primary nameOverride/nameMod/printed name + printed # aliases + continuous additionalNames). */
@@ -204,7 +240,7 @@ export function calculateNetPower(avatar: CardInstance): number {
   // Layer 1: Direct stat modifications (self buffs, Modification Magic equip)
   const orderedLayers1To3 = avatar.layerModifiers
     .filter(m => m.layer === 1 || m.layer === 2 || m.layer === 3)
-    .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
+    .sort(compareLayerModifiers);
   const layer1Mods = orderedLayers1To3.filter(m => m.layer === 1);
   for (const mod of layer1Mods) {
     currentPower = applyPowerModifierForAvatar(avatar, currentPower, mod);
