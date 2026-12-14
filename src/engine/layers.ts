@@ -189,7 +189,13 @@ export function isMachineRobotSymbol(symbol: string | null | undefined): boolean
   return s.includes('เครื่องจักร') || s.includes('หุ่นยนต์');
 }
 
-/** Matches an effective Symbol against a required Symbol token, handling สัตว์วิเศษ <-> สัตว์มหัศจรรย์ and เครื่องจักร <-> หุ่นยนต์ aliases. */
+/** True when a Symbol string represents the Human tribe (คน <-> มนุษย์ alias). */
+export function isHumanSymbol(symbol: string | null | undefined): boolean {
+  const s = normalizeSymbolToken(symbol).toLowerCase();
+  return s === 'คน' || s === 'มนุษย์' || s.split(/\s+/).some(token => token === 'คน' || token === 'มนุษย์');
+}
+
+/** Matches an effective Symbol against a required Symbol token, handling สัตว์วิเศษ <-> สัตว์มหัศจรรย์, เครื่องจักร <-> หุ่นยนต์, and คน <-> มนุษย์ aliases. */
 export function symbolMatches(actualSymbol: string | null | undefined, requiredSymbol: string): boolean {
   const actual = normalizeSymbolToken(actualSymbol).toLowerCase();
   const required = normalizeSymbolToken(requiredSymbol).toLowerCase();
@@ -197,6 +203,7 @@ export function symbolMatches(actualSymbol: string | null | undefined, requiredS
   if (actual.includes(required)) return true;
   if (isMagicalBeastSymbol(required) && isMagicalBeastSymbol(actual)) return true;
   if (isMachineRobotSymbol(required) && isMachineRobotSymbol(actual)) return true;
+  if (isHumanSymbol(required) && isHumanSymbol(actual)) return true;
   return false;
 }
 
@@ -231,6 +238,22 @@ export function getEffectiveNames(card: CardInstance): string[] {
 /** Returns true when any effective name of the card matches the query (exact or substring). */
 export function cardMatchesName(card: CardInstance, query: string, exact = false): boolean {
   return getEffectiveNames(card).some(name => exact ? name === query : name.includes(query));
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Returns true when any effective name contains `query` as a standalone delimited word/token
+ * (bounded by start/end, whitespace, or punctuation), preventing false substring matches such as
+ * `"นาย"` matching `"นายนิรยบาล"` or `"ทนายเตะปาก"`.
+ */
+export function cardMatchesDelimitedName(card: CardInstance, query: string): boolean {
+  const normalizedQuery = normalizeName(query);
+  if (!normalizedQuery) return false;
+  const pattern = new RegExp(`(?:^|[\\s\\p{P}])${escapeRegExp(normalizedQuery)}(?=$|[\\s\\p{P}])`, 'u');
+  return getEffectiveNames(card).some(name => pattern.test(normalizeName(name)));
 }
 
 export function calculateNetPower(avatar: CardInstance): number {

@@ -146,6 +146,7 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
             hellTargetId: undefined,
             deckTargetId: undefined,
             optionCardIds: undefined,
+            optionZones: undefined,
             rpsCasterChoice: undefined,
             ...(state.pendingModalChoice.kind === 'CC03_044_HAND_SUMMON'
               ? {
@@ -158,18 +159,20 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
                   state.pendingModalChoice.kind === 'BT07_027_DISCARD_TO_5' ||
                   state.pendingModalChoice.kind === 'CC03_042_SELECT_AVATAR_1' ||
                   state.pendingModalChoice.kind === 'CC03_042_SELECT_AVATAR_2' ||
-                  state.pendingModalChoice.kind === 'CC03_003_ONLY_DISCARD'
+                  state.pendingModalChoice.kind === 'CC03_003_ONLY_DISCARD' ||
+                  state.pendingModalChoice.kind === 'PRMO_059_DISCARD_HAND'
                 ? {
                     options: state.pendingModalChoice.options.map(opt => ({
                       ...opt,
                       label: 'การ์ดบนมือ (ซ่อน)'
                     }))
                   }
-              : state.pendingModalChoice.kind === 'CC03_001_SUMMON_NARAI'
+              : state.pendingModalChoice.kind === 'CC03_001_SUMMON_NARAI' ||
+                  state.pendingModalChoice.kind === 'CC01_007_EVOLVE_HERO'
                 ? {
                     options: state.pendingModalChoice.options.map(opt => ({
                       ...opt,
-                      label: 'ตัวเลือกจากมือ/Deck (ซ่อน)'
+                      label: opt.index === 0 ? 'ไม่เลือก' : 'ตัวเลือกจากมือ/Deck (ซ่อน)'
                     }))
                   }
               : state.pendingModalChoice.kind === 'OPPONENT_HAND_REVEAL_TO_DECK_TOP'
@@ -188,6 +191,13 @@ export function redactLifeCardsForViewer(state: GameState, viewerId: string): Ga
             }
           : state.pendingModalChoice
       : state.pendingModalChoice,
+    pendingDestructionReplacement: state.pendingDestructionReplacement &&
+      state.pendingDestructionReplacement.decisionPlayerId !== viewerId
+      ? {
+          ...state.pendingDestructionReplacement,
+          candidates: []
+        }
+      : state.pendingDestructionReplacement,
     pendingTopDeckGuess: state.pendingTopDeckGuess && state.pendingTopDeckGuess.casterPlayerId !== viewerId
       ? { ...state.pendingTopDeckGuess, onMatchEffects: [], onMissEffects: [] }
       : state.pendingTopDeckGuess,

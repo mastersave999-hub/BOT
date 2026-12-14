@@ -1,6 +1,6 @@
 import type { CardInstance, GameState } from './types';
 import { avatarHasKeyword, executeCardAbility, expireModifiersAt, transferLayerFourModifiers } from './abilityEngine';
-import { applyPowerModifierForAvatar, avatarHasColor, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
+import { applyPowerModifierForAvatar, avatarHasColor, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, calculateNetPower, calculateSnapshotPower, cardMatchesDelimitedName, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard } from './layers';
 import { getOriginalOwnerId, isAvatarLockedByArthurThisTurn, isHospitalRestrictedThisTurn, moveCardBetweenZones } from './gameRules';
 import { appendGameEvents } from './gameEvents';
 import { abortCombatIfParticipantsMissing, resolveAvatarCombat, attackLifeZone } from './combatEngine';
@@ -358,7 +358,7 @@ export function isUnityBlockedByConstruct(state: GameState, playerId: string): b
 function isAvatarCannotAttack(state: Pick<GameState, 'turnNumber'>, avatar: CardInstance): boolean {
   if (avatar.cannotAttackContinuous) return true;
   if (avatar.cannotAttackUntilTurnNumber !== undefined && avatar.cannotAttackUntilTurnNumber >= state.turnNumber) return true;
-  const abilitiesActive = !(avatar.abilitiesBlankedUntilTurnNumber !== undefined && avatar.abilitiesBlankedUntilTurnNumber >= state.turnNumber);
+  const abilitiesActive = !isCardAbilitiesBlanked(avatar, state.turnNumber);
   if (abilitiesActive && isBt12042AttackRestrictedCard(avatar) && !hasOneForAllEquipped(avatar)) {
     return true;
   }
@@ -503,6 +503,16 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
     att.card.type === 'Magic' && att.card.subtype === 'Modification' &&
     (att.card.printId === 'BT06-056' || /POWER\s*\+\s*5\s*จนจบการต่อสู้\s*หลังจากนั้นทำลาย\s*Avatar\s*ที่สวมใส่/.test(att.card.mainEffect ?? ''))
   );
+  // SD02-020 ("สมชาย ห้องเช่าถูกๆ"): POWER +2 for attacking "กุ่ย", "ฮอล", or "นาย" Avatar until end of battle.
+  const sd02020Land = state.landMagicZone &&
+    !isCardAbilitiesBlanked(state.landMagicZone, state.turnNumber) &&
+    !found.avatar.immuneToAllMagic &&
+    (state.landMagicZone.card.printId === 'SD02-020' ||
+      state.landMagicZone.card.printId.startsWith('SD02-020-') ||
+      /POWER\s*\+2\s*ให้\s*Avatar\s*["“]กุ่ย["”]\s*,\s*["“]ฮอล["”]\s*และ\s*["“]นาย["”]\s*ที่สั่งโจมตี\s*จนจบการต่อสู้นั้น/.test(state.landMagicZone.card.mainEffect ?? '')) &&
+    ['กุ่ย', 'ฮอล', 'นาย'].some(name => cardMatchesDelimitedName(found.avatar, name))
+    ? state.landMagicZone
+    : null;
   const avatarZone = player.avatarZone.map(avatar => avatar.instanceId === attackerId
     // The suppression must block our NEXT wake (our next turn's Draw Phase),
     // so it is stamped with that turn number, not the attack turn.
@@ -510,11 +520,16 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
         ...avatar,
         isRested: true,
         ...applyAttackReadySuppress(avatar, state.turnNumber + state.playerOrder.length),
-        ...(hasBt06056
+        ...(hasBt06056 || sd02020Land
           ? {
               layerModifiers: [
                 ...avatar.layerModifiers,
-                { layer: 1 as const, powerMod: 5, sourceCardId: `bt06-056:${avatar.instanceId}`, expiresAt: 'END_OF_BATTLE' as const }
+                ...(hasBt06056
+                  ? [{ layer: 1 as const, powerMod: 5, sourceCardId: `bt06-056:${avatar.instanceId}`, expiresAt: 'END_OF_BATTLE' as const }]
+                  : []),
+                ...(sd02020Land
+                  ? [{ layer: 4 as const, powerMod: 2, sourceCardId: `sd02-020-attack:${sd02020Land.instanceId}:${avatar.instanceId}`, expiresAt: 'END_OF_BATTLE' as const }]
+                  : [])
               ]
             }
           : {})
@@ -1969,6 +1984,86 @@ export function resolveDeclaredBattle(state: GameState): BattleLifecycleResult {
         }
       }
       break;
+    }
+  }
+  // CC01-007 ("วีรบุรุษสุดซอย"):
+  // "หลังจบการต่อสู้ที่ Avatar ใบนี้สั่งโจมตี นำ Avatar ใบนี้ ที่มี "กุ่ย" , "ฮอล" และ "นาย" สวมใส่อยู่ ส่งลงนรก :
+  //  อัญเชิญ จุติ วีรบุรุษปากซอย จากบนมือ หรือ Deck 1 ใบ ลง Avatar Zone ฝ่ายเรา หากอัญเชิญจาก Deck ให้สับ Deck"
+  if (isAvatarCombat && !destroyedAttacker && !attackerWasBlanked && !finalState.winnerId) {
+    const liveEndStreetHero = finalState.players[attackerPlayerId]?.avatarZone.find(
+      av => av.instanceId === currentAttacker.instanceId
+    );
+    const isCc01007 = Boolean(
+      liveEndStreetHero &&
+      !isCardAbilitiesBlanked(liveEndStreetHero, finalState.turnNumber) &&
+      (liveEndStreetHero.card.printId === 'CC01-007' ||
+        liveEndStreetHero.card.printId.startsWith('CC01-007-') ||
+        /หลังจบการต่อสู้ที่\s*Avatar\s*ใบนี้สั่งโจมตี[\s\S]*อัญเชิญ\s*จุติ\s*วีรบุรุษปากซอย/.test(liveEndStreetHero.card.mainEffect ?? ''))
+    );
+    if (isCc01007 && liveEndStreetHero) {
+      const attached = liveEndStreetHero.attachedInstances;
+      const hasDistinctKuiHallNai = (() => {
+        const kuiList = attached.filter(c => cardMatchesDelimitedName(c, 'กุ่ย'));
+        const hallList = attached.filter(c => cardMatchesDelimitedName(c, 'ฮอล'));
+        const naiList = attached.filter(c => cardMatchesDelimitedName(c, 'นาย'));
+        for (const k of kuiList) {
+          for (const h of hallList) {
+            if (h.instanceId === k.instanceId) continue;
+            for (const n of naiList) {
+              if (n.instanceId === k.instanceId || n.instanceId === h.instanceId) continue;
+              return true;
+            }
+          }
+        }
+        return false;
+      })();
+      const atkPlayer = finalState.players[attackerPlayerId];
+      const handTargets = (atkPlayer?.hand ?? []).filter(
+        c => c.card.type === 'Avatar' && cardMatchesName(c, 'วีรบุรุษปากซอย', true)
+      );
+      const deckTargets = (atkPlayer?.deck ?? []).filter(
+        c => c.card.type === 'Avatar' && cardMatchesName(c, 'วีรบุรุษปากซอย', true)
+      );
+      if (hasDistinctKuiHallNai && (handTargets.length > 0 || deckTargets.length > 0) &&
+        !finalState.pendingModalChoice && !finalState.pendingDeckChoice && !finalState.pendingHellChoice) {
+        const nextRev = (finalState.stateRevision ?? 0) + 1;
+        const optionCardIds: Record<number, string> = {};
+        const optionZones: Record<number, 'hand' | 'deck'> = {};
+        const options: import('./types').ModalChoiceOption[] = [
+          { index: 0, label: 'ไม่ใช้ความสามารถ (เก็บ วีรบุรุษสุดซอย ไว้บนสนาม)', legal: true }
+        ];
+        let optIdx = 1;
+        for (const card of handTargets) {
+          optionCardIds[optIdx] = card.instanceId;
+          optionZones[optIdx] = 'hand';
+          options.push({ index: optIdx, label: `อัญเชิญจุติ "${card.card.name}" [จากมือ]`, legal: true });
+          optIdx += 1;
+        }
+        for (const card of deckTargets) {
+          optionCardIds[optIdx] = card.instanceId;
+          optionZones[optIdx] = 'deck';
+          options.push({ index: optIdx, label: `อัญเชิญจุติ "${card.card.name}" [จาก Deck]`, legal: true });
+          optIdx += 1;
+        }
+        finalState = {
+          ...finalState,
+          stateRevision: nextRev,
+          pendingModalChoice: {
+            kind: 'CC01_007_EVOLVE_HERO',
+            playerId: attackerPlayerId,
+            actorId: attackerPlayerId,
+            authorizedViewerId: attackerPlayerId,
+            sourceCardInstanceId: liveEndStreetHero.instanceId,
+            sourceCardName: liveEndStreetHero.card.name,
+            promptLabel: `${liveEndStreetHero.card.name}: ส่ง Avatar ใบนี้ลงนรก เพื่ออัญเชิญ จุติ "วีรบุรุษปากซอย" จากมือหรือ Deck 1 ใบ`,
+            options,
+            optionCardIds,
+            optionZones,
+            expectedRevision: nextRev
+          }
+        };
+        logs.push(`${liveEndStreetHero.card.name}: จบการต่อสู้ — สามารถส่งลงนรกเพื่ออัญเชิญจุติ "วีรบุรุษปากซอย" จากมือหรือ Deck ได้`);
+      }
     }
   }
   return { ok: true, state: finalState, events: logs };

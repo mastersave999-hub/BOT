@@ -3,7 +3,7 @@ import { appendGameEvents, type GameEvent } from './gameEvents';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
-import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, symbolMatches } from './layers';
+import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName, symbolMatches } from './layers';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { findDestructionReplacementCandidates, findMandatoryDestructionRedirect } from './replacement';
 
@@ -451,6 +451,36 @@ export function validateMagicPlay(
       return 'ต้องมีการ์ด Avatar บนมืออย่างน้อย 2 ใบเพื่อใช้ "กฎการแลกเปลี่ยนที่เท่าเทียม"';
     }
   }
+  // BT03-044 / KD03-013 ("เยี่ยวรดศาล"): requires own Avatar {symbol คน/มนุษย์} with Cost >= 3 on Avatar Zone.
+  if (card && (card.card.printId === 'BT03-044' || card.card.printId.startsWith('BT03-044-') ||
+    card.card.printId === 'KD03-013' || card.card.printId.startsWith('KD03-013-') ||
+    /(?:เมื่อ|สามารถใช้การ์ดใบนี้ได้เมื่อ)\s*Avatar Zone\s*ฝ่ายเรามี\s*Avatar\s*\{\s*[Ss]ymbol\s+(?:คน|มนุษย์)\s*\}\s*ที่มี(?:ค่า)?\s*Cost\s*(?:เป็น|ตั้งแต่)\s*3/i.test(card.card.mainEffect ?? ''))) {
+    const hasHumanCost3 = player.avatarZone.some(av =>
+      avatarHasSymbol(av, 'คน') && calculateEffectiveCost(av) >= 3
+    );
+    if (!hasHumanCost3) {
+      return 'ต้องมี Avatar {Symbol คน} ที่มีค่า Cost 3 ขึ้นไปบน Avatar Zone ฝ่ายเราเพื่อใช้ "เยี่ยวรดศาล"';
+    }
+    if (getRemainingAvatarSlots(player) <= 0) {
+      return 'Avatar Zone เต็ม ไม่สามารถอัญเชิญ Avatar {Symbol ผี} จาก Deck ได้';
+    }
+  }
+  // PRMO-059 / BT04-044 ("บีมมมมมมมมมม"): requires >= 1 OTHER card in hand to discard as cost and >= 1 opponent Avatar on field.
+  if (card && (card.card.printId === 'PRMO-059' || card.card.printId.startsWith('PRMO-059-') ||
+    card.card.printId === 'BT04-044' || card.card.printId.startsWith('BT04-044-') ||
+    /^ทิ้งการ์ดบนมือ\s*1\s*ใบ\s*:\s*ทำลาย\s*Avatar\s*บนสนามฝ่ายตรงข้าม\s*1\s*ใบ$/.test((card.card.mainEffect ?? '').trim()))) {
+    const cardInstanceId = 'instanceId' in card ? (card as CardInstance).instanceId : undefined;
+    const otherHandCount = player.hand.filter(c => !cardInstanceId || c.instanceId !== cardInstanceId).length;
+    if (otherHandCount < 1) {
+      return 'ต้องมีการ์ดบนมือใบอื่นอย่างน้อย 1 ใบเพื่อทิ้งเป็น Cost ของ "บีมมมมมมมมมม"';
+    }
+    const hasOpponentAvatar = state.playerOrder.some(
+      pid => pid !== playerId && !(state.eliminatedPlayerIds ?? []).includes(pid) && (state.players[pid]?.avatarZone.length ?? 0) > 0
+    );
+    if (!hasOpponentAvatar) {
+      return 'ไม่มี Avatar บนสนามฝ่ายตรงข้ามให้ทำลาย';
+    }
+  }
   if (card) {
     const treasureLimitError = validateSacredTreasureControlLimit(state, playerId, card);
     if (treasureLimitError) return treasureLimitError;
@@ -772,7 +802,7 @@ export function validateGameState(state: GameState): string | null {
   if (state.pendingModalChoice) {
     const pending = state.pendingModalChoice;
     if (!state.players[pending.playerId] || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
-      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE', 'BT10_031_CHOICE', 'BT10_031_HELL_TO_MAGIC', 'BT07_027_DISCARD_TO_5', 'BT07_027_REWARD_CHOICE', 'BT07_027_STEAL_TARGET', 'BT02_043_RPS_CASTER', 'BT02_043_RPS_OPPONENT', 'BT02_043_DESTROY_TARGET', 'BT11_068_TRANSFER_TARGET', 'CC03_001_SUMMON_NARAI', 'CC03_001_DESTROY_TARGET', 'CC03_001_BUFF_ALLY', 'CC03_003_HELL_RECOVER', 'CC03_003_ONLY_DISCARD', 'BT09_001_PICK_HELL_SHIVA', 'BT09_001_DEBUFF_TARGET', 'CC03_042_SELECT_AVATAR_1', 'CC03_042_SELECT_AVATAR_2', 'BT05_004_TRISTAN_DESTROY', 'BT08_059_CLARENT_DESTROY_MAGIC'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
+      !['KD01_015', 'CC02_011', 'KD02_001_SCOUT', 'KD02_007_MILLED', 'KD02_014_MILLED', 'CC03_019_LAST_WORDS', 'CC03_044_HAND_SUMMON', 'OPPONENT_HAND_REVEAL_TO_DECK_TOP', 'BT10_021_CHOICE', 'BT09_032_KEEP_ONE', 'BT10_040_SOURCE_CHOICE', 'CC01_050_CHOICE', 'CC01_050_DISCARD_HAND', 'CC01_050_SUMMON_MAGIC_ZONE', 'PRMO_153_TARGET', 'BT10_003_CHOICE', 'CC03_049_DESTROY_OPPONENT_MAGIC', 'KD04_004_EVOLVE_MIGRAINE', 'CC03_004_BATTLE_EVOLVE', 'CC01_045_SHOP_RULE_MODE', 'CC01_045_SHOP_RULE_TARGET', 'KD04_001_CRITICAL_MIGRAINE_MODAL', 'KD04_012_TARGET_MIGRAINE', 'BT10_031_CHOICE', 'BT10_031_HELL_TO_MAGIC', 'BT07_027_DISCARD_TO_5', 'BT07_027_REWARD_CHOICE', 'BT07_027_STEAL_TARGET', 'BT02_043_RPS_CASTER', 'BT02_043_RPS_OPPONENT', 'BT02_043_DESTROY_TARGET', 'BT11_068_TRANSFER_TARGET', 'CC03_001_SUMMON_NARAI', 'CC03_001_DESTROY_TARGET', 'CC03_001_BUFF_ALLY', 'CC03_003_HELL_RECOVER', 'CC03_003_ONLY_DISCARD', 'BT09_001_PICK_HELL_SHIVA', 'BT09_001_DEBUFF_TARGET', 'CC03_042_SELECT_AVATAR_1', 'CC03_042_SELECT_AVATAR_2', 'BT05_004_TRISTAN_DESTROY', 'BT08_059_CLARENT_DESTROY_MAGIC', 'CC01_007_EVOLVE_HERO', 'CC01_014_EQUIP_TARGET', 'CC01_014_TRANSFER_TARGET', 'PRMO_059_DISCARD_HAND', 'PRMO_059_DESTROY_TARGET'].includes(pending.kind) || typeof pending.sourceCardName !== 'string' || !pending.sourceCardName ||
       typeof pending.promptLabel !== 'string' || !pending.promptLabel ||
       !Array.isArray(pending.options) || pending.options.length === 0 ||
       pending.options.some(opt => !Number.isSafeInteger(opt.index) || opt.index < 0 || typeof opt.label !== 'string' || !opt.label || typeof opt.legal !== 'boolean') ||
@@ -1179,6 +1209,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
       symbolOverride: undefined,
       summonedByCardName: undefined,
       summonedByCardType: undefined,
+      summonedWithExactGem: undefined,
       basePowerMod: undefined,
       basePowerOverride: undefined,
       usedDestructionReplacementOncePerSummon: undefined,
@@ -1202,6 +1233,7 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
         : {})
     } : {}),
     ...(request.destination === 'avatarZone' && sourceZone !== 'avatarZone' ? {
+      summonedWithExactGem: request.exactGemPaid ? true : undefined,
       usedDestructionReplacementOncePerSummon: undefined,
       grantedMangoLastWords: undefined,
       grantedBattleKillLifeDamageUntilTurnNumber: undefined,
@@ -1426,6 +1458,93 @@ export function moveCardBetweenZones(state: GameState, request: ZoneMoveRequest)
           timestamp: Date.now(),
           type: 'EFFECT_RESOLVED',
           description: `หนึ่งเดียวเพื่อทุกอย่าง: Host ออกจากสนาม — เลือก Avatar ใบอื่นเพื่อสวมใส่แทน`,
+          actorId: decisionPlayerId
+        });
+        continue;
+      }
+    }
+    // CC01-014 ("วูตาตู"):
+    // "เมื่อ Avatar ที่สวมใส่ถูกทำลาย นำการ์ดใบนี้ไปสวมใส่ให้ Avatar ใบอื่นของฝ่ายเราแทน"
+    const isCc01014Wutatu =
+      hostWasDestroyed &&
+      sourceZone === 'avatarZone' &&
+      !isCardAbilitiesBlanked(attached, state.turnNumber) &&
+      (attached.card.printId === 'CC01-014' ||
+        attached.card.printId.startsWith('CC01-014-') ||
+        /เมื่อ\s*Avatar\s*ที่สวมใส่ถูกทำลาย\s*นำการ์ดใบนี้ไปสวมใส่ให้\s*Avatar\s*ใบอื่นของฝ่ายเราแทน/.test(attached.card.mainEffect ?? ''));
+    if (isCc01014Wutatu) {
+      const decisionPlayerId = sourcePlayerId ?? ownerId;
+      const decisionPlayer = players[decisionPlayerId];
+      const otherAllies = (decisionPlayer?.avatarZone ?? []).filter(av => av.instanceId !== card.instanceId);
+      if (otherAllies.length === 1 || (otherAllies.length > 1 && oneForAllPendingModal)) {
+        const destAlly = otherAllies[0];
+        const transferredWutatu: CardInstance = {
+          ...attached,
+          controllerId: decisionPlayerId,
+          isFaceUp: true,
+          isRested: false,
+          attachedInstances: [],
+          layerModifiers: []
+        };
+        players[decisionPlayerId] = {
+          ...decisionPlayer!,
+          avatarZone: decisionPlayer!.avatarZone.map(av =>
+            av.instanceId === destAlly.instanceId
+              ? { ...av, attachedInstances: [...av.attachedInstances, transferredWutatu] }
+              : av
+          )
+        };
+        attachedDestinations.set(attached.instanceId, `${decisionPlayerId}:attached:${destAlly.instanceId}`);
+        oneForAllLogs.push({
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${attached.card.name}: Avatar ที่สวมใส่ถูกทำลาย → ย้ายไปสวมใส่ให้ "${destAlly.card.name}" แทน (Symbol ผี, POWER +3)`,
+          actorId: decisionPlayerId
+        });
+        continue;
+      }
+      if (otherAllies.length > 1 && !oneForAllPendingModal) {
+        const holderPlayer = players[decisionPlayerId] ?? owner;
+        const holdingWutatu: CardInstance = {
+          ...attached,
+          controllerId: holderPlayer.id,
+          isFaceUp: true,
+          isRested: false,
+          attachedInstances: [],
+          layerModifiers: []
+        };
+        players[holderPlayer.id] = {
+          ...holderPlayer,
+          magicZone: [...holderPlayer.magicZone, holdingWutatu]
+        };
+        attachedDestinations.set(attached.instanceId, `${holderPlayer.id}:magicZone`);
+        const optionCardIds: Record<number, string> = {};
+        const options = otherAllies.map((ally, idx) => {
+          const optIdx = idx + 1;
+          optionCardIds[optIdx] = ally.instanceId;
+          return {
+            index: optIdx,
+            label: `สวมใส่ให้ "${ally.nameOverride ?? ally.card.name}"`,
+            legal: true
+          };
+        });
+        const expectedRevision = (state.stateRevision ?? 0) + 1;
+        oneForAllPendingModal = {
+          kind: 'CC01_014_TRANSFER_TARGET',
+          playerId: decisionPlayerId,
+          actorId: decisionPlayerId,
+          authorizedViewerId: decisionPlayerId,
+          sourceCardInstanceId: attached.instanceId,
+          sourceCardName: attached.card.name,
+          promptLabel: `${attached.card.name}: Avatar ที่สวมใส่ถูกทำลาย — เลือก Avatar ใบอื่นของฝ่ายเราเพื่อสวมใส่แทน`,
+          options,
+          optionCardIds,
+          expectedRevision
+        };
+        oneForAllLogs.push({
+          timestamp: Date.now(),
+          type: 'EFFECT_RESOLVED',
+          description: `${attached.card.name}: Avatar ที่สวมใส่ถูกทำลาย — เลือก Avatar ใบอื่นของฝ่ายเราเพื่อสวมใส่แทน`,
           actorId: decisionPlayerId
         });
         continue;

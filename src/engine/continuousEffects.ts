@@ -16,9 +16,28 @@ function flattenFieldCard(card: CardInstance): CardInstance[] {
 }
 
 export function isCardAbilitiesBlanked(card: CardInstance, turnNumber: number): boolean {
-  return card.card.type === 'Avatar' &&
+  if (card.card.type !== 'Avatar') return false;
+  if (
     card.abilitiesBlankedUntilTurnNumber !== undefined &&
-    card.abilitiesBlankedUntilTurnNumber >= turnNumber;
+    card.abilitiesBlankedUntilTurnNumber >= turnNumber
+  ) {
+    return true;
+  }
+  // BT02-056 / PRMO-041 ("ขวานเงิน"): blanks all printed/active abilities of the equipped Avatar
+  // unless the Avatar is immune to all Magic Cards.
+  if (!card.immuneToAllMagic) {
+    const hasSilverAxe = (card.attachedInstances ?? []).some(att =>
+      att.card.type === 'Magic' &&
+      att.card.subtype === 'Modification' &&
+      (att.card.printId === 'BT02-056' ||
+        att.card.printId.startsWith('BT02-056-') ||
+        att.card.printId === 'PRMO-041' ||
+        att.card.printId.startsWith('PRMO-041-') ||
+        /ความสามารถของ\s*Avatar\s*ที่สวมใส่การ์ดใบนี้ที่มีอยู่ทั้งหมดจะไร้ผล/.test(att.card.mainEffect ?? ''))
+    );
+    if (hasSilverAxe) return true;
+  }
+  return false;
 }
 
 /** Counts distinct Avatar names in `playerId`'s Hell whose effective name matches `nameQuery`. */
@@ -100,7 +119,7 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
     const distinctColors = new Set(
       (controller?.avatarZone ?? [])
         .flatMap(av => getEffectiveColors(av).map(c => normalizeColorToken(c)))
-        .filter(Boolean)
+        .filter(c => Boolean(c) && c !== 'ไร้สี')
     );
     if (distinctColors.size < effect.requiresDistinctColorsOnField) return false;
   }
@@ -285,7 +304,7 @@ function isTargetImmuneToSourceCard(target: CardInstance, source: CardInstance):
 
 function legacyAuras(state: GameState, sources: CardInstance[], target: CardInstance): Array<{ layer: 1 | 2; powerMod: number; symbolMod?: string; sourceCardId: string }> {
   if (target.card.type !== 'Avatar') return [];
-  const result: Array<{ layer: 1 | 2; powerMod: number; sourceCardId: string }> = [];
+  const result: Array<{ layer: 1 | 2; powerMod: number; symbolMod?: string; sourceCardId: string }> = [];
   for (const attached of target.attachedInstances) {
     if (isTargetImmuneToSourceCard(target, attached)) continue;
     if (attached.aiCompiledContinuousEffects?.length) continue;
@@ -303,6 +322,15 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
     if (attached.card.type === 'Magic' && attached.card.subtype === 'Modification' && (powerMod !== 0 || symbolMod)) {
       result.push({ layer: 1, powerMod, ...(symbolMod ? { symbolMod } : {}), sourceCardId: `aura-mod-${attached.instanceId}` });
     } else if (attached.card.type === 'Avatar' && !isCardAbilitiesBlanked(attached, state.turnNumber)) {
+      // CC01-014 ("วูตาตู"): while attached to an Avatar, sets host Symbol to {Symbol ผี} and grants POWER +3.
+      const isCc01014 =
+        attached.card.printId === 'CC01-014' ||
+        attached.card.printId.startsWith('CC01-014-') ||
+        /Avatar\s*ใบที่สวมใส่การ์ดใบนี้\s*จะถูกเปลี่ยน\s*Symbol\s*เป็น\s*\{\s*[Ss]ymbol\s+ผี\s*\}\s*POWER\s*ของ\s*Avatar\s*ที่สวมใส่\s*POWER\s*\+\s*3/i.test(text);
+      if (isCc01014) {
+        result.push({ layer: 1, powerMod: 3, symbolMod: 'ผี', sourceCardId: `aura-mod-${attached.instanceId}` });
+        continue;
+      }
       const equipBuff = text.match(/Avatar\s*(?:["“]?([^"”\s]+)["”]?\s*)?ที่สวม(?:ใส่)?(?:การ์ด|ใบ)?นี้\s*POWER\s*([+-])\s*(\d+)/u);
       if (equipBuff && (!equipBuff[1] || cardMatchesName(target, equipBuff[1]))) {
         const modVal = Number.parseInt(equipBuff[3], 10) * (equipBuff[2] === '-' ? -1 : 1);
@@ -336,8 +364,18 @@ function legacyAuras(state: GameState, sources: CardInstance[], target: CardInst
   const land = state.landMagicZone;
   if (land && !isTargetImmuneToSourceCard(target, land)) {
     const text = land.card.mainEffect ?? '';
+    // SD02-020 ("สมชาย ห้องเช่าถูกๆ") applies ONLY on attack declaration until end of battle,
+    // and SD07-019 ("เมืองลกเอี๋ยง") is handled authoritatively via cardTextContinuousEffects.
+    const isAttackOnlyOrParsedLand =
+      land.card.printId === 'SD02-020' ||
+      land.card.printId.startsWith('SD02-020-') ||
+      land.card.printId === 'SD07-019' ||
+      land.card.printId.startsWith('SD07-019-') ||
+      /ที่สั่งโจมตี\s*จนจบการต่อสู้นั้น/.test(text) ||
+      /หากบน\s*Avatar Zone\s*ฝ่ายเรามี\s*Avatar\s*4\s*สี\s*ขึ้นไป/.test(text);
     if (land.cardTextContinuousEffects?.length || land.aiCompiledContinuousEffects?.length ||
       land.card.printId === 'BT11-070' ||
+      isAttackOnlyOrParsedLand ||
       /ความสามารถ\s*ของการ์ดใบนี้จะเพิ่มขึ้นตามจำนวน\s*ต้นมะม่วง/.test(text) ||
       (text.includes('ต่อเนื่อง') && !land.registeredContinuousAbilities?.length)) return result;
     const powerMod = cardPowerMod(land);
@@ -487,10 +525,38 @@ function recalculatePlayer(state: GameState, player: PlayerState, sources: CardI
     }
     const derived = [...legacyAuras(state, applicableSources, target), ...typed, ...mangoDynamicMods]
       .sort((left, right) => left.layer - right.layer || left.sourceCardId.localeCompare(right.sourceCardId));
+    // BT01-020 / CC02-032 / ODY1-029 / PRMO-079 ("ศาลพระภูมิ"):
+    // Continuous: while an unblanked "ศาลพระภูมิ" is on Avatar Zone AND another {symbol ผี} Avatar
+    // (honoring live symbol changes such as CC01-014 วูตาตู) is on the same Avatar Zone,
+    // opponent cannot choose Avatar "ศาลพระภูมิ" as an attack target.
+    const isShrineProtectedTarget =
+      avatarZoneIds.has(target.instanceId) &&
+      cardMatchesName(target, 'ศาลพระภูมิ', false) &&
+      player.avatarZone.some(shrine => {
+        if (isCardAbilitiesBlanked(shrine, state.turnNumber)) return false;
+        const isShrineSource =
+          shrine.card.printId === 'BT01-020' ||
+          shrine.card.printId.startsWith('BT01-020-') ||
+          shrine.card.printId === 'CC02-032' ||
+          shrine.card.printId.startsWith('CC02-032-') ||
+          shrine.card.printId === 'ODY1-029' ||
+          shrine.card.printId.startsWith('ODY1-029-') ||
+          shrine.card.printId === 'PRMO-079' ||
+          shrine.card.printId.startsWith('PRMO-079-') ||
+          /ต่อเนื่อง\s+(?:ตราบเท่าที่|เมื่อ)มีการ์ด\s*Avatar\s*\{\s*[Ss]ymbol\s+ผี\s*\}\s*ใบอื่นบน\s*Avatar Zone\s*ฝ่ายเรา\s*อีกฝ่ายจะไม่สามารถเลือก\s*Avatar\s*["“]ศาลพระภูมิ["”]\s*เป็นเป้าหมาย(?:การ)?โจมตีได้/i.test(shrine.card.mainEffect ?? '');
+        if (!isShrineSource) return false;
+        return player.avatarZone.some(other =>
+          other.instanceId !== shrine.instanceId && avatarHasSymbol(other, 'ผี')
+        );
+      });
+    const nextAttackTargetPolicy = isShrineProtectedTarget
+      ? { ...(target.attackTargetPolicy ?? {}), cannotBeTargeted: true }
+      : target.attackTargetPolicy;
     return {
       ...target,
       layerModifiers: [...retained, ...derived],
       grantedKeywords: grantedKeywords.length ? grantedKeywords : undefined,
+      ...(nextAttackTargetPolicy ? { attackTargetPolicy: nextAttackTargetPolicy } : {}),
       ...(auraControlImmune ? { controlChangeImmune: true } : {}),
       attachedInstances: target.attachedInstances.map(recalculate)
     };

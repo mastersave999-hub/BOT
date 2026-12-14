@@ -282,7 +282,7 @@ function hasPrintedKeyword(mainEffect: string, keyword: string): boolean {
  * Checks if an Avatar has a specific keyword either printed or granted by attached Modification Magic / continuous auras.
  */
 export function avatarHasKeyword(avatar: CardInstance, keyword: string, turnNumber?: number): boolean {
-  if (turnNumber !== undefined && isCardAbilitiesBlanked(avatar, turnNumber)) return false;
+  if (isCardAbilitiesBlanked(avatar, turnNumber ?? Number.POSITIVE_INFINITY)) return false;
   if (hasPrintedKeyword(avatar.card.mainEffect || '', keyword)) return true;
   if (keyword === 'คู่หู' && /\[\s*Link\s+[^\]\n]+\]/i.test(avatar.card.mainEffect || '')) return true;
   if (avatar.attachedInstances?.some(att => {
@@ -551,6 +551,12 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'bt05_014_lancelot_juti': return `${source.name}: จุติ สอดแนม 2 ใบ → อัญเชิญ Avatar "อัศวินโต๊ะกลม" 1 ใบ (แดง: อัศวินโต๊ะกลมทุกใบ POWER +1 / ฟ้า: จั่ว 1 ใบ)`;
     case 'rm01_006_arthur_juti': return `${source.name}: จุติ ส่ง Modification "ดาบศักดิ์สิทธิ์" 2 ใบจาก Deck ลงนรก → อัญเชิญ Avatar "อัศวินโต๊ะกลม" 1 ใบจาก Deck แล้วสับ Deck`;
     case 'bt10_057_one_two_two': return `${source.name}: จั่วการ์ด 3 ใบ (ใช้เป็นใบแรกสุดของ Main Phase; ห้ามนำการ์ดจาก Deck ขึ้นมือด้วยความสามารถ Avatar/Magic/Construct และงดจั่วใน Draw Phase ถัดไปจนจบเทิร์นถัดไป)`;
+    case 'bt01_020_shrine_juti': return `${source.name}: จุติ อัญเชิญ Avatar {Symbol ผี} จากใน Deck 1 ใบ ลง Avatar Zone ฝ่ายเรา จากนั้นสับ Deck`;
+    case 'bt03_044_pee_shrine': return `${source.name}: อัญเชิญแบบ จุติ Avatar {Symbol ผี} ค่า Cost ไม่เกิน 4 จาก Deck ลง Avatar Zone ฝ่ายเรา แล้วสับ Deck`;
+    case 'cc01_007_end_street_juti': return `${source.name}: จุติ นำ Avatar "กุ่ย", "ฮอล" และ "นาย" จากในนรกอย่างละ 1 ใบ มาสวมใส่ให้ Avatar ใบนี้`;
+    case 'cc01_014_wutatu_equip': return `${source.name}: นำ Avatar ใบนี้จาก Avatar Zone ไปสวมใส่ให้ Avatar 1 ใบ บนสนามฝ่ายเรา (Symbol ผี, POWER +3)`;
+    case 'prmo_059_beam': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ → ทำลาย Avatar บนสนามฝ่ายตรงข้าม 1 ใบ`;
+    case 'sd02_016_very_fat_man': return `${source.name}: ส่ง Avatar "กุ่ย", "ฮอล" และ "นาย" อย่างละ 1 ใบลงนรก → ทำลาย Avatar ทุกใบบนสนามฝ่ายตรงข้าม`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -931,12 +937,10 @@ export function hasCompleteCardTextExecution(parsed: ReturnType<typeof parseCard
       (effect.kind !== 'schedule_avatar_destruction' && 'target' in effect && effect.target === 'selected_avatar')).length;
   return bindableTargets <= 1 && parsed.clauses.every(clause => {
     if (clause.unresolved.length > 0) return false;
-    if (clause.cost && clause.timing.mode !== 'ACTIVATED') return false;
-    // A plain Deck search needs a player deck choice the cast/trigger pipeline
-    // does not supply (unlike the deterministic Deck-or-Hell search and the
-    // Scout/Hell choice flows, which pause for an authorized choice).
-    if (clause.timing.mode !== 'ACTIVATED' && clause.effects.some(effect =>
-      effect.kind === 'search_deck_to_hand')) return false;
+    const handlerManagesCost = clause.effects.some(
+      effect => effect.kind === 'prmo_059_beam' || effect.kind === 'sd02_016_very_fat_man'
+    );
+    if (clause.cost && clause.timing.mode !== 'ACTIVATED' && !handlerManagesCost) return false;
     if (clause.effects.length > 0) return true;
     if (clause.recognizedInherentRule || clause.equipRestriction || clause.attachedEndPhaseReady ||
       clause.attachedPowerModifier !== undefined) return true;

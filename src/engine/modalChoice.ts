@@ -4,7 +4,7 @@ import { recomputeContinuousEffects } from './continuousEffects';
 import { runGameTransaction } from './gameTransaction';
 import { calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
 import { checkModificationEquip } from './equipLegality';
-import { preventTargeting } from './prevention';
+import { isCardImmuneToSourceSymbol, preventTargeting } from './prevention';
 import {
   advanceBt07027Resolution,
   applyKd01015DeckStep,
@@ -2990,6 +2990,379 @@ export function resolveModalChoice(
         };
       }
 
+      if (pending.kind === 'CC01_007_EVOLVE_HERO') {
+        const player = next.players[pending.playerId];
+        if (!player) return null;
+        if (chosenOption.index === 0) {
+          return {
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `${pending.sourceCardName}: ไม่เลือกอัญเชิญ "วีรบุรุษปากซอย"`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+        }
+        const chosenId = pending.optionCardIds?.[chosenOption.index];
+        const chosenZone = pending.optionZones?.[chosenOption.index];
+        const sourceId = pending.sourceCardInstanceId;
+        if (!chosenId || !chosenZone || !sourceId) return null;
+        const sourceAvatar = player.avatarZone.find(av => av.instanceId === sourceId);
+        const chosenCard = chosenZone === 'deck'
+          ? player.deck.find(c => c.instanceId === chosenId)
+          : player.hand.find(c => c.instanceId === chosenId);
+        if (!sourceAvatar || !chosenCard) return null;
+
+        const sentSource = moveCardBetweenZones(next, {
+          instanceId: sourceAvatar.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(sourceAvatar),
+          effectMove: true,
+          playerMandated: true,
+          cause: 'PLAYER_ACTION',
+          skipExitPrevention: true,
+          skipReplacement: true
+        });
+        if (!sentSource.ok) return null;
+        next = sentSource.state;
+
+        const summoned = moveCardBetweenZones(next, {
+          instanceId: chosenCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'avatarZone',
+          destinationPlayerId: pending.playerId,
+          effectMove: true,
+          cause: 'EFFECT'
+        });
+        if (!summoned.ok) return null;
+        next = summoned.state;
+
+        const ownerAfter = next.players[pending.playerId];
+        if (ownerAfter) {
+          let nextDeck = ownerAfter.deck;
+          if (chosenZone === 'deck') {
+            nextDeck = shuffleCardsDeterministic(
+              ownerAfter.deck,
+              `${next.id}:${next.turnNumber}:${next.eventLog.length}:cc01-007-evolve-shuffle:${chosenCard.instanceId}`
+            );
+            events.push({
+              type: 'DECK_SHUFFLED',
+              playerId: pending.playerId,
+              cardCount: nextDeck.length,
+              eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-007-evolve-shuffle`
+            });
+          }
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [pending.playerId]: {
+                ...ownerAfter,
+                deck: nextDeck,
+                avatarZone: ownerAfter.avatarZone.map(av =>
+                  av.instanceId === chosenCard.instanceId
+                    ? { ...av, controllerId: pending.playerId, isFaceUp: true, isRested: false, layerModifiers: [], attachedInstances: [] }
+                    : av
+                )
+              }
+            }
+          };
+        }
+        events.push({
+          type: 'AVATAR_SUMMONED',
+          instanceId: chosenCard.instanceId,
+          playerId: pending.playerId,
+          paidCost: true,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-007-evolve:${chosenCard.instanceId}`
+        });
+        postCommitJutiTarget = { playerId: pending.playerId, avatarInstanceId: chosenCard.instanceId };
+        next = recomputeContinuousEffects(next);
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `${pending.sourceCardName}: ส่งตัวเองลงนรก → อัญเชิญ จุติ "${chosenCard.card.name}" จาก${chosenZone === 'deck' ? ' Deck (แล้วสับ Deck)' : 'บนมือ'}`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
+      if (pending.kind === 'CC01_014_EQUIP_TARGET' || pending.kind === 'CC01_014_TRANSFER_TARGET') {
+        const player = next.players[pending.playerId];
+        const targetId = pending.optionCardIds?.[chosenOption.index];
+        const wutatuId = pending.sourceCardInstanceId;
+        if (!player || !targetId || !wutatuId) return null;
+        const fromZone = pending.kind === 'CC01_014_EQUIP_TARGET' ? 'avatarZone' : 'magicZone';
+        const wutatu = (fromZone === 'avatarZone' ? player.avatarZone : player.magicZone).find(
+          c => c.instanceId === wutatuId
+        );
+        const host = player.avatarZone.find(av => av.instanceId === targetId && av.instanceId !== wutatuId);
+        if (!wutatu || !host) return null;
+
+        const players = { ...next.players };
+        for (const oldAtt of wutatu.attachedInstances) {
+          const origOwnerId = getOriginalOwnerId(oldAtt);
+          const origOwner = players[origOwnerId] ?? player;
+          players[origOwner.id] = {
+            ...origOwner,
+            hell: [
+              ...origOwner.hell,
+              { ...oldAtt, controllerId: origOwner.id, isFaceUp: true, isRested: false, layerModifiers: [], attachedInstances: [] }
+            ]
+          };
+          events.push({
+            type: 'CARD_MOVED',
+            instanceId: oldAtt.instanceId,
+            ownerId: origOwner.id,
+            controllerId: origOwner.id,
+            from: fromZone,
+            to: 'hell',
+            actorId: pending.actorId,
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-014-old-att:${oldAtt.instanceId}`
+          });
+        }
+        const cleanWutatu: CardInstance = {
+          ...wutatu,
+          controllerId: pending.playerId,
+          isFaceUp: true,
+          isRested: false,
+          layerModifiers: [],
+          attachedInstances: []
+        };
+        const updatedOwner = players[pending.playerId];
+        players[pending.playerId] = {
+          ...updatedOwner,
+          ...(fromZone === 'magicZone'
+            ? { magicZone: updatedOwner.magicZone.filter(c => c.instanceId !== wutatuId) }
+            : {}),
+          avatarZone: updatedOwner.avatarZone
+            .filter(av => fromZone !== 'avatarZone' || av.instanceId !== wutatuId)
+            .map(av =>
+              av.instanceId === host.instanceId
+                ? { ...av, attachedInstances: [...av.attachedInstances, cleanWutatu] }
+                : av
+            )
+        };
+        events.push({
+          type: 'CARD_MOVED',
+          instanceId: wutatu.instanceId,
+          ownerId: getOriginalOwnerId(wutatu),
+          controllerId: pending.playerId,
+          from: fromZone,
+          to: 'avatarZone',
+          actorId: pending.actorId,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-014-attach:${wutatu.instanceId}:${host.instanceId}`
+        });
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: pending.kind === 'CC01_014_EQUIP_TARGET' ? 'cc01_014_wutatu_equip' : 'cc01_014_transfer',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:cc01-014-resolved:${host.instanceId}`
+        });
+        next = recomputeContinuousEffects({ ...next, players });
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `${pending.sourceCardName}: ${pending.kind === 'CC01_014_TRANSFER_TARGET' ? 'ย้ายไป' : ''}สวมใส่ให้ "${host.nameOverride ?? host.card.name}" (ได้รับ symbol ผี และ POWER +3)`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
+      if (pending.kind === 'PRMO_059_DISCARD_HAND') {
+        const player = next.players[pending.playerId];
+        const discardId = pending.optionCardIds?.[chosenOption.index];
+        if (!player || !discardId) return null;
+        const discardCard = player.hand.find(c => c.instanceId === discardId);
+        if (!discardCard) return null;
+
+        const discarded = moveCardBetweenZones(next, {
+          instanceId: discardCard.instanceId,
+          actorId: pending.actorId,
+          destination: 'hell',
+          destinationPlayerId: getOriginalOwnerId(discardCard),
+          effectMove: true,
+          playerMandated: true,
+          cause: 'PLAYER_ACTION',
+          skipExitPrevention: true,
+          skipReplacement: true
+        });
+        if (!discarded.ok) return null;
+        next = discarded.state;
+        events.push({
+          type: 'CARD_DISCARDED',
+          instanceId: discardCard.instanceId,
+          playerId: pending.playerId,
+          actorId: pending.actorId,
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:prmo-059-discard:${discardCard.instanceId}`
+        });
+
+        const sourceMagic = pending.sourceCardInstanceId
+          ? next.players[pending.playerId]?.magicZone.find(c => c.instanceId === pending.sourceCardInstanceId) ??
+            next.players[pending.playerId]?.hell.find(c => c.instanceId === pending.sourceCardInstanceId)
+          : undefined;
+        const sourceSymbol = sourceMagic ? (calculateEffectiveSymbol(sourceMagic) ?? sourceMagic.card.symbol ?? 'เทพ') : 'เทพ';
+
+        const oppAvatars = next.playerOrder
+          .filter(pid => pid !== pending.playerId)
+          .flatMap(pid => next.players[pid]?.avatarZone ?? []);
+
+        const preboundTarget = pending.targetAvatarId
+          ? oppAvatars.find(av => av.instanceId === pending.targetAvatarId)
+          : undefined;
+
+        if (preboundTarget) {
+          const targeting = preventTargeting(next, pending.actorId, preboundTarget.instanceId, 'Magic', sourceSymbol);
+          if (targeting.prevented) {
+            next = targeting.state;
+          } else if (!isCardImmuneToSourceSymbol(preboundTarget, sourceSymbol)) {
+            const destroyed = moveCardBetweenZones(next, {
+              instanceId: preboundTarget.instanceId,
+              actorId: pending.actorId,
+              destination: 'hell',
+              destinationPlayerId: getOriginalOwnerId(preboundTarget),
+              effectMove: true,
+              cause: 'EFFECT',
+              sourceCardName: pending.sourceCardName,
+              preventionContext: { sourceCardType: 'Magic', sourceCardSymbol: sourceSymbol }
+            });
+            if (!destroyed.ok) return null;
+            next = destroyed.state;
+          }
+          if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+            next = cleanupResolvingMagicToHell(next, pending.actorId, pending.sourceCardInstanceId);
+          }
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'prmo_059_beam',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:prmo-059-done:${preboundTarget.instanceId}`
+          });
+          next = recomputeContinuousEffects(next);
+          return {
+            ...next,
+            eventLog: [
+              ...next.eventLog,
+              {
+                timestamp: Date.now(),
+                type: 'EFFECT_RESOLVED',
+                description: `${pending.sourceCardName}: ทิ้ง "${discardCard.card.name}" และทำลาย "${preboundTarget.nameOverride ?? preboundTarget.card.name}"`,
+                actorId: pending.actorId
+              }
+            ]
+          };
+        }
+
+        if (oppAvatars.length === 0) {
+          if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+            next = cleanupResolvingMagicToHell(next, pending.actorId, pending.sourceCardInstanceId);
+          }
+          events.push({
+            type: 'EFFECT_RESOLVED',
+            actorId: pending.actorId,
+            effectKind: 'prmo_059_beam',
+            eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:prmo-059-no-target`
+          });
+          return recomputeContinuousEffects(next);
+        }
+
+        const optionCardIds: Record<number, string> = {};
+        const options = oppAvatars.map((av, idx) => {
+          optionCardIds[idx + 1] = av.instanceId;
+          return {
+            index: idx + 1,
+            label: `ทำลาย "${av.nameOverride ?? av.card.name}" (POWER ${calculateNetPower(av)})`,
+            legal: true
+          };
+        });
+        return {
+          ...next,
+          pendingModalChoice: {
+            kind: 'PRMO_059_DESTROY_TARGET',
+            actorId: pending.actorId,
+            playerId: pending.playerId,
+            authorizedViewerId: pending.authorizedViewerId,
+            sourceCardInstanceId: pending.sourceCardInstanceId,
+            sourceCardName: pending.sourceCardName,
+            cleanupMagicToHell: pending.cleanupMagicToHell,
+            promptLabel: `${pending.sourceCardName}: เลือกทำลาย Avatar ฝ่ายตรงข้าม 1 ใบ`,
+            options,
+            optionCardIds,
+            expectedRevision: nextRevision
+          }
+        };
+      }
+
+      if (pending.kind === 'PRMO_059_DESTROY_TARGET') {
+        const targetId = pending.optionCardIds?.[chosenOption.index];
+        if (!targetId) return null;
+        const targetAv = next.playerOrder
+          .filter(pid => pid !== pending.playerId)
+          .flatMap(pid => next.players[pid]?.avatarZone ?? [])
+          .find(av => av.instanceId === targetId);
+        if (!targetAv) return null;
+
+        const sourceMagic = pending.sourceCardInstanceId
+          ? next.players[pending.playerId]?.magicZone.find(c => c.instanceId === pending.sourceCardInstanceId) ??
+            next.players[pending.playerId]?.hell.find(c => c.instanceId === pending.sourceCardInstanceId)
+          : undefined;
+        const sourceSymbol = sourceMagic ? (calculateEffectiveSymbol(sourceMagic) ?? sourceMagic.card.symbol ?? 'เทพ') : 'เทพ';
+
+        const targeting = preventTargeting(next, pending.actorId, targetAv.instanceId, 'Magic', sourceSymbol);
+        if (targeting.prevented) {
+          next = targeting.state;
+        } else if (!isCardImmuneToSourceSymbol(targetAv, sourceSymbol)) {
+          const destroyed = moveCardBetweenZones(next, {
+            instanceId: targetAv.instanceId,
+            actorId: pending.actorId,
+            destination: 'hell',
+            destinationPlayerId: getOriginalOwnerId(targetAv),
+            effectMove: true,
+            cause: 'EFFECT',
+            sourceCardName: pending.sourceCardName,
+            preventionContext: { sourceCardType: 'Magic', sourceCardSymbol: sourceSymbol }
+          });
+          if (!destroyed.ok) return null;
+          next = destroyed.state;
+        }
+        if (pending.cleanupMagicToHell && pending.sourceCardInstanceId) {
+          next = cleanupResolvingMagicToHell(next, pending.actorId, pending.sourceCardInstanceId);
+        }
+        events.push({
+          type: 'EFFECT_RESOLVED',
+          actorId: pending.actorId,
+          effectKind: 'prmo_059_beam',
+          eventId: `${state.id}:${(state.gameEvents?.length ?? 0) + events.length}:prmo-059-destroy:${targetAv.instanceId}`
+        });
+        next = recomputeContinuousEffects(next);
+        return {
+          ...next,
+          eventLog: [
+            ...next.eventLog,
+            {
+              timestamp: Date.now(),
+              type: 'EFFECT_RESOLVED',
+              description: `${pending.sourceCardName}: ทำลาย "${targetAv.nameOverride ?? targetAv.card.name}"`,
+              actorId: pending.actorId
+            }
+          ]
+        };
+      }
+
       return null;
     },
     events,
@@ -3002,8 +3375,7 @@ export function resolveModalChoice(
     postCommitJutiTarget &&
     !finalState.pendingDeckChoice &&
     !finalState.pendingHellChoice &&
-    !finalState.pendingModalChoice &&
-    !finalState.reactionWindow
+    !finalState.pendingModalChoice
   ) {
     const liveAvatar = finalState.players[postCommitJutiTarget.playerId]?.avatarZone.find(
       (av: CardInstance) => av.instanceId === postCommitJutiTarget!.avatarInstanceId

@@ -349,15 +349,20 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
   const continuation = state.pendingChoiceContinuation;
   const deckOwner = state.players[pending.deckOwnerId];
   const selectableIds = pending.selectableInstanceIds ?? pending.candidateInstanceIds;
+  const scoreCandidate = (card: CardInstance): number =>
+    deckChoiceCandidateScore(card) +
+    (pending.summonWithJuti && parseCardAbility(card.card).hasJuti ? 25 : 0);
   const candidates = selectableIds
     .map(instanceId => deckOwner?.deck.find(card => card.instanceId === instanceId))
     .filter((card): card is CardInstance => !!card)
-    .sort((a, b) => deckChoiceCandidateScore(b) - deckChoiceCandidateScore(a));
-  const goodCount = candidates.filter(card => deckChoiceCandidateScore(card) > 0).length;
+    .sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
+  const goodCount = candidates.filter(card => scoreCandidate(card) > 0).length;
   const selectCount = Math.min(pending.maxSelect, candidates.length, Math.max(pending.minSelect, goodCount));
   const selected = candidates.slice(0, Math.max(0, selectCount)).map(card => card.instanceId);
   const selectedSet = new Set(selected);
   const unselectedIds = pending.candidateInstanceIds.filter(id => !selectedSet.has(id));
+  const wasJutiDeckSummon = Boolean(pending.summonWithJuti);
+  const beforeAvatarIds = new Set((state.players[pending.deckOwnerId]?.avatarZone ?? []).map(c => c.instanceId));
   const result = resolveDeckChoice(state, aiPlayerId, selected, pending.expectedRevision, {
     commandId: pending.commandId ?? `ai-deck-choice:${pending.expectedRevision}:${aiPlayerId}`,
     ...(pending.topOrderAllowed ? { topOrderIds: selected } : {}),
@@ -373,6 +378,20 @@ function resolveDeckChoiceForAi(state: GameState, aiPlayerId: string): AiStepOut
     : 'ไม่เลือกการ์ด';
   const logs = [`${state.players[aiPlayerId]?.name ?? aiPlayerId} เลือกการ์ดจาก ${pending.kind === 'SCOUT' ? 'Scout' : 'Deck Search'}: ${chosenNames}`];
   let resolvedState = result.state;
+  if (wasJutiDeckSummon && !resolvedState.pendingDeckChoice) {
+    const newlySummoned = (resolvedState.players[pending.deckOwnerId]?.avatarZone ?? []).filter(
+      c => !beforeAvatarIds.has(c.instanceId)
+    );
+    for (const summoned of newlySummoned) {
+      const parsed = parseCardAbility(summoned.card);
+      if (parsed.hasJuti) {
+        const targetId = parsed.needsTargetAvatar ? chooseAbilityTarget(resolvedState, pending.deckOwnerId, parsed) : undefined;
+        const jutiRes = executeCardAbility(resolvedState, pending.deckOwnerId, summoned, 'SUMMON_JUTI', targetId);
+        resolvedState = appendEventLog(recomputeContinuousAuras(jutiRes.state), jutiRes.logs, 'ABILITY', pending.deckOwnerId);
+        logs.push(...jutiRes.logs);
+      }
+    }
+  }
   if (!resolvedState.pendingDeckChoice && continuation?.kind === 'POST_SUMMON_COST_FOLLOWUP' && continuation.deferredSummonJuti) {
     const deferred = continuation.deferredSummonJuti;
     const deferredAvatar = resolvedState.players[continuation.actorId]?.avatarZone.find(c => c.instanceId === deferred.summonedInstanceId);
@@ -835,6 +854,41 @@ function resolveModalChoiceForAi(state: GameState, aiPlayerId: string): AiStepOu
         if (mag) return { opt, score: 600 + (mag.card.cost ?? 0) * 10 };
       }
       return { opt, score: 0 };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'CC01_007_EVOLVE_HERO' && legalOptions.length > 1) {
+    const deckOpt = legalOptions.find(opt => opt.index > 0 && pending.optionZones?.[opt.index] === 'deck');
+    const handOpt = legalOptions.find(opt => opt.index > 0 && pending.optionZones?.[opt.index] === 'hand');
+    chosen = deckOpt ?? handOpt ?? legalOptions[0];
+  } else if (
+    (pending.kind === 'CC01_014_EQUIP_TARGET' || pending.kind === 'CC01_014_TRANSFER_TARGET') &&
+    legalOptions.length > 1
+  ) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const ownAv = cardId ? state.players[aiPlayerId]?.avatarZone.find(c => c.instanceId === cardId) : undefined;
+      if (!ownAv) return { opt, score: -Infinity };
+      return { opt, score: (ownAv.isRested ? 0 : 100) + calculateNetPower(ownAv) * 10 + (ownAv.card.cost ?? 0) };
+    }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'PRMO_059_DISCARD_HAND' && legalOptions.length > 1) {
+    const context: CardValueContext = { state, aiPlayerId };
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const handCard = cardId ? state.players[aiPlayerId]?.hand.find(c => c.instanceId === cardId) : undefined;
+      return { opt, score: handCard ? endPhaseDiscardKeepScore(handCard, context) : Infinity };
+    }).sort((a, b) => a.score - b.score || a.opt.index - b.opt.index);
+    if (scored[0]) chosen = scored[0].opt;
+  } else if (pending.kind === 'PRMO_059_DESTROY_TARGET' && legalOptions.length > 1) {
+    const scored = legalOptions.map(opt => {
+      const cardId = pending.optionCardIds?.[opt.index];
+      const oppAv = cardId
+        ? state.playerOrder
+            .filter(pid => pid !== aiPlayerId)
+            .flatMap(pid => state.players[pid]?.avatarZone ?? [])
+            .find(c => c.instanceId === cardId)
+        : undefined;
+      return { opt, score: oppAv ? calculateNetPower(oppAv) * 20 + (oppAv.card.cost ?? 0) * 5 : -Infinity };
     }).sort((a, b) => b.score - a.score || a.opt.index - b.opt.index);
     if (scored[0]) chosen = scored[0].opt;
   }
@@ -2781,10 +2835,17 @@ export function runAiTurnStep(state: GameState, aiPlayerId: string): AiStepOutco
     const pending = state.pendingDestructionReplacement;
     const targetAvatar = ai.avatarZone.find(a => a.instanceId === pending.targetCardId);
     const targetPower = targetAvatar ? calculateNetPower(targetAvatar) : 0;
+    const context: CardValueContext = { state, aiPlayerId };
     const bestCandidate = [...pending.candidates].sort((a, b) => {
       const rank = (cand: typeof a) =>
-        cand.action === 'HALVE_BASE_POWER_REPLACEMENT' ? 0 : cand.sourceZone === 'hell' ? 0 : cand.sourceZone === 'attached' ? 1 : 2;
+        cand.action === 'HALVE_BASE_POWER_REPLACEMENT' ? 0 : cand.sourceZone === 'hell' ? 0 : cand.sourceZone === 'attached' || cand.sourceZone === 'hand' ? 1 : 2;
       if (rank(a) !== rank(b)) return rank(a) - rank(b);
+      if (a.sourceZone === 'hand' && b.sourceZone === 'hand') {
+        const aHand = ai.hand.find(c => c.instanceId === a.substituteInstanceId);
+        const bHand = ai.hand.find(c => c.instanceId === b.substituteInstanceId);
+        return (aHand ? endPhaseDiscardKeepScore(aHand, context) : Infinity) -
+          (bHand ? endPhaseDiscardKeepScore(bHand, context) : Infinity);
+      }
       const aCard = a.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === a.substituteInstanceId) : undefined;
       const bCard = b.sourceZone === 'avatarZone' ? ai.avatarZone.find(c => c.instanceId === b.substituteInstanceId) : undefined;
       return (aCard ? calculateNetPower(aCard) : 0) - (bCard ? calculateNetPower(bCard) : 0);

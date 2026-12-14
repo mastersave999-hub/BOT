@@ -19,7 +19,7 @@ import {
   validateAvatarZone
 } from './gameRules';
 import { canPayCost } from './gemPayment';
-import { calculateEffectiveSymbol, calculateNetPower, cardMatchesName } from './layers';
+import { calculateEffectiveSymbol, calculateNetPower, cardMatchesDelimitedName, cardMatchesName } from './layers';
 import { dispatchTriggersForEvent } from './triggerEngine';
 import type {
   Card,
@@ -259,6 +259,51 @@ export function hasOpponentAvatarOrMagicActionForGanesha(
   return false;
 }
 
+/**
+ * SD02-016 ("ระเบิดVery Fat Man"):
+ * Finds 3 distinct Avatar instances matching delimited "กุ่ย", "ฮอล", and "นาย" across
+ * controller's hand and/or Avatar Zone (preferring hand before Avatar Zone unless explicit preferredIds are supplied).
+ */
+export function findSd02016CostTriple(
+  state: GameState,
+  playerId: string,
+  preferredIds?: string[]
+): CardInstance[] | null {
+  const player = state.players[playerId];
+  if (!player) return null;
+  const allCandidates: CardInstance[] = [
+    ...player.hand.filter(c => c.card.type === 'Avatar'),
+    ...player.avatarZone.filter(c => c.card.type === 'Avatar')
+  ];
+  const pool = preferredIds && preferredIds.length === 3
+    ? preferredIds
+        .map(id => allCandidates.find(c => c.instanceId === id))
+        .filter((c): c is CardInstance => Boolean(c))
+    : allCandidates;
+  if (preferredIds && preferredIds.length === 3 && pool.length !== 3) return null;
+  const kuiList = pool.filter(c => cardMatchesDelimitedName(c, 'กุ่ย'));
+  const hallList = pool.filter(c => cardMatchesDelimitedName(c, 'ฮอล'));
+  const naiList = pool.filter(c => cardMatchesDelimitedName(c, 'นาย'));
+  for (const k of kuiList) {
+    for (const h of hallList) {
+      if (h.instanceId === k.instanceId) continue;
+      for (const n of naiList) {
+        if (n.instanceId === k.instanceId || n.instanceId === h.instanceId) continue;
+        return [k, h, n];
+      }
+    }
+  }
+  return null;
+}
+
+function isSd02016VeryFatManCard(card: Card): boolean {
+  return (
+    card.printId === 'SD02-016' ||
+    card.printId.startsWith('SD02-016-') ||
+    /ส่ง\s*Avatar\s*["“]กุ่ย["”]\s*,\s*["“]ฮอล["”]\s*และ\s*["“]นาย["”]\s*อย่างละ\s*1\s*ใบ/.test(card.mainEffect ?? '')
+  );
+}
+
 function getReactionTargetRequirement(card: Card): {
   requiresAvatarTarget: boolean;
   targetScope: 'ANY_AVATAR' | 'OWN_AVATAR' | 'OPPONENT_AVATAR' | 'NONE';
@@ -308,7 +353,8 @@ function getReactionTargetRequirement(card: Card): {
       effect.kind === 'bt07_061_end_show_bounce' ||
       effect.kind === 'sd06_014_go_monty' ||
       effect.kind === 'bt11_060_hijack_react' ||
-      effect.kind === 'cc01_045_shop_rule') ||
+      effect.kind === 'cc01_045_shop_rule' ||
+      effect.kind === 'sd02_016_very_fat_man') ||
       effects.some(effect => effect.kind === 'blank_avatar_abilities' && effect.targetScope === 'ALL_FIELD')) {
       return { requiresAvatarTarget: false, targetScope: 'NONE' };
     }
@@ -534,6 +580,11 @@ function hasRequiredBoardCondition(card: Card, state: GameState, playerId: strin
     }
     const { attacker, defender } = getBattleAvatars(state);
     if (!attacker && !defender) return false;
+  }
+
+  // SD02-016 ("ระเบิดVery Fat Man"): requires 3 distinct Avatars ("กุ่ย", "ฮอล", "นาย") across hand and/or Avatar Zone.
+  if (isSd02016VeryFatManCard(card)) {
+    if (!findSd02016CostTriple(state, playerId)) return false;
   }
 
   return true;
@@ -1333,7 +1384,7 @@ export function queueReactionCard(
   playerId: string,
   cardInstanceId: string,
   targetAvatarId?: string,
-  options?: { costAttachmentId?: string; costAvatarId?: string }
+  options?: { costAttachmentId?: string; costAvatarId?: string; costInstanceIds?: string[] }
 ): { ok: false; state: GameState; reason: string } | { ok: true; state: GameState } {
   const window = state.reactionWindow;
   if (!window || !isReactionWindowStructurallyValid(state)) {
@@ -1345,6 +1396,14 @@ export function queueReactionCard(
   if (!player || !sourceCard) return { ok: false, state, reason: 'The selected card is not in your hand.' };
   const eligibility = getReactionEligibility(state, playerId, sourceCard.card);
   if (!eligibility.eligible) return { ok: false, state, reason: eligibility.reason ?? 'This card is not eligible.' };
+
+  let sd02016CostTriple: CardInstance[] | null = null;
+  if (isSd02016VeryFatManCard(sourceCard.card)) {
+    sd02016CostTriple = findSd02016CostTriple(state, playerId, options?.costInstanceIds);
+    if (!sd02016CostTriple) {
+      return { ok: false, state, reason: 'ต้องมี Avatar "กุ่ย", "ฮอล" และ "นาย" อย่างละ 1 ใบ บนมือและ/หรือบนสนามเราเพื่อส่งลงนรกเป็น Cost' };
+    }
+  }
 
   const req = getReactionTargetRequirement(sourceCard.card);
   let selectedTargetId = req.defaultSourceTarget
@@ -1585,6 +1644,30 @@ export function queueReactionCard(
         nextState = dispatchTriggersForEvent(nextState, ev);
       }
     }
+  }
+  if (sd02016CostTriple) {
+    for (const costCard of sd02016CostTriple) {
+      const movedCost = moveCardBetweenZones(nextState, {
+        instanceId: costCard.instanceId,
+        actorId: playerId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(costCard),
+        effectMove: true,
+        cause: 'PLAYER_ACTION',
+        skipExitPrevention: true,
+        skipReplacement: true,
+        sourceCardName: sourceCard.card.name
+      });
+      if (!movedCost.ok) {
+        return { ok: false, state, reason: `ไม่สามารถส่ง "${costCard.card.name}" ลงนรกเป็น Cost ของ "${sourceCard.card.name}" ได้` };
+      }
+      nextState = movedCost.state;
+    }
+    const costPaidMarker = `sd02-016-cost-paid:${window.id}:${sourceCard.instanceId}`;
+    nextState = recomputeContinuousEffects({
+      ...nextState,
+      triggerUsage: [...(nextState.triggerUsage ?? []), costPaidMarker]
+    });
   }
   return { ok: true, state: nextState };
 }

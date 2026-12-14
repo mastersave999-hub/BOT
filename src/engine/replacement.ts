@@ -148,6 +148,29 @@ export function findDestructionReplacementCandidates(
     });
   }
 
+  // 1d. BT05-001 / RM01-001 ("กุ่ย นักเอาตัวรอด"):
+  // "พอดี (จะได้รับความสามารถดังต่อไปนี้เมื่อ Avatar ใบนี้ถูกอัญเชิญมาด้วยการทิ้ง Gem พอดีกับ Cost เท่านั้น)
+  //  สั่งใช้ เมื่อ Avatar ใบนี้จะถูกทำลาย ทิ้งการ์ดบนมือ 1 ใบ : การ์ดใบนี้จะไม่ถูกทำลาย"
+  if (
+    !isCardAbilitiesBlanked(targetCard, state.turnNumber) &&
+    targetCard.summonedWithExactGem === true &&
+    (targetCard.card.printId === 'BT05-001' ||
+      targetCard.card.printId.startsWith('BT05-001-') ||
+      targetCard.card.printId === 'RM01-001' ||
+      targetCard.card.printId.startsWith('RM01-001-') ||
+      /พอดี[\s\S]*เมื่อ\s*Avatar\s*ใบนี้จะถูกทำลาย\s*ทิ้งการ์ดบนมือ\s*1\s*ใบ\s*:\s*การ์ดใบนี้จะไม่ถูกทำลาย/.test(targetCard.card.mainEffect ?? ''))
+  ) {
+    for (const handCard of controller.hand) {
+      candidates.push({
+        substituteInstanceId: handCard.instanceId,
+        sourceZone: 'hand',
+        hostInstanceId: targetCard.instanceId,
+        label: `ทิ้ง "${handCard.card.name}" จากมือ เพื่อให้ "${targetCard.card.name}" ไม่ถูกทำลาย (พอดี)`,
+        action: 'DISCARD_HAND_REPLACEMENT'
+      });
+    }
+  }
+
   // 2. Field Avatar substitutes (e.g. โอตะ for ไอดอล, BT05-038 ผู้โดยสาร Super Air for เครื่องบิน Super Air)
   for (const ally of controller.avatarZone) {
     if (ally.instanceId === targetCard.instanceId) continue;
@@ -313,6 +336,61 @@ export function resolveDestructionReplacement(
       ok: true,
       state: recomputeContinuousEffects(nextState),
       reason: `${targetAvatar.card.name}: ปรับ POWER ตั้งต้นลงครึ่งหนึ่ง (${currentBase} → ${halfBase}) แทนการถูกทำลาย`
+    };
+  }
+
+  if (candidate.action === 'DISCARD_HAND_REPLACEMENT' && candidate.sourceZone === 'hand') {
+    const controller = baseState.players[playerId];
+    if (!controller) {
+      return { ok: false, state, reason: 'Controller does not exist' };
+    }
+    const targetAvatar = controller.avatarZone.find(a => a.instanceId === pending.targetCardId);
+    const handCard = controller.hand.find(c => c.instanceId === candidate.substituteInstanceId);
+    if (!targetAvatar || !handCard) {
+      return { ok: false, state, reason: 'Target Avatar or selected hand card is no longer available' };
+    }
+    const movedDiscard = moveCardBetweenZones(
+      { ...baseState, stateRevision: pending.expectedRevision },
+      {
+        instanceId: handCard.instanceId,
+        actorId: playerId,
+        destination: 'hell',
+        destinationPlayerId: getOriginalOwnerId(handCard),
+        effectMove: true,
+        cause: 'PLAYER_ACTION',
+        skipExitPrevention: true,
+        skipReplacement: true
+      }
+    );
+    if (!movedDiscard.ok) return movedDiscard;
+    const discardedState = appendGameEvents(
+      {
+        ...movedDiscard.state,
+        stateRevision: pending.expectedRevision + 1,
+        eventLog: [
+          ...movedDiscard.state.eventLog,
+          {
+            timestamp: Date.now(),
+            type: 'DESTRUCTION_REPLACED',
+            description: `${targetAvatar.card.name} (พอดี): ทิ้ง "${handCard.card.name}" จากมือ 1 ใบ → ไม่ถูกทำลาย`,
+            actorId: playerId
+          }
+        ]
+      },
+      [
+        {
+          type: 'CARD_DISCARDED',
+          instanceId: handCard.instanceId,
+          playerId,
+          actorId: playerId,
+          eventId: `${baseState.id}:${movedDiscard.state.gameEvents?.length ?? 0}:bt05-001-discard-replace:${handCard.instanceId}`
+        }
+      ]
+    );
+    return {
+      ok: true,
+      state: recomputeContinuousEffects(discardedState),
+      reason: `${targetAvatar.card.name} (พอดี): ทิ้ง "${handCard.card.name}" จากมือ → ไม่ถูกทำลาย`
     };
   }
 

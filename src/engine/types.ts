@@ -215,6 +215,8 @@ export interface CardInstance {
   summonedByCardName?: string;
   /** Tracks the source card type that summoned this Avatar (e.g. 'Avatar' for BT05-004 Tristan). */
   summonedByCardType?: CardType;
+  /** True when this Avatar was summoned by discarding GEM exactly equal to its Cost ("พอดี", e.g. BT05-001 กุ่ย นักเอาตัวรอด). */
+  summonedWithExactGem?: boolean;
   /** Permanent field base-POWER bonus ("กัล มนุษย์ดาว R18"); cleared upon leaving the field. */
   basePowerMod?: number;
   /** Turn through which this field Avatar's abilities are blanked ("เชาว์ปัญญาลิง" / "ตัดเน็ต"). */
@@ -517,10 +519,10 @@ export interface PendingExitPrevention {
 
 export interface DestructionReplacementCandidate {
   substituteInstanceId: string;
-  sourceZone: 'avatarZone' | 'constructZone' | 'attached' | 'hell';
+  sourceZone: 'avatarZone' | 'constructZone' | 'attached' | 'hell' | 'hand';
   hostInstanceId?: string;
   label: string;
-  action: 'SEND_SUBSTITUTE_TO_HELL' | 'REDIRECT_TARGET' | 'EQUIP_FROM_HELL_REPLACEMENT' | 'HALVE_BASE_POWER_REPLACEMENT';
+  action: 'SEND_SUBSTITUTE_TO_HELL' | 'REDIRECT_TARGET' | 'EQUIP_FROM_HELL_REPLACEMENT' | 'HALVE_BASE_POWER_REPLACEMENT' | 'DISCARD_HAND_REPLACEMENT';
   redirectDestination?: 'magicZone' | 'hand' | 'darkDimension';
 }
 
@@ -732,7 +734,12 @@ export interface PendingModalChoice {
     | 'CC03_042_SELECT_AVATAR_1'
     | 'CC03_042_SELECT_AVATAR_2'
     | 'BT05_004_TRISTAN_DESTROY'
-    | 'BT08_059_CLARENT_DESTROY_MAGIC';
+    | 'BT08_059_CLARENT_DESTROY_MAGIC'
+    | 'CC01_007_EVOLVE_HERO'
+    | 'CC01_014_EQUIP_TARGET'
+    | 'CC01_014_TRANSFER_TARGET'
+    | 'PRMO_059_DISCARD_HAND'
+    | 'PRMO_059_DESTROY_TARGET';
   playerId: string;
   actorId: string;
   authorizedViewerId: string;
@@ -745,6 +752,8 @@ export interface PendingModalChoice {
   cleanupMagicToHell?: boolean;
   hellTargetId?: string;
   deckTargetId?: string;
+  /** Pre-selected target Avatar instanceId carried across multi-step modals (e.g. PRMO-059 discard -> destroy). */
+  targetAvatarId?: string;
   /** CC01-045 chosen branch when selecting a field target in step 2. */
   shopRuleAction?: 'SEND_OPPONENT_TO_HELL' | 'RETURN_FIELD_TO_DECK_SHUFFLE';
   /** BT02-043 ("ฉุบสั่งตาย") RPS metadata; rpsCasterChoice is redacted from non-authorized viewers in multiplayer. */
@@ -754,6 +763,8 @@ export interface PendingModalChoice {
   rpsRound?: number;
   /** Optional map of option index -> card instanceId (e.g. CC03-044 hand summon selection; redacted for non-authorized viewers). */
   optionCardIds?: Record<number, string>;
+  /** Optional map of option index -> source zone ('hand' | 'deck') for mixed-zone choices (e.g. CC01-007 evolve; redacted for non-authorized viewers). */
+  optionZones?: Record<number, 'hand' | 'deck'>;
 }
 
 export type PendingChoiceContinuation =
