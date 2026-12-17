@@ -1,5 +1,5 @@
 import type { CardInstance } from './types';
-import { avatarHasColor, avatarHasSymbol, cardMatchesName } from './layers';
+import { avatarHasColor, avatarHasSymbol, cardMatchesDelimitedName, cardMatchesName } from './layers';
 
 export interface GemPaymentOptions {
   /** InstanceIds whose Gem is treated as ไร้สี (colorless) by an active continuous aura (e.g. "สภาแบงค์" BT06-061). */
@@ -65,6 +65,15 @@ function resolveConditionalCostGemOverride(
         : rawColor.replace(/^สี/, '');
       return { gem: Math.max(0, gemValue), color: normalizedColor };
     }
+  }
+  // BT09-012 / BT09-013 / BT09-014 ("กุ่ย/ฮอล/นาย หน้าตาดี"):
+  // "#สามารถใช้การ์ดใบนี้เป็น Cost ในการอัญเชิญ Avatar "กุ่ย" , "ฮอล" หรือ "นาย" ได้โดยที่จะถือว่าเป็น Gem ไร้สี"
+  if (
+    targetCard.card.type === 'Avatar' &&
+    /#\s*สามารถใช้การ์ดใบนี้เป็น(?:ค่า)?\s*Cost\s*ในการอัญเชิญ\s*Avatar\s*["“]กุ่ย["”]\s*,?\s*["“]ฮอล["”]\s*หรือ\s*["“]นาย["”]\s*ได้โดยที่จะถือว่าเป็น\s*Gem\s*ไร้สี/iu.test(text) &&
+    ['กุ่ย', 'ฮอล', 'นาย'].some(name => cardMatchesDelimitedName(targetCard, name))
+  ) {
+    return { gem: Math.max(0, paymentCard.card.gem ?? 0), color: 'ไร้สี' };
   }
   return null;
 }

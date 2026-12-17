@@ -3,7 +3,7 @@ import { appendGameEvents, type GameEvent } from './gameEvents';
 import { isCardAbilitiesBlanked, recomputeContinuousEffects } from './continuousEffects';
 import { preventDestruction } from './prevention';
 import { validateGemPayment, type GemPaymentOptions } from './gemPayment';
-import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesName, symbolMatches } from './layers';
+import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveCost, calculateEffectiveSymbol, cardMatchesDelimitedName, cardMatchesName, symbolMatches } from './layers';
 import { abortCombatIfParticipantsMissing } from './combatEngine';
 import { findDestructionReplacementCandidates, findMandatoryDestructionRedirect } from './replacement';
 
@@ -152,6 +152,21 @@ export function getEffectiveCost(
       if (matched) {
         cost = Math.max(0, cost + mod.delta);
       }
+    }
+    // BT12-007 ("นาย นักเวทย์"): Cost -1 while own Avatar Zone has "กุ่ย", and Cost -1 while own Avatar Zone has "ฮอล".
+    const mainEffect = card.card.mainEffect ?? '';
+    const ownAvatars = state.players[playerId]?.avatarZone ?? [];
+    if (
+      /ถ้าเรามี\s+Avatar\s*["“]กุ่ย["”]\s*อยู่บนสนาม\s+ค่า\s+Cost\s+ของการ์ดใบนี้บนมือ\s*-\s*1/u.test(mainEffect) &&
+      ownAvatars.some(av => cardMatchesDelimitedName(av, 'กุ่ย'))
+    ) {
+      cost = Math.max(0, cost - 1);
+    }
+    if (
+      /ถ้าเรามี\s+Avatar\s*["“]ฮอล["”]\s*อยู่บนสนาม\s+ค่า\s+Cost\s+ของการ์ดใบนี้บนมือ\s*-\s*1/u.test(mainEffect) &&
+      ownAvatars.some(av => cardMatchesDelimitedName(av, 'ฮอล'))
+    ) {
+      cost = Math.max(0, cost - 1);
     }
   }
   if (options.magicZoneDiscount && options.magicZoneDiscount > 0) {
@@ -740,7 +755,7 @@ export function validateGameState(state: GameState): string | null {
     if (!player || !state.players[pending.actorId] || !state.players[pending.authorizedViewerId] ||
       !['recover_from_hell', 'summon_from_hell', 'banish_from_hell', 'equip_from_hell_to_self'].includes(pending.effectKind) ||
       !['Avatar', 'Construct', 'Magic', 'ANY'].includes(pending.cardType) ||
-      !['deck_top', 'deck_bottom', 'hand', 'banish', 'avatarZone', 'magicZone', 'attach_to_avatar'].includes(pending.destination) ||
+      !['deck_top', 'deck_bottom', 'deck_shuffle', 'hand', 'banish', 'avatarZone', 'magicZone', 'attach_to_avatar'].includes(pending.destination) ||
       (pending.destinationPlayerId !== undefined && !state.players[pending.destinationPlayerId]) ||
       (pending.destination === 'avatarZone' && (pending.effectKind !== 'summon_from_hell' || pending.cardType !== 'Avatar')) ||
       (pending.effectKind === 'summon_from_hell' && pending.destination !== 'avatarZone') ||

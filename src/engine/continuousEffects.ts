@@ -1,5 +1,5 @@
 import type { CardInstance, ContinuousPowerEffect, GameState, PlayerState, PreventionShield } from './types';
-import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard, symbolMatches } from './layers';
+import { avatarHasColor, avatarHasSymbol, calculateEffectiveColor, calculateEffectiveSymbol, cardMatchesDelimitedName, cardMatchesName, getEffectiveColors, hasOneForAllEquipped, isBt12042AttackRestrictedCard, symbolMatches } from './layers';
 import {
   buildBt11064NatActivatedClause,
   hasControlChangeImmunityText,
@@ -164,6 +164,7 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
       !effect.targetSymbols?.length &&
       !effect.targetNameIncludes &&
       !effect.targetExactNames?.length &&
+      !effect.targetDelimitedNames?.length &&
       effect.targetController !== 'OPPONENT' &&
       effect.targetController !== 'ANY'
     );
@@ -188,11 +189,17 @@ function isEffectTarget(state: GameState, source: CardInstance, effect: Continuo
     targetSymbols.length > 0 && !targetSymbols.some(symbol => symbolMatches(calculateEffectiveSymbol(target), symbol))) return false;
   if (effect.targetNameIncludes && !cardMatchesName(target, effect.targetNameIncludes, false)) return false;
   if (effect.targetExactNames?.length && !effect.targetExactNames.some(name => cardMatchesName(target, name, true))) return false;
+  if (effect.targetDelimitedNames?.length && !effect.targetDelimitedNames.some(name => cardMatchesDelimitedName(target, name))) return false;
   // "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี "X"": the aura lives only while that named
   // ally is on the source controller's Avatar Zone (คุณเก่งพลังช้าง / ทนายกิ๊บ / ทนายเตะปาก).
   if (effect.requiresAllyNamed) {
     const allyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
       state.players[playerId]?.avatarZone.some(ally => cardMatchesName(ally, effect.requiresAllyNamed!, false)));
+    if (!allyPresent) return false;
+  }
+  if (effect.requiresAllyDelimitedName) {
+    const allyPresent = state.playerOrder.some(playerId => playerId === source.controllerId &&
+      state.players[playerId]?.avatarZone.some(ally => cardMatchesDelimitedName(ally, effect.requiresAllyDelimitedName!)));
     if (!allyPresent) return false;
   }
   if (effect.requiresOtherAllyNamed) {

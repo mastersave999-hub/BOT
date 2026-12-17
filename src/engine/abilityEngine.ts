@@ -557,6 +557,10 @@ function describeCardTextEffect(source: Card, effect: EffectDefinition): string 
     case 'cc01_014_wutatu_equip': return `${source.name}: นำ Avatar ใบนี้จาก Avatar Zone ไปสวมใส่ให้ Avatar 1 ใบ บนสนามฝ่ายเรา (Symbol ผี, POWER +3)`;
     case 'prmo_059_beam': return `${source.name}: ทิ้งการ์ดบนมือ 1 ใบ → ทำลาย Avatar บนสนามฝ่ายตรงข้าม 1 ใบ`;
     case 'sd02_016_very_fat_man': return `${source.name}: ส่ง Avatar "กุ่ย", "ฮอล" และ "นาย" อย่างละ 1 ใบลงนรก → ทำลาย Avatar ทุกใบบนสนามฝ่ายตรงข้าม`;
+    case 'bt09_012_handsome_kui_juti': return `${source.name}: พอดี จุติ สอดแนม 7 ใบ → เลือก Avatar "วีรบุรุษ" Cost 6 1 ใบขึ้นมือ และนำการ์ดที่เหลือกลับเข้า Deck แล้วสับ`;
+    case 'bt09_013_handsome_hall_juti': return `${source.name}: พอดี จุติ นำ Avatar "วีรบุรุษ" Cost 6 1 ใบจากนรกกลับเข้า Deck แล้วสับ จากนั้นจั่วการ์ด 1 ใบ`;
+    case 'bt09_014_handsome_nai_juti': return `${source.name}: พอดี จุติ อัญเชิญ Avatar "กุ่ย" หรือ "ฮอล" 1 ใบจากนรกฝ่ายเราลง Avatar Zone`;
+    case 'ody1_026_ricky_friend_juti': return `${source.name}: จุติ นำการ์ดชื่อ "กุ่ย", "ฮอล" หรือ "นาย" สูงสุด 3 ใบจากนรกกลับเข้า Deck แล้วสับ จากนั้นจั่วการ์ด 1 ใบ`;
     default: return `${source.name}: ผลของการ์ดทำงานแล้ว`;
   }
 }
@@ -678,8 +682,14 @@ export function executeCardAbility(
           return clause.timing.mode !== 'ACTIVATED' && clause.timing.event !== 'AVATAR_DESTROYED';
         case 'LAND_MAGIC':
           return clause.timing.mode !== 'ACTIVATED';
-        case 'SUMMON_JUTI':
-          return clause.timing.mode !== 'ACTIVATED' && clause.timing.event === 'AVATAR_SUMMONED';
+        case 'SUMMON_JUTI': {
+          if (clause.timing.mode === 'ACTIVATED' || clause.timing.event !== 'AVATAR_SUMMONED') return false;
+          if (clause.timing.requiresExactGemPaid) {
+            const liveSource = state.players[actorId]?.avatarZone.find(c => c.instanceId === sourceCard.instanceId) ?? sourceCard;
+            if (liveSource.summonedWithExactGem !== true) return false;
+          }
+          return true;
+        }
         case 'LAST_WORDS':
           return clause.timing.mode !== 'ACTIVATED' && clause.timing.event === 'AVATAR_DESTROYED';
         case 'ON_ATTACK':

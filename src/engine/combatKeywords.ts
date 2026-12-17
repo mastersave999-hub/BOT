@@ -513,6 +513,12 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
     ['กุ่ย', 'ฮอล', 'นาย'].some(name => cardMatchesDelimitedName(found.avatar, name))
     ? state.landMagicZone
     : null;
+  // BT12-020 ("ฮอล นักบวช"): when attacking and own Avatar Zone has delimited "กุ่ย" or "นาย", POWER +2 until End of Turn.
+  const bt12020AttackBuff = !isCardAbilitiesBlanked(found.avatar, state.turnNumber) &&
+    (found.avatar.card.printId === 'BT12-020' ||
+      found.avatar.card.printId.startsWith('BT12-020-') ||
+      /อัตโนมัติ\s+เมื่อ\s+Avatar\s+ใบนี้\s+โจมตี\s+หรือ\s+ใช้ความสามารถ\s+สามัคคี\s+และบน\s+Avatar\s+Zone\s+เรามี\s*["“]กุ่ย["”]\s*หรือ\s*["“]นาย["”]\s*:\s*Avatar\s+ใบนี้\s+POWER\s*\+\s*2\s+จนจบเทิร์น/u.test(found.avatar.card.mainEffect ?? '')) &&
+    player.avatarZone.some(av => cardMatchesDelimitedName(av, 'กุ่ย') || cardMatchesDelimitedName(av, 'นาย'));
   const avatarZone = player.avatarZone.map(avatar => avatar.instanceId === attackerId
     // The suppression must block our NEXT wake (our next turn's Draw Phase),
     // so it is stamped with that turn number, not the attack turn.
@@ -520,7 +526,7 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
         ...avatar,
         isRested: true,
         ...applyAttackReadySuppress(avatar, state.turnNumber + state.playerOrder.length),
-        ...(hasBt06056 || sd02020Land
+        ...(hasBt06056 || sd02020Land || bt12020AttackBuff
           ? {
               layerModifiers: [
                 ...avatar.layerModifiers,
@@ -529,6 +535,9 @@ export function declareAttack(state: GameState, attackerId: string, target?: Att
                   : []),
                 ...(sd02020Land
                   ? [{ layer: 4 as const, powerMod: 2, sourceCardId: `sd02-020-attack:${sd02020Land.instanceId}:${avatar.instanceId}`, expiresAt: 'END_OF_BATTLE' as const }]
+                  : []),
+                ...(bt12020AttackBuff
+                  ? [{ layer: 4 as const, powerMod: 2, sourceCardId: `bt12-020-attack:${avatar.instanceId}:${state.turnNumber}:${state.eventLog.length}`, expiresAt: 'END_OF_TURN' as const }]
                   : [])
               ]
             }
@@ -611,9 +620,38 @@ export function payCombatKeyword(state: GameState, attackerId: string, helperId:
   if (isAvatarLockedByArthurThisTurn(state, helper.playerId, helper.avatar)) return null;
   if (keyword === 'สามัคคี' && isUnityBlockedByConstruct(state, attacker.playerId)) return null;
   if (!avatarHasKeyword(helper.avatar, keyword, state.turnNumber)) return null;
-  const amount = calculateNetPower(helper.avatar) + (keyword === 'แทงหลัง' ? 1 : 0);
+  // BT12-020 ("ฮอล นักบวช"): when using สามัคคี and own Avatar Zone has delimited "กุ่ย" or "นาย",
+  // gains POWER +2 until End of Turn BEFORE contributing POWER to the attacking Avatar.
+  const bt12020UniteBuff = keyword === 'สามัคคี' &&
+    !isCardAbilitiesBlanked(helper.avatar, state.turnNumber) &&
+    (helper.avatar.card.printId === 'BT12-020' ||
+      helper.avatar.card.printId.startsWith('BT12-020-') ||
+      /อัตโนมัติ\s+เมื่อ\s+Avatar\s+ใบนี้\s+โจมตี\s+หรือ\s+ใช้ความสามารถ\s+สามัคคี\s+และบน\s+Avatar\s+Zone\s+เรามี\s*["“]กุ่ย["”]\s*หรือ\s*["“]นาย["”]\s*:\s*Avatar\s+ใบนี้\s+POWER\s*\+\s*2\s+จนจบเทิร์น/u.test(helper.avatar.card.mainEffect ?? '')) &&
+    (state.players[helper.playerId]?.avatarZone ?? []).some(av =>
+      cardMatchesDelimitedName(av, 'กุ่ย') || cardMatchesDelimitedName(av, 'นาย')
+    );
+  const boostedHelper: CardInstance = bt12020UniteBuff
+    ? {
+        ...helper.avatar,
+        layerModifiers: [
+          ...helper.avatar.layerModifiers,
+          {
+            layer: 4 as const,
+            powerMod: 2,
+            sourceCardId: `bt12-020-unite:${helper.avatar.instanceId}:${state.turnNumber}:${state.eventLog.length}`,
+            expiresAt: 'END_OF_TURN' as const
+          }
+        ]
+      }
+    : helper.avatar;
+  const amount = calculateNetPower(boostedHelper) + (keyword === 'แทงหลัง' ? 1 : 0);
   const players = { ...state.players };
-  players[helper.playerId] = { ...players[helper.playerId], avatarZone: players[helper.playerId].avatarZone.map(avatar => avatar.instanceId === helperId ? { ...avatar, isRested: true } : avatar) };
+  players[helper.playerId] = {
+    ...players[helper.playerId],
+    avatarZone: players[helper.playerId].avatarZone.map(avatar =>
+      avatar.instanceId === helperId ? { ...boostedHelper, isRested: true } : avatar
+    )
+  };
   players[attacker.playerId] = { ...players[attacker.playerId], avatarZone: players[attacker.playerId].avatarZone.map(avatar => avatar.instanceId === attackerId ? {
     ...avatar, layerModifiers: [...avatar.layerModifiers, { layer: 4, powerMod: amount, sourceCardId: `${keyword}:${helperId}`, expiresAt: 'END_OF_BATTLE' }]
   } : avatar) };

@@ -133,8 +133,12 @@ export interface ContinuousPowerEffect {
   excludeSelf?: boolean;
   /** Exact name whitelist (e.g. เลอติ๊ก / เลอร์ติ๊ก เด็กไม่ชอบแดรคคูลา for BT08-010). */
   targetExactNames?: string[];
+  /** Delimited word-boundary name whitelist (e.g. "กุ่ย", "ฮอล", "นาย" on CC02-026/BT02-014 ซันนี่). */
+  targetDelimitedNames?: string[];
   /** ต่อเนื่อง "ตราบเท่าที่ Avatar Zone ฝ่ายเรามี \"X\" ใบอื่น": requires a DIFFERENT ally on own Avatar Zone. */
   requiresOtherAllyNamed?: string;
+  /** ต่อเนื่อง "ถ้าบน Avatar Zone เรามี \"X\"" with delimited word-boundary matching (e.g. BT12-038 กุ่ย พาลาดิน). */
+  requiresAllyDelimitedName?: string;
   /** ต่อเนื่อง "จะถือว่ามีชื่อว่า X ด้วย": additional effective names while active on field (BT11-033). */
   additionalNames?: string[];
 }

@@ -390,7 +390,11 @@ export type EffectDefinition =
   | { kind: 'cc01_007_end_street_juti'; playerId: string; sourceInstanceId: string }
   | { kind: 'cc01_014_wutatu_equip'; playerId: string; sourceInstanceId: string; targetId?: string }
   | { kind: 'prmo_059_beam'; playerId: string; sourceInstanceId?: string; costInstanceId?: string; targetId?: string }
-  | { kind: 'sd02_016_very_fat_man'; playerId: string; sourceInstanceId?: string; costInstanceIds?: string[] };
+  | { kind: 'sd02_016_very_fat_man'; playerId: string; sourceInstanceId?: string; costInstanceIds?: string[] }
+  | { kind: 'bt09_012_handsome_kui_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'bt09_013_handsome_hall_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'bt09_014_handsome_nai_juti'; playerId: string; sourceInstanceId?: string }
+  | { kind: 'ody1_026_ricky_friend_juti'; playerId: string; sourceInstanceId?: string };
 
 export type EffectPlanStep = { kind: 'cost'; cost: EffectCost } | { kind: 'effect'; effect: EffectDefinition };
 
@@ -12058,6 +12062,203 @@ const defaultHandlers: Record<EffectDefinition['kind'], EffectHandler> = {
         }
       ]
     });
+  },
+  bt09_012_handsome_kui_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt09_012_handsome_kui_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceId = effect.sourceInstanceId ?? plan.sourceInstanceId;
+    const sourceCard = sourceId ? (player.avatarZone.find(c => c.instanceId === sourceId) ?? findAnyCardInState(state, sourceId)) : undefined;
+    if (sourceCard && sourceCard.summonedWithExactGem !== true) {
+      return state;
+    }
+    const scoutCount = Math.min(7, player.deck.length);
+    if (scoutCount === 0) return state;
+    const topCards = player.deck.slice(0, scoutCount);
+    const deckToHandLocked = isDeckToHandLockedByEffect(state, effect.playerId, resolvePlanSourceType(state, plan));
+    const selectableInstanceIds = deckToHandLocked
+      ? []
+      : topCards
+          .filter(card =>
+            card.card.type === 'Avatar' &&
+            cardMatchesName(card, 'วีรบุรุษ', false) &&
+            (card.card.cost ?? 0) === 6
+          )
+          .map(card => card.instanceId);
+    const scouted = scoutCards(state, effect.playerId, scoutCount, {
+      viewerId: plan.actorId,
+      destination: 'hand',
+      minSelect: 0,
+      maxSelect: selectableInstanceIds.length > 0 ? 1 : 0,
+      selectableInstanceIds,
+      unselectedDeckPosition: 'shuffle',
+      scoutSourceName: sourceCard?.card.name ?? 'กุ่ย หน้าตาดี'
+    });
+    return scouted.ok ? scouted.state : state;
+  },
+  bt09_013_handsome_hall_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt09_013_handsome_hall_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceId = effect.sourceInstanceId ?? plan.sourceInstanceId;
+    const sourceCard = sourceId ? (player.avatarZone.find(c => c.instanceId === sourceId) ?? findAnyCardInState(state, sourceId)) : undefined;
+    if (sourceCard && sourceCard.summonedWithExactGem !== true) {
+      return state;
+    }
+    const eligible = player.hell.filter(card =>
+      card.card.type === 'Avatar' &&
+      cardMatchesName(card, 'วีรบุรุษ', false) &&
+      (card.card.cost ?? 0) === 6
+    );
+    if (eligible.length === 0) return state;
+    const begun = beginHellChoice(state, {
+      effectKind: 'recover_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: plan.actorId,
+      count: 1,
+      minSelect: 1,
+      maxSelect: 1,
+      cardType: 'Avatar',
+      names: [{ value: 'วีรบุรุษ', matching: 'DELIMITED_WORD_SEQUENCE' }],
+      costAtLeast: 6,
+      costAtMost: 6,
+      destination: 'deck_shuffle'
+    });
+    if (!begun.ok) return state;
+    return {
+      ...begun.state,
+      pendingChoiceContinuation: {
+        kind: 'CC02_035_DRAW',
+        actorId: plan.actorId,
+        playerId: effect.playerId,
+        count: 1
+      }
+    };
+  },
+  bt09_014_handsome_nai_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'bt09_014_handsome_nai_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const sourceId = effect.sourceInstanceId ?? plan.sourceInstanceId;
+    const sourceCard = sourceId ? (player.avatarZone.find(c => c.instanceId === sourceId) ?? findAnyCardInState(state, sourceId)) : undefined;
+    if (sourceCard && sourceCard.summonedWithExactGem !== true) {
+      return state;
+    }
+    if (getRemainingAvatarSlots(player) < 1) return state;
+    const begun = beginHellChoice(state, {
+      effectKind: 'summon_from_hell',
+      playerId: effect.playerId,
+      actorId: plan.actorId,
+      authorizedViewerId: plan.actorId,
+      count: 1,
+      minSelect: 1,
+      maxSelect: 1,
+      cardType: 'Avatar',
+      names: [
+        { value: 'กุ่ย', matching: 'DELIMITED_WORD_SEQUENCE' },
+        { value: 'ฮอล', matching: 'DELIMITED_WORD_SEQUENCE' }
+      ],
+      destination: 'avatarZone',
+      rested: false
+    });
+    return begun.ok ? begun.state : state;
+  },
+  ody1_026_ricky_friend_juti: ({ state, plan, effect }) => {
+    if (effect.kind !== 'ody1_026_ricky_friend_juti') return null;
+    const player = state.players[effect.playerId];
+    if (!player) return null;
+    const candidates = player.hell.filter(card =>
+      card.card.type !== 'Life' &&
+      (cardMatchesDelimitedName(card, 'กุ่ย') ||
+        cardMatchesDelimitedName(card, 'ฮอล') ||
+        cardMatchesDelimitedName(card, 'นาย'))
+    );
+    if (candidates.length > 0) {
+      const maxCount = Math.min(3, candidates.length);
+      const begun = beginHellChoice(state, {
+        effectKind: 'recover_from_hell',
+        playerId: effect.playerId,
+        actorId: plan.actorId,
+        authorizedViewerId: plan.actorId,
+        count: maxCount,
+        minSelect: 0,
+        maxSelect: maxCount,
+        cardType: 'ANY',
+        names: [
+          { value: 'กุ่ย', matching: 'DELIMITED_WORD_SEQUENCE' },
+          { value: 'ฮอล', matching: 'DELIMITED_WORD_SEQUENCE' },
+          { value: 'นาย', matching: 'DELIMITED_WORD_SEQUENCE' }
+        ],
+        destination: 'deck_shuffle'
+      });
+      if (!begun.ok) return state;
+      return {
+        ...begun.state,
+        pendingChoiceContinuation: {
+          kind: 'CC02_035_DRAW',
+          actorId: plan.actorId,
+          playerId: effect.playerId,
+          count: 1
+        }
+      };
+    }
+    let next = state;
+    const owner = next.players[effect.playerId];
+    if (!owner) return next;
+    const shuffledDeck = [...owner.deck];
+    const random = deterministicRandom(`${state.id}:${state.turnNumber}:${state.eventLog.length}:ody1-026-shuffle`);
+    for (let i = shuffledDeck.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      [shuffledDeck[i], shuffledDeck[j]] = [shuffledDeck[j], shuffledDeck[i]];
+    }
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [effect.playerId]: { ...owner, deck: shuffledDeck }
+      }
+    };
+    next = appendGameEvents(next, [{
+      type: 'DECK_SHUFFLED',
+      playerId: effect.playerId,
+      cardCount: shuffledDeck.length,
+      eventId: `${state.id}:${next.gameEvents?.length ?? 0}:ody1-026-shuffle:${effect.playerId}`
+    }]);
+    if (!isDeckToHandLockedByEffect(next, effect.playerId, resolvePlanSourceType(next, plan))) {
+      const pAfterShuffle = next.players[effect.playerId];
+      const drawTarget = pAfterShuffle?.deck.find(card => card.card.type !== 'Life');
+      if (pAfterShuffle && drawTarget) {
+        const moved = moveCardBetweenZones(next, {
+          instanceId: drawTarget.instanceId,
+          actorId: plan.actorId,
+          destination: 'hand',
+          destinationPlayerId: effect.playerId,
+          effectMove: true
+        });
+        if (moved.ok) {
+          const pDrawn = moved.state.players[effect.playerId];
+          next = {
+            ...moved.state,
+            players: {
+              ...moved.state.players,
+              [effect.playerId]: {
+                ...pDrawn,
+                hand: pDrawn.hand.map(c => c.instanceId === drawTarget.instanceId ? { ...c, isFaceUp: true, isRested: false } : c)
+              }
+            }
+          };
+          next = appendGameEvents(next, [{
+            type: 'CARD_DRAWN',
+            playerId: effect.playerId,
+            actorId: plan.actorId,
+            instanceId: drawTarget.instanceId,
+            eventId: `${state.id}:${next.gameEvents?.length ?? 0}:ody1-026-draw:${drawTarget.instanceId}`
+          }]);
+        }
+      }
+    }
+    return recomputeContinuousEffects(next);
   }
 };
 
@@ -12457,7 +12658,11 @@ export function resolveEffectPlan(
     effect.kind === 'bt01_020_shrine_juti' ||
     effect.kind === 'bt03_044_pee_shrine' ||
     (effect.kind === 'cc01_014_wutatu_equip' && !effect.targetId) ||
-    (effect.kind === 'prmo_059_beam' && (!effect.costInstanceId || !effect.targetId))
+    (effect.kind === 'prmo_059_beam' && (!effect.costInstanceId || !effect.targetId)) ||
+    effect.kind === 'bt09_012_handsome_kui_juti' ||
+    effect.kind === 'bt09_013_handsome_hall_juti' ||
+    effect.kind === 'bt09_014_handsome_nai_juti' ||
+    effect.kind === 'ody1_026_ricky_friend_juti'
   );
   const events: import('./gameEvents').GameEvent[] = plannedEffects.flatMap((effect, index) => {
     const choicePending = (effect.kind === 'recover_from_hell' && effect.instanceIds.length === 0) ||
@@ -12511,7 +12716,11 @@ export function resolveEffectPlan(
       effect.kind === 'bt01_020_shrine_juti' ||
       effect.kind === 'bt03_044_pee_shrine' ||
       (effect.kind === 'cc01_014_wutatu_equip' && !effect.targetId) ||
-      (effect.kind === 'prmo_059_beam' && (!effect.costInstanceId || !effect.targetId));
+      (effect.kind === 'prmo_059_beam' && (!effect.costInstanceId || !effect.targetId)) ||
+      effect.kind === 'bt09_012_handsome_kui_juti' ||
+      effect.kind === 'bt09_013_handsome_hall_juti' ||
+      effect.kind === 'bt09_014_handsome_nai_juti' ||
+      effect.kind === 'ody1_026_ricky_friend_juti';
     return choicePending ? [] : [{ type: 'EFFECT_RESOLVED' as const, actorId: plan.actorId,
       effectKind: effect.kind, eventId: `${state.id}:${state.gameEvents?.length ?? 0}:${plan.actorId}:${index}:${effect.kind}` }];
   });

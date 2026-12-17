@@ -5,7 +5,7 @@ import { checkModificationEquip } from './equipLegality';
 import { getOriginalOwnerId, getRemainingAvatarSlots, moveCardBetweenZones, normalizeCardNameText, validateAvatarSummonRules } from './gameRules';
 import { runGameTransaction } from './gameTransaction';
 import { applyKd01015DeckStep, cleanupResolvingMagicToHell, deterministicModalRandom } from './modalContinuation';
-import { avatarHasSymbol, cardMatchesName } from './layers';
+import { avatarHasSymbol, cardMatchesDelimitedName, cardMatchesName } from './layers';
 import type { CardInstance, GameState, PendingHellChoice } from './types';
 
 export type HellChoiceRequest = Omit<PendingHellChoice, 'candidateInstanceIds' | 'expectedRevision' | 'commandId' | 'minSelect' | 'maxSelect'> & {
@@ -18,10 +18,17 @@ export type HellChoiceResult =
   | { ok: true; state: GameState; choiceRequired: true }
   | { ok: false; state: GameState; reason: string };
 
+const DELIMITED_HERO_TRIO_NAMES = new Set(['กุ่ย', 'ฮอล', 'นาย']);
+
 function matchesName(cardOrName: string | CardInstance, reference: NonNullable<PendingHellChoice['names']>[number]): boolean {
   const name = typeof cardOrName === 'string' ? cardOrName : (cardOrName.nameOverride ?? cardOrName.card.name);
   if (reference.matching === 'EXACT_CARD_NAME') return name.trim() === reference.value.trim();
-  if (typeof cardOrName !== 'string') return cardMatchesName(cardOrName, reference.value);
+  if (typeof cardOrName !== 'string') {
+    if (reference.matching === 'DELIMITED_WORD_SEQUENCE' && DELIMITED_HERO_TRIO_NAMES.has(reference.value.trim())) {
+      return cardMatchesDelimitedName(cardOrName, reference.value);
+    }
+    return cardMatchesName(cardOrName, reference.value);
+  }
   return name.includes(reference.value.trim());
 }
 

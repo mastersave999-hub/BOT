@@ -273,7 +273,7 @@ function hellChoiceCandidateScore(card: CardInstance, pendingCardType: string): 
   if (card.card.type === 'Avatar') score += 6 + card.card.power / 10;
   else if (card.card.type === 'Magic') score += 4;
   else if (card.card.type === 'Construct') score += 3;
-  if (card.card.type !== pendingCardType) score -= 100; // the effect only accepts this type
+  if (pendingCardType !== 'ANY' && card.card.type !== pendingCardType) score -= 100; // the effect only accepts this type
   return score;
 }
 
